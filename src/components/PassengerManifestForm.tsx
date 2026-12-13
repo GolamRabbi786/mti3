@@ -1,0 +1,493 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Armchair,
+  Baby,
+  BookUser,
+  Calendar,
+  Globe,
+  Plane,
+  ShieldCheck,
+  User,
+  UserCheck,
+  Utensils,
+} from 'lucide-react';
+import type { BookingPassenger, SavedTraveler, UserProfile } from '../lib/types.ts';
+import {
+  AnimatedCountryField,
+  AnimatedGenderSelector,
+  AnimatedSelectField,
+  AnimatedTitleSelector,
+  FieldDatePicker,
+  type AnimatedSelectOption,
+} from './AnimatedFormControls.tsx';
+
+export function buildInitialPassengerList(params: {
+  count: number;
+  adults?: number;
+  children?: number;
+  userProfile?: UserProfile | null;
+  fallbackEmailName?: string;
+}): BookingPassenger[] {
+  const total = Math.max(1, Math.min(20, params.count || 1));
+  const adults = Math.max(1, params.adults ?? total);
+  const nameParts = (params.userProfile?.displayName || params.fallbackEmailName || '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const firstDefault = params.userProfile?.firstName || nameParts[0] || '';
+  const lastDefault = params.userProfile?.lastName || nameParts.slice(1).join(' ') || '';
+
+  return Array.from({ length: total }, (_, idx): BookingPassenger => {
+    const paxType: BookingPassenger['paxType'] = idx < adults ? 'ADULT' : 'CHILD';
+    const defaultTitle: BookingPassenger['title'] = paxType === 'CHILD' ? 'MSTR.' : 'MR.';
+    if (idx === 0) {
+      return {
+        title: defaultTitle,
+        paxType,
+        firstName: firstDefault,
+        lastName: lastDefault,
+        dob: params.userProfile?.dob || '',
+        gender: params.userProfile?.gender || 'Male',
+        nationality: params.userProfile?.nationality || 'Bangladesh',
+        passportNumber: params.userProfile?.passportNumber || '',
+        passportExpiry: params.userProfile?.passportExpiry || '',
+        passportCountry: params.userProfile?.passportCountry || params.userProfile?.nationality || 'Bangladesh',
+        frequentFlyer: params.userProfile?.frequentFlyer || '',
+        mealPreference: params.userProfile?.mealPreference || 'Standard',
+        seatPreference: params.userProfile?.seatPreference || 'Any',
+      };
+    }
+    return {
+      title: defaultTitle,
+      paxType,
+      firstName: '',
+      lastName: '',
+      dob: '',
+      gender: 'Male',
+      nationality: params.userProfile?.nationality || 'Bangladesh',
+      passportNumber: '',
+      passportExpiry: '',
+      passportCountry: params.userProfile?.passportCountry || 'Bangladesh',
+      frequentFlyer: '',
+      mealPreference: 'Standard',
+      seatPreference: 'Any',
+    };
+  });
+}
+
+export function resizePassengerList(
+  current: BookingPassenger[],
+  targetCount: number,
+  adultsCount?: number,
+): BookingPassenger[] {
+  const total = Math.max(1, Math.min(20, targetCount || 1));
+  const adults = Math.max(1, adultsCount ?? total);
+  if (current.length === total) return current;
+  if (current.length > total) return current.slice(0, total);
+  const next = current.slice();
+  for (let i = current.length; i < total; i++) {
+    const paxType: BookingPassenger['paxType'] = i < adults ? 'ADULT' : 'CHILD';
+    next.push({
+      title: paxType === 'CHILD' ? 'MSTR.' : 'MR.',
+      paxType,
+      firstName: '',
+      lastName: '',
+      dob: '',
+      gender: 'Male',
+      nationality: current[0]?.nationality || 'Bangladesh',
+      passportNumber: '',
+      passportExpiry: '',
+      passportCountry: current[0]?.passportCountry || 'Bangladesh',
+      frequentFlyer: '',
+      mealPreference: 'Standard',
+      seatPreference: 'Any',
+    });
+  }
+  return next;
+}
+
+export function validatePassengerManifest(
+  passengers: BookingPassenger[],
+  options?: { requirePassport?: boolean; requireDob?: boolean; travelDate?: string },
+): string | null {
+  if (!passengers.length) return 'At least one passenger record is required.';
+  for (let i = 0; i < passengers.length; i++) {
+    const p = passengers[i];
+    const label = `Traveler ${i + 1}`;
+    if (!p.firstName?.trim() || p.firstName.trim().length < 2) {
+      return `${label}: Please enter Given Name (as on Passport / NID).`;
+    }
+    if (!p.lastName?.trim() || p.lastName.trim().length < 1) {
+      return `${label}: Please enter Surname / Last Name (as on Passport / NID).`;
+    }
+    if (options?.requireDob && !p.dob?.trim()) {
+      return `${label}: Please enter Date of Birth for airline/reservation records.`;
+    }
+    if (options?.requirePassport && !p.passportNumber?.trim()) {
+      return `${label}: Please enter Passport / Government ID number.`;
+    }
+    if (p.passportNumber?.trim() && options?.requirePassport && !p.passportExpiry?.trim()) {
+      return `${label}: Please enter Passport Expiry Date.`;
+    }
+    if (p.passportExpiry?.trim()) {
+      const expMs = Date.parse(p.passportExpiry);
+      const refMs = options?.travelDate ? Date.parse(options.travelDate) : Date.now();
+      if (!Number.isNaN(expMs) && !Number.isNaN(refMs) && expMs <= refMs) {
+        return `${label}: Passport expiry date cannot be on or before the travel date.`;
+      }
+    }
+  }
+  return null;
+}
+
+function isPassportNearExpiry(expiry: string | undefined, travelDate?: string): boolean {
+  if (!expiry) return false;
+  const expMs = Date.parse(expiry);
+  const baseMs = travelDate ? Date.parse(travelDate) : Date.now();
+  if (Number.isNaN(expMs) || Number.isNaN(baseMs)) return false;
+  const sixMonthsMs = 180 * 86400000;
+  return expMs > baseMs && expMs - baseMs < sixMonthsMs;
+}
+
+interface PassengerManifestFormProps {
+  passengers: BookingPassenger[];
+  onChange: (next: BookingPassenger[]) => void;
+  savedTravelers?: SavedTraveler[];
+  travelDate?: string;
+  requireDob?: boolean;
+  requirePassport?: boolean;
+  showFlightPreferences?: boolean;
+  compact?: boolean;
+}
+
+const TITLES: ReadonlyArray<BookingPassenger['title']> = ['MR.', 'MS.', 'MRS.', 'MSTR.', 'MISS'];
+
+const PAX_TYPE_OPTIONS: AnimatedSelectOption[] = [
+  { value: 'ADULT', label: 'ADULT', description: '12+ years', badge: 'ADT', icon: <User className="h-3.5 w-3.5" /> },
+  { value: 'CHILD', label: 'CHILD', description: '2 – 11 years', badge: 'CHD', icon: <UserCheck className="h-3.5 w-3.5" /> },
+  { value: 'INFANT', label: 'INFANT', description: 'Under 2 years', badge: 'INF', icon: <Baby className="h-3.5 w-3.5" /> },
+];
+
+const MEAL_OPTIONS: AnimatedSelectOption[] = [
+  { value: 'Standard', label: 'Standard Meal', description: 'Default airline catering', badge: 'STD', icon: <Utensils className="h-3.5 w-3.5" /> },
+  { value: 'Halal', label: 'Muslim / Halal', description: 'Certified halal preparation', badge: 'MOML', icon: <Utensils className="h-3.5 w-3.5" /> },
+  { value: 'Vegetarian', label: 'Asian Vegetarian', description: 'Plant-based & dairy', badge: 'AVML', icon: <Utensils className="h-3.5 w-3.5" /> },
+  { value: 'Vegan', label: 'Strict Vegan', description: '100% plant-derived', badge: 'VGML', icon: <Utensils className="h-3.5 w-3.5" /> },
+  { value: 'Child Meal', label: 'Child Meal', description: 'Kid-friendly portions', badge: 'CHML', icon: <Utensils className="h-3.5 w-3.5" /> },
+  { value: 'Diabetic', label: 'Diabetic / Low Sugar', description: 'Low glycemic menu', badge: 'DBML', icon: <Utensils className="h-3.5 w-3.5" /> },
+];
+
+const SEAT_OPTIONS: AnimatedSelectOption[] = [
+  { value: 'Any', label: 'No Preference', description: 'Best available cabin seat', badge: 'ANY', icon: <Armchair className="h-3.5 w-3.5" /> },
+  { value: 'Window', label: 'Window Seat', description: 'Scenic view & wall rest', badge: 'WIN', icon: <Armchair className="h-3.5 w-3.5" /> },
+  { value: 'Aisle', label: 'Aisle Seat', description: 'Easy legroom & exit access', badge: 'AIS', icon: <Armchair className="h-3.5 w-3.5" /> },
+  { value: 'Forward Cabin', label: 'Forward Cabin', description: 'Front rows · quick deplaning', badge: 'FWD', icon: <Armchair className="h-3.5 w-3.5" /> },
+];
+
+export function PassengerManifestForm({
+  passengers,
+  onChange,
+  savedTravelers = [],
+  travelDate,
+  requireDob = true,
+  requirePassport = false,
+  showFlightPreferences = true,
+  compact = false,
+}: PassengerManifestFormProps) {
+  const [selectedSavedMap, setSelectedSavedMap] = useState<Record<number, string>>({});
+
+  const savedTravelerOptions = useMemo<AnimatedSelectOption[]>(
+    () =>
+      savedTravelers.map((t) => ({
+        value: t.id,
+        label: `${t.title} ${t.firstName} ${t.lastName}`,
+        description: t.passportNumber ? `${t.nationality} · ${t.passportNumber}` : t.nationality,
+        icon: <BookUser className="h-3.5 w-3.5" />,
+      })),
+    [savedTravelers],
+  );
+
+  const updateAt = (index: number, patch: Partial<BookingPassenger>) => {
+    const next = passengers.map((item, idx) => (idx === index ? { ...item, ...patch } : item));
+    onChange(next);
+  };
+
+  return (
+    <div className="space-y-4">
+      {passengers.map((p, idx) => {
+        const nearExpiry = isPassportNearExpiry(p.passportExpiry, travelDate);
+        return (
+          <div
+            key={`pax_${idx}`}
+            style={{ animationDelay: `${Math.min(idx, 5) * 45}ms` }}
+            className={`mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 ${
+              compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'
+            } space-y-4 shadow-2xs`}
+          >
+            {/* Card Header with Animated Pax Type & Saved Traveler Selectors */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-indigo-200/70">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#00026E] to-blue-700 text-xs font-extrabold text-[#FCCD03] shadow-xs">
+                  {idx + 1}
+                </span>
+                <div>
+                  <p className="text-xs font-extrabold text-[#00026E]">
+                    {idx === 0 ? 'Primary Traveler / Lead Passenger' : `Co-Traveler ${idx + 1}`}
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    Enter exact name and ID details matching passport or NID
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+                <div className="w-full sm:w-auto min-w-[205px]">
+                  <AnimatedSelectField
+                    ariaLabel={`Passenger ${idx + 1} type`}
+                    size="md"
+                    value={p.paxType}
+                    onChange={(val) => updateAt(idx, { paxType: val as BookingPassenger['paxType'] })}
+                    options={PAX_TYPE_OPTIONS}
+                    align="right"
+                    dropdownMinWidth={230}
+                  />
+                </div>
+
+                {savedTravelers.length > 0 && (
+                  <div className="w-full sm:w-auto min-w-[235px]">
+                    <AnimatedSelectField
+                      ariaLabel={`Fill traveler ${idx + 1} from saved`}
+                      size="md"
+                      placeholder="Fill from Saved Travelers"
+                      leadingIcon={<BookUser className="h-3.5 w-3.5" />}
+                      value={selectedSavedMap[idx] || ''}
+                      onChange={(chosenId) => {
+                        setSelectedSavedMap((prev) => ({ ...prev, [idx]: chosenId }));
+                        const chosen = savedTravelers.find((t) => t.id === chosenId);
+                        if (chosen) {
+                          updateAt(idx, {
+                            title: chosen.title,
+                            firstName: chosen.firstName,
+                            lastName: chosen.lastName,
+                            dob: chosen.dob || p.dob || '',
+                            nationality: chosen.nationality || p.nationality || 'Bangladesh',
+                            passportNumber: chosen.passportNumber || '',
+                            passportExpiry: chosen.passportExpiry || '',
+                            passportCountry: chosen.nationality || p.passportCountry || 'Bangladesh',
+                            frequentFlyer: chosen.frequentFlyer || '',
+                          });
+                        }
+                      }}
+                      options={savedTravelerOptions}
+                      align="right"
+                      dropdownMinWidth={270}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Title selector */}
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                Title / Salutation
+              </span>
+              <AnimatedTitleSelector
+                value={p.title}
+                options={TITLES}
+                onChange={(t) => updateAt(idx, { title: t })}
+              />
+            </div>
+
+            {/* Name + DOB + Gender */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                  Given Name (First) <span className="text-rose-600">*</span>
+                </label>
+                <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                  <User className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    value={p.firstName}
+                    onChange={(e) => updateAt(idx, { firstName: e.target.value })}
+                    placeholder="As on Passport / NID"
+                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                  Last Name (Surname) <span className="text-rose-600">*</span>
+                </label>
+                <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                  <User className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required
+                    value={p.lastName}
+                    onChange={(e) => updateAt(idx, { lastName: e.target.value })}
+                    placeholder="As on Passport / NID"
+                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Date of Birth {requireDob && <span className="text-rose-600">*</span>}</span>
+                </label>
+                <FieldDatePicker
+                  variant="dob"
+                  required={requireDob}
+                  value={p.dob || ''}
+                  onChange={(iso) => updateAt(idx, { dob: iso })}
+                  ariaLabel={`Traveler ${idx + 1} Date of Birth`}
+                  align="left"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <UserCheck className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Gender</span>
+                </label>
+                <AnimatedGenderSelector
+                  value={p.gender || 'Male'}
+                  onChange={(genderVal) => updateAt(idx, { gender: genderVal })}
+                  align="right"
+                />
+              </div>
+            </div>
+
+            {/* Passport & Nationality details */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-start">
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <Globe className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Nationality</span>
+                </label>
+                <AnimatedCountryField
+                  value={p.nationality || ''}
+                  onChange={(country) => updateAt(idx, { nationality: country })}
+                  placeholder="Select nationality"
+                  ariaLabel={`Traveler ${idx + 1} Nationality`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Passport / NID No {requirePassport && <span className="text-rose-600">*</span>}</span>
+                </label>
+                <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                  <ShieldCheck className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    required={requirePassport}
+                    value={p.passportNumber || ''}
+                    onChange={(e) => updateAt(idx, { passportNumber: e.target.value.toUpperCase() })}
+                    placeholder="e.g. A09283741"
+                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold uppercase text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <Calendar className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Passport Expiry {requirePassport && <span className="text-rose-600">*</span>}</span>
+                </label>
+                <FieldDatePicker
+                  variant="expiry"
+                  required={requirePassport}
+                  value={p.passportExpiry || ''}
+                  referenceDate={travelDate}
+                  onChange={(iso) => updateAt(idx, { passportExpiry: iso })}
+                  ariaLabel={`Traveler ${idx + 1} Passport Expiry`}
+                  align="left"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                  <Globe className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Issuing Country</span>
+                </label>
+                <AnimatedCountryField
+                  value={p.passportCountry || ''}
+                  onChange={(country) => updateAt(idx, { passportCountry: country })}
+                  placeholder="Issuing country"
+                  ariaLabel={`Traveler ${idx + 1} Issuing Country`}
+                  align="right"
+                />
+              </div>
+            </div>
+
+            {nearExpiry && (
+              <div className="mti-panel-enter flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-800">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span>
+                  Heads up: Passport expires within 6 months of departure. Most international destinations require 6+ months passport validity.
+                </span>
+              </div>
+            )}
+
+            {showFlightPreferences && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-3 border-t border-slate-200/70">
+                <div>
+                  <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                    <Plane className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Frequent Flyer No (Optional)</span>
+                  </label>
+                  <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                    <Plane className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={p.frequentFlyer || ''}
+                      onChange={(e) => updateAt(idx, { frequentFlyer: e.target.value.toUpperCase() })}
+                      placeholder="Airline loyalty member ID"
+                      className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold text-slate-900 focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                    <Utensils className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Meal Preference</span>
+                  </label>
+                  <AnimatedSelectField
+                    ariaLabel={`Traveler ${idx + 1} Meal Preference`}
+                    value={p.mealPreference || 'Standard'}
+                    onChange={(val) => updateAt(idx, { mealPreference: val })}
+                    options={MEAL_OPTIONS}
+                    align="left"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                    <Armchair className="h-3.5 w-3.5 text-blue-600" />
+                    <span>Seat Preference</span>
+                  </label>
+                  <AnimatedSelectField
+                    ariaLabel={`Traveler ${idx + 1} Seat Preference`}
+                    value={p.seatPreference || 'Any'}
+                    onChange={(val) => updateAt(idx, { seatPreference: val })}
+                    options={SEAT_OPTIONS}
+                    align="right"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

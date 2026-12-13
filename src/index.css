@@ -1,0 +1,1866 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #f3f6fb;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:not(:disabled) {
+    transition:
+      transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+      box-shadow 180ms ease,
+      background-color 180ms ease,
+      border-color 180ms ease,
+      color 180ms ease,
+      opacity 160ms ease;
+  }
+
+  button:not(:disabled):active {
+    transform: scale(0.975);
+  }
+
+  input,
+  select,
+  textarea {
+    transition:
+      border-color 180ms ease,
+      box-shadow 180ms ease,
+      background-color 180ms ease;
+  }
+
+  input:focus,
+  select:focus,
+  textarea:focus {
+    border-color: #00026E;
+    box-shadow: 0 0 0 3px rgba(0, 2, 110, 0.1);
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+  }
+}
+
+/* =========================================================
+   Airline Crest & Service Emblem Compositor Animations
+   ========================================================= */
+@keyframes mtiJetCruise {
+  0%, 100% {
+    transform: translate3d(-1px, 1px, 0) rotate(1.5deg);
+  }
+  50% {
+    transform: translate3d(2.6px, -2.4px, 0) rotate(-3.5deg);
+  }
+}
+
+@keyframes mtiOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mtiOrbitReverse {
+  0% {
+    transform: rotate(360deg);
+  }
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes mtiContrailPulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes mtiContrailFlow {
+  0% {
+    stroke-dashoffset: 24;
+    opacity: 0.65;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    stroke-dashoffset: 0;
+    opacity: 0.65;
+  }
+}
+
+@keyframes mtiBeaconPulse {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.3);
+  }
+}
+
+@keyframes mtiSvcFlightPlane {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(1.6px, -1.6px, 0) rotate(-4deg);
+  }
+}
+
+@keyframes mtiSvcHotelLift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -1px, 0);
+  }
+}
+
+@keyframes mtiSvcWindowGlow {
+  0%, 100% {
+    opacity: 0.7;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes mtiSvcCompassSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes mtiSvcPinBounce {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -2px, 0);
+  }
+}
+
+@keyframes mtiSvcVisaStamp {
+  0%, 100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.07);
+  }
+}
+
+@keyframes mtiSvcGiftFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -1.6px, 0) rotate(-1.5deg);
+  }
+}
+
+/* =========================================================
+   Search Boxes, Airline Badges, Flags, CTAs & Loaders
+   ========================================================= */
+@keyframes mtiDropdownEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.982);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mtiPanelEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mtiOptionStagger {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 5px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes mtiModalEnter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mtiSheenSweep {
+  0% {
+    transform: translate3d(-140%, 0, 0) skewX(-22deg);
+  }
+  45%, 100% {
+    transform: translate3d(240%, 0, 0) skewX(-22deg);
+  }
+}
+
+@keyframes mtiFlagWave {
+  0%, 100% {
+    transform: perspective(140px) rotateY(0deg) skewY(0deg) scale(1);
+  }
+  35% {
+    transform: perspective(140px) rotateY(9deg) skewY(-1deg) scale(1.02);
+  }
+  70% {
+    transform: perspective(140px) rotateY(-7deg) skewY(1deg) scale(1.01);
+  }
+}
+
+@keyframes mtiRadarPing {
+  0% {
+    opacity: 0.7;
+    transform: scale(0.75);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes mtiIndeterminateSlide {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(240%, 0, 0);
+  }
+}
+
+@keyframes mtiSkeletonShimmer {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(160%, 0, 0);
+  }
+}
+
+.mti-orbit-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiOrbitSpin 26s linear infinite;
+}
+
+.mti-orbit-fast {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiOrbitSpin 2.6s linear infinite;
+}
+
+.mti-orbit-reverse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiOrbitReverse 14s linear infinite;
+}
+
+.mti-jet-cruise {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiJetCruise 3.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.mti-contrail-pulse {
+  animation: mtiContrailPulse 2.8s ease-in-out infinite;
+}
+
+.mti-contrail-flow {
+  stroke-dasharray: 4 4;
+  animation: mtiContrailFlow 2.6s linear infinite;
+}
+
+.mti-beacon-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiBeaconPulse 2.2s ease-in-out infinite;
+}
+
+.mti-crest-badge {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.75rem;
+}
+
+.mti-crest-badge::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  width: 55%;
+  background: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.32) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-170%, 0, 0) skewX(-22deg);
+  pointer-events: none;
+  animation: mtiSheenSweep 5.8s ease-in-out infinite;
+}
+
+.mti-logo-group:hover .mti-jet-cruise {
+  animation-duration: 1.4s;
+}
+
+.mti-svc-flight-plane {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiSvcFlightPlane 3.2s ease-in-out infinite;
+}
+
+.mti-svc-hotel-lift {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mtiSvcHotelLift 3.6s ease-in-out infinite;
+}
+
+.mti-svc-win-1 {
+  animation: mtiSvcWindowGlow 2.4s ease-in-out infinite;
+}
+
+.mti-svc-win-2 {
+  animation: mtiSvcWindowGlow 2.4s ease-in-out 1.2s infinite;
+}
+
+.mti-svc-compass-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiSvcCompassSpin 14s linear infinite;
+}
+
+.mti-svc-pin-bounce {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: mtiSvcPinBounce 2.6s ease-in-out infinite;
+}
+
+.mti-svc-visa-stamp {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiSvcVisaStamp 2.8s ease-in-out infinite;
+}
+
+.mti-svc-gift-float {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiSvcGiftFloat 3s ease-in-out infinite;
+}
+
+.mti-svc-shimmer {
+  animation: mtiContrailPulse 2s ease-in-out infinite;
+}
+
+.mti-svc-emblem.mti-svc-active .mti-svc-flight-plane,
+.group:hover .mti-svc-flight-plane {
+  animation-duration: 1.4s;
+}
+
+.mti-svc-emblem.mti-svc-active .mti-svc-pin-bounce,
+.group:hover .mti-svc-pin-bounce {
+  animation-duration: 1.3s;
+}
+
+.mti-svc-emblem.mti-svc-active .mti-svc-visa-stamp,
+.group:hover .mti-svc-visa-stamp {
+  animation-duration: 1.4s;
+}
+
+.mti-svc-emblem.mti-svc-active .mti-svc-gift-float,
+.group:hover .mti-svc-gift-float {
+  animation-duration: 1.5s;
+}
+
+/* Search Box Interactive Styling */
+.mti-search-box {
+  position: relative;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-color 180ms ease;
+}
+
+.mti-search-box:hover,
+.mti-search-box:focus-within {
+  z-index: 30;
+  border-color: rgba(0, 2, 110, 0.55);
+  box-shadow: 0 8px 22px -10px rgba(0, 2, 110, 0.25), 0 0 0 2px rgba(252, 205, 3, 0.35);
+  transform: translate3d(0, -1px, 0);
+}
+
+.mti-search-box-header {
+  position: relative;
+  transition:
+    transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-color 180ms ease;
+}
+
+.mti-search-box-header:hover,
+.mti-search-box-header:focus-within {
+  z-index: 30;
+  border-color: rgba(252, 205, 3, 0.65);
+  background-color: rgba(255, 255, 255, 0.16);
+  box-shadow: 0 8px 20px -8px rgba(0, 0, 0, 0.35);
+  transform: translate3d(0, -1px, 0);
+}
+
+.mti-dropdown-enter {
+  animation: mtiDropdownEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-panel-enter {
+  animation: mtiPanelEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-option-enter {
+  animation: mtiOptionStagger 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-modal-enter {
+  animation: mtiModalEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-card-interactive {
+  transition:
+    transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 220ms ease,
+    border-color 200ms ease;
+}
+
+.mti-card-interactive:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 12px 26px -12px rgba(0, 2, 110, 0.18);
+  border-color: rgba(0, 2, 110, 0.28);
+}
+
+/* Primary CTA Sheen Animation */
+.mti-cta-sheen {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.mti-cta-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.42) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  pointer-events: none;
+  animation: mtiSheenSweep 4.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.mti-cta-sheen:hover {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: 0 10px 22px -8px rgba(0, 2, 110, 0.32);
+}
+
+/* Swap Button Spin */
+.mti-swap-btn svg {
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mti-swap-btn:hover svg {
+  transform: rotate(180deg);
+}
+
+/* Airline Badge Sheen & Hover Elevation */
+.mti-airline-badge {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 190ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 190ms ease,
+    border-color 190ms ease;
+}
+
+.mti-airline-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    105deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(252, 205, 3, 0.22) 48%,
+    rgba(255, 255, 255, 0.5) 55%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-150%, 0, 0) skewX(-20deg);
+  pointer-events: none;
+  animation: mtiSheenSweep 7s ease-in-out infinite;
+}
+
+.mti-airline-badge:hover,
+.group:hover .mti-airline-badge {
+  transform: translate3d(0, -1px, 0) scale(1.06);
+  border-color: rgba(0, 2, 110, 0.45);
+  box-shadow: 0 6px 14px -6px rgba(0, 2, 110, 0.26);
+}
+
+/* Country Flag Silk Flutter & Gloss */
+.mti-flag-badge {
+  position: relative;
+  display: inline-flex;
+  overflow: hidden;
+  transform-origin: left center;
+  animation: mtiFlagWave 4.6s ease-in-out infinite;
+  transition: transform 180ms ease, box-shadow 180ms ease;
+}
+
+.mti-flag-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(115deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 55%);
+  pointer-events: none;
+}
+
+.mti-flag-badge:hover,
+.group:hover .mti-flag-badge {
+  transform: scale(1.1);
+  box-shadow: 0 3px 8px rgba(0, 2, 110, 0.2);
+}
+
+/* Loading Radar, Progress & Skeleton Shimmer */
+.mti-radar-ping {
+  animation: mtiRadarPing 1.9s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.mti-radar-ping-delay {
+  animation: mtiRadarPing 1.9s cubic-bezier(0.16, 1, 0.3, 1) 0.9s infinite;
+}
+
+.mti-progress-track {
+  position: relative;
+  overflow: hidden;
+}
+
+.mti-progress-bar {
+  width: 42%;
+  animation: mtiIndeterminateSlide 1.45s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.mti-shimmer-line {
+  position: relative;
+  overflow: hidden;
+  background-color: #edf2f7;
+}
+
+.mti-shimmer-line::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.72) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: mtiSkeletonShimmer 1.35s ease-in-out infinite;
+}
+
+/* Animated Form Fields, Date Boxes & Option Cards */
+@keyframes mtiCheckPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mtiCalendarSwap {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.mti-field-box {
+  position: relative;
+  background-image: linear-gradient(135deg, rgba(255, 255, 255, 0.98) 0%, rgba(240, 247, 255, 0.9) 55%, rgba(254, 252, 232, 0.72) 100%);
+  transition:
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-image 220ms ease;
+}
+
+.mti-field-box:hover {
+  border-color: rgba(37, 99, 235, 0.52);
+  box-shadow:
+    0 8px 18px -10px rgba(37, 99, 235, 0.26),
+    0 0 0 2px rgba(6, 182, 212, 0.14);
+}
+
+.mti-field-box:focus-within,
+.mti-field-box[data-open="true"] {
+  border-color: #2563eb;
+  box-shadow:
+    0 12px 24px -12px rgba(0, 2, 110, 0.34),
+    0 0 0 3px rgba(252, 205, 3, 0.42),
+    0 0 0 5px rgba(37, 99, 235, 0.14);
+  transform: translate3d(0, -1px, 0);
+}
+
+.mti-option-card {
+  position: relative;
+  transition:
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    background-color 180ms ease,
+    color 160ms ease;
+}
+
+.mti-option-card:hover {
+  transform: translate3d(0, -1px, 0);
+  border-color: rgba(37, 99, 235, 0.52);
+  box-shadow:
+    0 8px 18px -10px rgba(37, 99, 235, 0.26),
+    0 0 0 1px rgba(6, 182, 212, 0.18);
+}
+
+.mti-option-card[data-selected="true"] {
+  border-color: #2563eb;
+  box-shadow:
+    0 10px 22px -11px rgba(0, 2, 110, 0.34),
+    0 0 0 2px rgba(252, 205, 3, 0.68),
+    0 0 14px -4px rgba(6, 182, 212, 0.32);
+}
+
+.mti-check-pop {
+  animation: mtiCheckPop 190ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-calendar-swap {
+  animation: mtiCalendarSwap 170ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+/* Payment Gateway Virtual Card, Authorization Sweep & Receipt Pulse */
+@keyframes mtiPayPulseRing {
+  0% {
+    opacity: 0.58;
+    transform: scale(0.92);
+  }
+  70% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.42);
+  }
+}
+
+@keyframes mtiAuthSweep {
+  0% {
+    transform: translate3d(-110%, 0, 0);
+  }
+  100% {
+    transform: translate3d(240%, 0, 0);
+  }
+}
+
+.mti-card-3d {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 240ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 240ms ease;
+}
+
+.mti-card-3d:hover {
+  transform: translate3d(0, -2px, 0) scale(1.01);
+  box-shadow: 0 20px 36px -16px rgba(0, 2, 110, 0.45);
+}
+
+.mti-card-3d::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  width: 48%;
+  background: linear-gradient(
+    112deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.16) 48%,
+    rgba(252, 205, 3, 0.16) 55%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-170%, 0, 0) skewX(-20deg);
+  pointer-events: none;
+  animation: mtiSheenSweep 6.4s ease-in-out infinite;
+}
+
+.mti-pay-pulse {
+  position: relative;
+}
+
+.mti-pay-pulse::before {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  opacity: 0;
+  pointer-events: none;
+  animation: mtiPayPulseRing 2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.mti-auth-bar {
+  width: 44%;
+  animation: mtiAuthSweep 1.25s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Dashboard KPI Stagger, Animated Bar Charts & Feature Cards */
+@keyframes mtiBarGrow {
+  0% {
+    opacity: 0.25;
+    transform: scaleY(0.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+.mti-stagger-1 {
+  animation: mtiPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) 40ms backwards;
+}
+
+.mti-stagger-2 {
+  animation: mtiPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) 90ms backwards;
+}
+
+.mti-stagger-3 {
+  animation: mtiPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) 140ms backwards;
+}
+
+.mti-stagger-4 {
+  animation: mtiPanelEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) 190ms backwards;
+}
+
+.mti-bar-grow {
+  transform-origin: bottom center;
+  animation: mtiBarGrow 460ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-feature-card {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 240ms ease,
+    border-color 200ms ease;
+}
+
+.mti-feature-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    115deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(252, 205, 3, 0.08) 48%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-150%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mti-feature-card:hover {
+  transform: translate3d(0, -3px, 0);
+  box-shadow: 0 18px 34px -18px rgba(0, 2, 110, 0.24);
+  border-color: rgba(0, 2, 110, 0.28);
+}
+
+.mti-feature-card:hover::before {
+  transform: translate3d(170%, 0, 0) skewX(-18deg);
+}
+
+.mti-step-fill {
+  transform-origin: left center;
+  transition: transform 340ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* Admin Motion Presets */
+html[data-motion="balanced"] .mti-airline-badge::after,
+html[data-motion="balanced"] .mti-cta-sheen::after,
+html[data-motion="balanced"] .mti-card-3d::after {
+  animation-duration: 9s;
+}
+
+html[data-motion="balanced"] .mti-flag-badge {
+  animation-duration: 7.5s;
+}
+
+/* Animated Stage Backgrounds, Fare Lists, Price Box & Desk Surfaces */
+@keyframes mtiStageOrbDrift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(28px, -18px, 0) scale(1.06);
+    opacity: 0.94;
+  }
+}
+
+@keyframes mtiStageOrbDriftAlt {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: translate3d(-24px, 16px, 0) scale(1.05);
+    opacity: 0.9;
+  }
+}
+
+@keyframes mtiPriceAura {
+  0%,
+  100% {
+    opacity: 0.75;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translate3d(-8px, 6px, 0) scale(1.03);
+  }
+}
+
+@keyframes mtiProcessingBeacon {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.22);
+  }
+}
+
+.mti-stage-animated,
+.mti-admin-stage {
+  position: relative;
+  overflow-x: clip;
+  background-image: linear-gradient(
+    155deg,
+    rgba(248, 251, 255, 0.96) 0%,
+    rgba(239, 246, 255, 0.94) 36%,
+    rgba(240, 253, 249, 0.94) 70%,
+    rgba(255, 251, 235, 0.95) 100%
+  );
+}
+
+.mti-stage-animated::before,
+.mti-admin-stage::before {
+  content: "";
+  position: fixed;
+  top: -120px;
+  right: -90px;
+  width: 520px;
+  height: 520px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(37, 99, 235, 0.2) 0%,
+    rgba(6, 182, 212, 0.14) 38%,
+    rgba(124, 58, 237, 0.08) 58%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, opacity;
+  animation: mtiStageOrbDrift 13s ease-in-out infinite;
+}
+
+.mti-stage-animated::after,
+.mti-admin-stage::after {
+  content: "";
+  position: fixed;
+  bottom: -140px;
+  left: -100px;
+  width: 560px;
+  height: 560px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.22) 0%,
+    rgba(16, 185, 129, 0.12) 40%,
+    rgba(244, 63, 94, 0.08) 60%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, opacity;
+  animation: mtiStageOrbDriftAlt 16s ease-in-out infinite;
+}
+
+.mti-stage-animated > *,
+.mti-admin-stage > * {
+  position: relative;
+  z-index: 1;
+}
+
+.mti-fare-list-bg {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.98) 0%, rgba(244, 247, 253, 0.96) 55%, rgba(238, 244, 255, 0.95) 100%);
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 240ms ease,
+    border-color 200ms ease;
+}
+
+.mti-fare-list-bg::after {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  width: 55%;
+  background: linear-gradient(
+    112deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.48) 50%,
+    rgba(252, 205, 3, 0.12) 56%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-170%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  transition: transform 720ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mti-fare-list-bg:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 20px 38px -20px rgba(0, 2, 110, 0.28);
+  border-color: rgba(0, 2, 110, 0.28);
+}
+
+.mti-fare-list-bg:hover::after {
+  transform: translate3d(240%, 0, 0) skewX(-18deg);
+}
+
+.mti-price-box-animated {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(160deg, #f8faff 0%, #eef4ff 52%, #fef9e2 100%);
+  border: 1px solid rgba(0, 2, 110, 0.14);
+  box-shadow: 0 14px 28px -20px rgba(0, 2, 110, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-color 200ms ease,
+    box-shadow 220ms ease;
+}
+
+.mti-price-box-animated::before {
+  content: "";
+  position: absolute;
+  top: -40%;
+  right: -30%;
+  width: 190px;
+  height: 190px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(252, 205, 3, 0.28) 0%, rgba(37, 99, 235, 0.08) 55%, rgba(255, 255, 255, 0) 75%);
+  pointer-events: none;
+  animation: mtiPriceAura 7.5s ease-in-out infinite;
+}
+
+.mti-price-box-animated:hover {
+  border-color: rgba(0, 2, 110, 0.32);
+  box-shadow: 0 18px 34px -18px rgba(0, 2, 110, 0.34);
+}
+
+.mti-processing-dot {
+  animation: mtiProcessingBeacon 1.6s ease-in-out infinite;
+}
+
+.mti-processing-banner {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 52%, #eff6ff 100%);
+}
+
+.mti-processing-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-160%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  animation: mtiSheenSweep 4.8s ease-in-out infinite;
+}
+
+/* =========================================================
+   Colorful Animated Cards, Search Box, Flight Results & Profiles
+   ========================================================= */
+@keyframes mtiColorfulOrbA {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(26px, -14px, 0) scale(1.08) rotate(8deg);
+    opacity: 0.96;
+  }
+}
+
+@keyframes mtiColorfulOrbB {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1) rotate(0deg);
+    opacity: 0.68;
+  }
+  50% {
+    transform: translate3d(-24px, 16px, 0) scale(1.09) rotate(-8deg);
+    opacity: 0.95;
+  }
+}
+
+@keyframes mtiRibbonFlow {
+  0% {
+    transform: translate3d(-35%, 0, 0);
+  }
+  50% {
+    transform: translate3d(15%, 0, 0);
+  }
+  100% {
+    transform: translate3d(-35%, 0, 0);
+  }
+}
+
+@layer components {
+  .mti-colorful-top-ribbon {
+    position: relative;
+    overflow: hidden;
+    height: 4px;
+    width: 100%;
+    background: linear-gradient(90deg, #00026e, #2563eb, #06b6d4, #10b981, #fccd03, #f43f5e, #00026e);
+  }
+}
+
+.mti-colorful-top-ribbon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 160%;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 45%,
+    rgba(255, 255, 255, 0) 80%
+  );
+  will-change: transform;
+  animation: mtiRibbonFlow 5.5s ease-in-out infinite;
+}
+
+.mti-showcase-card-blue,
+.mti-showcase-card-emerald {
+  position: relative;
+  isolation: isolate;
+}
+
+.mti-showcase-card-blue::before,
+.mti-showcase-card-emerald::before {
+  content: "";
+  position: absolute;
+  top: -70px;
+  right: -60px;
+  width: 240px;
+  height: 240px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 11s ease-in-out infinite;
+}
+
+.mti-showcase-card-blue::before {
+  background: radial-gradient(circle, rgba(252, 205, 3, 0.22) 0%, rgba(56, 189, 248, 0.14) 48%, rgba(0, 2, 110, 0) 74%);
+}
+
+.mti-showcase-card-emerald::before {
+  background: radial-gradient(circle, rgba(16, 185, 129, 0.24) 0%, rgba(168, 85, 247, 0.14) 48%, rgba(15, 23, 42, 0) 74%);
+}
+
+.mti-search-widget-colorful {
+  position: relative;
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 42%, #ecfeff 72%, #fefce8 100%);
+  box-shadow:
+    0 20px 46px -18px rgba(0, 2, 110, 0.28),
+    0 0 0 1px rgba(37, 99, 235, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.mti-search-widget-bg-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.mti-search-widget-bg-layer::before {
+  content: "";
+  position: absolute;
+  top: -70px;
+  left: -60px;
+  width: 340px;
+  height: 340px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(59, 130, 246, 0.24) 0%,
+    rgba(6, 182, 212, 0.16) 45%,
+    rgba(255, 255, 255, 0) 72%
+  );
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 10s ease-in-out infinite;
+}
+
+.mti-search-widget-bg-layer::after {
+  content: "";
+  position: absolute;
+  bottom: -90px;
+  right: -50px;
+  width: 360px;
+  height: 360px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.28) 0%,
+    rgba(16, 185, 129, 0.14) 44%,
+    rgba(244, 63, 94, 0.08) 62%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbB 12s ease-in-out infinite;
+}
+
+.mti-flight-result-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(138deg, #ffffff 0%, #f0f7ff 42%, #f0fdf9 74%, #fffbeb 100%);
+  box-shadow: 0 10px 28px -18px rgba(0, 2, 110, 0.22);
+  transition:
+    transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 240ms ease,
+    border-color 200ms ease;
+}
+
+.mti-flight-result-colorful::before {
+  content: "";
+  position: absolute;
+  top: -80px;
+  right: -70px;
+  width: 280px;
+  height: 280px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(56, 189, 248, 0.18) 0%,
+    rgba(252, 205, 3, 0.14) 48%,
+    rgba(255, 255, 255, 0) 74%
+  );
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 11s ease-in-out infinite;
+}
+
+.mti-flight-result-colorful::after {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  width: 52%;
+  background: linear-gradient(
+    112deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 48%,
+    rgba(252, 205, 3, 0.16) 56%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-170%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 740ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mti-flight-result-colorful:hover {
+  transform: translate3d(0, -2px, 0);
+  box-shadow: 0 22px 42px -20px rgba(0, 2, 110, 0.3);
+  border-color: rgba(37, 99, 235, 0.38);
+}
+
+.mti-flight-result-colorful:hover::after {
+  transform: translate3d(250%, 0, 0) skewX(-18deg);
+}
+
+.mti-drawer-header-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(128deg, #00026e 0%, #102a9c 48%, #0e4a78 100%);
+}
+
+.mti-drawer-header-colorful::before {
+  content: "";
+  position: absolute;
+  top: -70px;
+  right: -50px;
+  width: 240px;
+  height: 240px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.28) 0%,
+    rgba(56, 189, 248, 0.22) 48%,
+    rgba(0, 2, 110, 0) 74%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 9.5s ease-in-out infinite;
+}
+
+.mti-drawer-footer-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(118deg, #ffffff 0%, #e0f2fe 38%, #ecfdf5 70%, #fef08a 100%);
+  box-shadow:
+    0 -14px 32px -16px rgba(0, 2, 110, 0.34),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.mti-drawer-footer-colorful::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #00026e, #2563eb, #06b6d4, #10b981, #fccd03, #f43f5e, #00026e);
+  pointer-events: none;
+}
+
+.mti-drawer-footer-colorful::after {
+  content: "";
+  position: absolute;
+  top: -35%;
+  right: -12%;
+  width: 220px;
+  height: 180px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.32) 0%,
+    rgba(6, 182, 212, 0.18) 52%,
+    rgba(255, 255, 255, 0) 75%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiPriceAura 7s ease-in-out infinite;
+}
+
+.mti-profile-hero-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(130deg, #00026e 0%, #1d4ed8 46%, #0d9488 100%);
+}
+
+.mti-profile-hero-colorful::before {
+  content: "";
+  position: absolute;
+  top: -80px;
+  right: -60px;
+  width: 260px;
+  height: 260px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.34) 0%,
+    rgba(244, 63, 94, 0.16) 52%,
+    rgba(255, 255, 255, 0) 76%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 10s ease-in-out infinite;
+}
+
+.mti-profile-card-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(148deg, #ffffff 0%, #f4f7ff 48%, #f2fcf9 80%, #fffbeb 100%);
+}
+
+.mti-profile-card-colorful::before {
+  content: "";
+  position: absolute;
+  bottom: -90px;
+  right: -70px;
+  width: 240px;
+  height: 240px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(59, 130, 246, 0.14) 0%,
+    rgba(252, 205, 3, 0.14) 48%,
+    rgba(255, 255, 255, 0) 74%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbB 12s ease-in-out infinite;
+}
+
+.mti-theme-aurora {
+  background: linear-gradient(140deg, #ffffff 0%, #eff6ff 45%, #ecfdf5 80%, #fef9c3 100%);
+}
+.mti-theme-sunset {
+  background: linear-gradient(140deg, #ffffff 0%, #fff1f2 45%, #fff7ed 78%, #fef3c7 100%);
+}
+.mti-theme-emerald {
+  background: linear-gradient(140deg, #ffffff 0%, #ecfdf5 48%, #ecfeff 82%, #eff6ff 100%);
+}
+.mti-theme-ocean {
+  background: linear-gradient(140deg, #ffffff 0%, #eff6ff 48%, #e0f2fe 82%, #f0f9ff 100%);
+}
+.mti-theme-royal {
+  background: linear-gradient(140deg, #ffffff 0%, #eef2ff 48%, #faf5ff 82%, #fef9c3 100%);
+}
+
+/* Site-Wide Colorful Animated Modals, Popovers, Inputs, Buttons, Topbar & Footer */
+.mti-modal-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(155deg, #ffffff 0%, #f0f7ff 48%, #f0fdf9 82%, #fffbeb 100%);
+  border: 1.5px solid rgba(37, 99, 235, 0.28);
+  box-shadow:
+    0 28px 64px -16px rgba(0, 2, 110, 0.42),
+    0 0 0 1px rgba(255, 255, 255, 0.85) inset;
+  animation: mtiModalEnter 210ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-modal-colorful::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 4px;
+  background: linear-gradient(90deg, #00026e, #2563eb, #06b6d4, #10b981, #fccd03, #f43f5e, #00026e);
+  background-size: 200% 100%;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.mti-popover-colorful {
+  background: linear-gradient(155deg, #ffffff 0%, #f0f7ff 52%, #fefce8 100%);
+  border: 1.5px solid rgba(37, 99, 235, 0.28);
+  box-shadow:
+    0 24px 52px -14px rgba(0, 2, 110, 0.35),
+    0 0 0 1px rgba(255, 255, 255, 0.85) inset;
+  animation: mtiDropdownEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mti-crest-halo {
+  box-shadow:
+    0 6px 18px -4px rgba(37, 99, 235, 0.34),
+    0 0 0 1px rgba(252, 205, 3, 0.35);
+}
+
+.mti-shortcut-trips-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff 0%, #eff6ff 42%, #e0f2fe 78%, #fef9c3 100%);
+  border: 1.5px solid rgba(37, 99, 235, 0.22);
+  box-shadow: 0 16px 36px -18px rgba(0, 2, 110, 0.26);
+}
+
+.mti-shortcut-trips-colorful::before {
+  content: "";
+  position: absolute;
+  top: -70px;
+  right: -60px;
+  width: 240px;
+  height: 240px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(37, 99, 235, 0.2) 0%, rgba(6, 182, 212, 0.14) 45%, rgba(255, 255, 255, 0) 74%);
+  pointer-events: none;
+  animation: mtiColorfulOrbA 10s ease-in-out infinite;
+}
+
+.mti-shortcut-payments-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff 0%, #ecfdf5 42%, #ecfeff 74%, #fef3c7 100%);
+  border: 1.5px solid rgba(16, 185, 129, 0.26);
+  box-shadow: 0 16px 36px -18px rgba(6, 95, 70, 0.24);
+}
+
+.mti-shortcut-payments-colorful::before {
+  content: "";
+  position: absolute;
+  bottom: -75px;
+  right: -55px;
+  width: 240px;
+  height: 240px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, rgba(252, 205, 3, 0.26) 0%, rgba(16, 185, 129, 0.16) 46%, rgba(255, 255, 255, 0) 74%);
+  pointer-events: none;
+  animation: mtiColorfulOrbB 11s ease-in-out infinite;
+}
+
+.mti-input-colorful {
+  background: linear-gradient(135deg, #ffffff 0%, #f5f9ff 62%, #fffef5 100%);
+  border: 1.5px solid rgba(37, 99, 235, 0.24);
+  color: #0f172a;
+  transition:
+    border-color 180ms ease,
+    box-shadow 200ms ease,
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 200ms ease;
+}
+
+.mti-input-colorful:hover {
+  border-color: rgba(37, 99, 235, 0.52);
+  box-shadow: 0 8px 18px -10px rgba(37, 99, 235, 0.26);
+}
+
+.mti-input-colorful:focus,
+.mti-input-colorful:focus-within {
+  outline: none;
+  border-color: #2563eb;
+  box-shadow:
+    0 10px 24px -12px rgba(0, 2, 110, 0.32),
+    0 0 0 3px rgba(252, 205, 3, 0.44),
+    0 0 0 5px rgba(37, 99, 235, 0.16);
+  transform: translate3d(0, -1px, 0);
+}
+
+.mti-btn-colorful {
+  position: relative;
+  overflow: hidden;
+  transition:
+    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    box-shadow 200ms ease,
+    filter 180ms ease;
+}
+
+.mti-btn-colorful:hover:not(:disabled) {
+  transform: translate3d(0, -1px, 0);
+  box-shadow: 0 12px 24px -10px rgba(37, 99, 235, 0.38);
+  filter: saturate(1.08);
+}
+
+.mti-btn-colorful:active:not(:disabled) {
+  transform: translate3d(0, 0, 0) scale(0.985);
+}
+
+.mti-btn-colorful::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  width: 46%;
+  background: linear-gradient(
+    108deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.32) 48%,
+    rgba(252, 205, 3, 0.22) 55%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  transform: translate3d(-175%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.mti-btn-colorful:hover:not(:disabled)::after {
+  transform: translate3d(260%, 0, 0) skewX(-18deg);
+}
+
+.mti-topbar-colorful {
+  position: relative;
+  background: linear-gradient(100deg, rgba(255, 255, 255, 0.96) 0%, rgba(239, 246, 255, 0.96) 46%, rgba(236, 254, 255, 0.95) 76%, rgba(254, 252, 232, 0.96) 100%);
+  box-shadow: 0 8px 28px -16px rgba(0, 2, 110, 0.26);
+}
+
+.mti-footer-colorful {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(138deg, #00025a 0%, #00026e 34%, #0f2c8f 68%, #0c4a6e 100%);
+}
+
+.mti-footer-colorful::before {
+  content: "";
+  position: absolute;
+  top: -110px;
+  right: -80px;
+  width: 420px;
+  height: 420px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(252, 205, 3, 0.24) 0%,
+    rgba(6, 182, 212, 0.16) 44%,
+    rgba(0, 2, 110, 0) 74%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 12s ease-in-out infinite;
+}
+
+.mti-footer-colorful::after {
+  content: "";
+  position: absolute;
+  bottom: -120px;
+  left: -90px;
+  width: 460px;
+  height: 460px;
+  border-radius: 9999px;
+  background: radial-gradient(
+    circle,
+    rgba(16, 185, 129, 0.18) 0%,
+    rgba(59, 130, 246, 0.14) 46%,
+    rgba(0, 2, 110, 0) 74%
+  );
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbB 14s ease-in-out infinite;
+}
+
+.mti-stage-animated input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.no-mti-input),
+.mti-stage-animated select:not(.no-mti-input),
+.mti-stage-animated textarea:not(.no-mti-input),
+.mti-admin-stage input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.no-mti-input),
+.mti-admin-stage select:not(.no-mti-input),
+.mti-admin-stage textarea:not(.no-mti-input),
+.mti-modal-colorful input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(.no-mti-input),
+.mti-modal-colorful select:not(.no-mti-input),
+.mti-modal-colorful textarea:not(.no-mti-input) {
+  transition:
+    border-color 180ms ease,
+    box-shadow 190ms ease,
+    background-color 180ms ease;
+}
+
+.mti-stage-animated select:focus,
+.mti-admin-stage select:focus,
+.mti-modal-colorful select:focus,
+.mti-stage-animated textarea:focus,
+.mti-admin-stage textarea:focus,
+.mti-modal-colorful textarea:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgba(252, 205, 3, 0.35), 0 8px 18px -12px rgba(0, 2, 110, 0.25);
+}
+
+.mti-hero-copy-stage {
+  position: relative;
+  display: inline-block;
+  border-radius: 1.25rem;
+  padding: 0.9rem 1.25rem 1.05rem;
+  background: linear-gradient(
+    125deg,
+    rgba(0, 2, 110, 0.56) 0%,
+    rgba(16, 42, 156, 0.44) 48%,
+    rgba(6, 95, 118, 0.46) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  backdrop-filter: blur(8px);
+  box-shadow:
+    0 20px 44px -20px rgba(0, 2, 110, 0.65),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  overflow: hidden;
+}
+
+.mti-hero-copy-stage::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: radial-gradient(
+    circle at 18% 25%,
+    rgba(252, 205, 3, 0.24) 0%,
+    rgba(56, 189, 248, 0.16) 36%,
+    rgba(16, 185, 129, 0.12) 58%,
+    rgba(0, 2, 110, 0) 76%
+  );
+  pointer-events: none;
+  animation: mtiColorfulOrbA 10s ease-in-out infinite;
+}
+
+.mti-hero-copy-stage::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #fccd03, #38bdf8, #34d399, #fb7185, #fccd03);
+  background-size: 200% 100%;
+  animation: mtiHeroShimmer 6s linear infinite;
+  pointer-events: none;
+}
+
+@keyframes mtiHeroShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.mti-hero-gradient-text {
+  background: linear-gradient(
+    95deg,
+    #ffffff 0%,
+    #fef08a 26%,
+    #bae6fd 54%,
+    #a7f3d0 78%,
+    #ffffff 100%
+  );
+  background-size: 220% auto;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 10px rgba(0, 2, 110, 0.48));
+  animation: mtiHeroShimmer 7.5s ease-in-out infinite;
+}
+
+html[data-motion="calm"] .mti-orbit-spin,
+html[data-motion="calm"] .mti-orbit-reverse,
+html[data-motion="calm"] .mti-jet-cruise,
+html[data-motion="calm"] .mti-contrail-pulse,
+html[data-motion="calm"] .mti-contrail-flow,
+html[data-motion="calm"] .mti-beacon-pulse,
+html[data-motion="calm"] .mti-crest-badge::after,
+html[data-motion="calm"] .mti-svc-flight-plane,
+html[data-motion="calm"] .mti-svc-hotel-lift,
+html[data-motion="calm"] .mti-svc-win-1,
+html[data-motion="calm"] .mti-svc-win-2,
+html[data-motion="calm"] .mti-svc-compass-spin,
+html[data-motion="calm"] .mti-svc-pin-bounce,
+html[data-motion="calm"] .mti-svc-visa-stamp,
+html[data-motion="calm"] .mti-svc-gift-float,
+html[data-motion="calm"] .mti-svc-shimmer,
+html[data-motion="calm"] .mti-flag-badge,
+html[data-motion="calm"] .mti-airline-badge::after,
+html[data-motion="calm"] .mti-cta-sheen::after,
+html[data-motion="calm"] .mti-card-3d::after,
+html[data-motion="calm"] .mti-pay-pulse::before,
+html[data-motion="calm"] .mti-panel-enter,
+html[data-motion="calm"] .mti-option-enter,
+html[data-motion="calm"] .mti-check-pop,
+html[data-motion="calm"] .mti-calendar-swap,
+html[data-motion="calm"] .mti-stagger-1,
+html[data-motion="calm"] .mti-stagger-2,
+html[data-motion="calm"] .mti-stagger-3,
+html[data-motion="calm"] .mti-stagger-4,
+html[data-motion="calm"] .mti-bar-grow,
+html[data-motion="calm"] .mti-stage-animated::before,
+html[data-motion="calm"] .mti-stage-animated::after,
+html[data-motion="calm"] .mti-admin-stage::before,
+html[data-motion="calm"] .mti-admin-stage::after,
+html[data-motion="calm"] .mti-price-box-animated::before,
+html[data-motion="calm"] .mti-processing-dot,
+html[data-motion="calm"] .mti-processing-banner::after,
+html[data-motion="calm"] .mti-colorful-top-ribbon::after,
+html[data-motion="calm"] .mti-search-widget-bg-layer::before,
+html[data-motion="calm"] .mti-search-widget-bg-layer::after,
+html[data-motion="calm"] .mti-flight-result-colorful::before,
+html[data-motion="calm"] .mti-drawer-header-colorful::before,
+html[data-motion="calm"] .mti-drawer-footer-colorful::after,
+html[data-motion="calm"] .mti-profile-hero-colorful::before,
+html[data-motion="calm"] .mti-profile-card-colorful::before,
+html[data-motion="calm"] .mti-shortcut-trips-colorful::before,
+html[data-motion="calm"] .mti-shortcut-payments-colorful::before,
+html[data-motion="calm"] .mti-footer-colorful::before,
+html[data-motion="calm"] .mti-footer-colorful::after,
+html[data-motion="calm"] .mti-modal-colorful,
+html[data-motion="calm"] .mti-popover-colorful,
+html[data-motion="calm"] .mti-hero-copy-stage::before,
+html[data-motion="calm"] .mti-hero-copy-stage::after,
+html[data-motion="calm"] .mti-hero-gradient-text,
+html[data-motion="calm"] .mti-showcase-card-blue::before,
+html[data-motion="calm"] .mti-showcase-card-emerald::before {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mti-orbit-spin,
+  .mti-orbit-reverse,
+  .mti-jet-cruise,
+  .mti-contrail-pulse,
+  .mti-contrail-flow,
+  .mti-beacon-pulse,
+  .mti-crest-badge::after,
+  .mti-svc-flight-plane,
+  .mti-svc-hotel-lift,
+  .mti-svc-win-1,
+  .mti-svc-win-2,
+  .mti-svc-compass-spin,
+  .mti-svc-pin-bounce,
+  .mti-svc-visa-stamp,
+  .mti-svc-gift-float,
+  .mti-svc-shimmer,
+  .mti-flag-badge,
+  .mti-airline-badge::after,
+  .mti-cta-sheen::after,
+  .mti-card-3d::after,
+  .mti-pay-pulse::before,
+  .mti-auth-bar,
+  .mti-dropdown-enter,
+  .mti-panel-enter,
+  .mti-option-enter,
+  .mti-modal-enter,
+  .mti-check-pop,
+  .mti-calendar-swap,
+  .mti-stagger-1,
+  .mti-stagger-2,
+  .mti-stagger-3,
+  .mti-stagger-4,
+  .mti-bar-grow,
+  .mti-stage-animated::before,
+  .mti-stage-animated::after,
+  .mti-admin-stage::before,
+  .mti-admin-stage::after,
+  .mti-price-box-animated::before,
+  .mti-processing-dot,
+  .mti-processing-banner::after,
+  .mti-colorful-top-ribbon::after,
+  .mti-search-widget-bg-layer::before,
+  .mti-search-widget-bg-layer::after,
+  .mti-flight-result-colorful::before,
+  .mti-drawer-header-colorful::before,
+  .mti-drawer-footer-colorful::after,
+  .mti-profile-hero-colorful::before,
+  .mti-profile-card-colorful::before,
+  .mti-shortcut-trips-colorful::before,
+  .mti-shortcut-payments-colorful::before,
+  .mti-footer-colorful::before,
+  .mti-footer-colorful::after,
+  .mti-modal-colorful,
+  .mti-popover-colorful,
+  .mti-hero-copy-stage::before,
+  .mti-hero-copy-stage::after,
+  .mti-hero-gradient-text,
+  .mti-showcase-card-blue::before,
+  .mti-showcase-card-emerald::before {
+    animation: none !important;
+    transform: none !important;
+  }
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  header,
+  nav,
+  footer,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  .mti-modal-colorful {
+    position: static !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #ffffff !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+}
+
+
+

@@ -1,0 +1,1148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Role & ID Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailDocId(id) {
+      return id is string
+        && id.size() >= 3
+        && id.size() <= 200
+        && !id.matches('.*[/\\\\].*')
+        && id.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isRoleLockedNonAdmin() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && ('roleLockedByAdmin' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.roleLockedByAdmin == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role != 'admin';
+    }
+
+    function isAdmin() {
+      return isVerified() && !isRoleLockedNonAdmin() && (
+        (request.auth.token.email is string && request.auth.token.email.lower() in [
+          'abubokkor3.1416@gmail.com',
+          'mdharunorroshid2000786@gmail.com',
+          'golamrabbiofficial786@gmail.com',
+          'husanayarabegum@gmail.com',
+          'husnayara0@gmail.com',
+          'g.rabbiofficials@gmail.com',
+          'golamrabbi25042000@gmail.com'
+        ]) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isManager() {
+      return isAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
+      );
+    }
+
+    function isStaff() {
+      return isAdmin() || (
+        isVerified()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'active'
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['manager', 'staff']
+      );
+    }
+
+    // --- Collection Rules ---
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      function hasActiveRoleInvite(expectedRole) {
+        return isVerified()
+          && request.auth.token.email is string
+          && isValidEmailDocId(request.auth.token.email.lower())
+          && exists(/databases/$(database)/documents/staff_invites/$(request.auth.token.email.lower()))
+          && get(/databases/$(database)/documents/staff_invites/$(request.auth.token.email.lower())).data.active == true
+          && get(/databases/$(database)/documents/staff_invites/$(request.auth.token.email.lower())).data.role == expectedRole;
+      }
+
+      function isValidUserProfile(data) {
+        return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'accountStatus', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'uid', 'email', 'displayName', 'phone', 'whatsapp', 'company', 'profession', 'role', 'accountStatus',
+            'agentStatus', 'agencyName', 'tradeLicenseNumber', 'civilAviationLicense', 'atabNumber', 'iataCode', 'tinNumber',
+            'businessAddress', 'businessCity', 'ownerName', 'agentAppliedAt', 'agentReviewedAt', 'agentReviewNote',
+            'agentCommissionPercent', 'roleLockedByAdmin',
+            'avatarUrl', 'avatarBadge', 'profileTheme',
+            'firstName', 'lastName', 'dob', 'nid', 'gender', 'maritalStatus', 'bloodGroup',
+            'presentAddress', 'permanentAddress', 'passportNumber', 'passportExpiry', 'passportCountry',
+            'emergencyContact', 'nationality', 'religion', 'preferredLanguage',
+            'homeAirport', 'seatPreference', 'mealPreference', 'frequentFlyer', 'bio',
+            'loyaltyPoints', 'loyaltyTier', 'walletBalance', 'lastWalletTxId', 'createdAt', 'updatedAt'
+          ])
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+          && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+          && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 32))
+          && (!('company' in data) || (data.company is string && data.company.size() <= 120))
+          && (!('profession' in data) || (data.profession is string && data.profession.size() <= 100))
+          && (!('agentStatus' in data) || (data.agentStatus in ['none', 'pending', 'approved', 'rejected']))
+          && (!('agencyName' in data) || (data.agencyName is string && data.agencyName.size() <= 140))
+          && (!('tradeLicenseNumber' in data) || (data.tradeLicenseNumber is string && data.tradeLicenseNumber.size() <= 80))
+          && (!('civilAviationLicense' in data) || (data.civilAviationLicense is string && data.civilAviationLicense.size() <= 80))
+          && (!('atabNumber' in data) || (data.atabNumber is string && data.atabNumber.size() <= 60))
+          && (!('iataCode' in data) || (data.iataCode is string && data.iataCode.size() <= 40))
+          && (!('tinNumber' in data) || (data.tinNumber is string && data.tinNumber.size() <= 60))
+          && (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 240))
+          && (!('businessCity' in data) || (data.businessCity is string && data.businessCity.size() <= 80))
+          && (!('ownerName' in data) || (data.ownerName is string && data.ownerName.size() <= 100))
+          && (!('agentAppliedAt' in data) || (data.agentAppliedAt is string && data.agentAppliedAt.size() <= 40))
+          && (!('agentReviewedAt' in data) || (data.agentReviewedAt is string && data.agentReviewedAt.size() <= 40))
+          && (!('agentReviewNote' in data) || (data.agentReviewNote is string && data.agentReviewNote.size() <= 300))
+          && (!('agentCommissionPercent' in data) || (data.agentCommissionPercent is number && data.agentCommissionPercent >= 0 && data.agentCommissionPercent <= 50))
+          && (!('roleLockedByAdmin' in data) || data.roleLockedByAdmin is bool)
+          && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 500))
+          && (!('avatarBadge' in data) || (data.avatarBadge is string && data.avatarBadge.size() <= 24))
+          && (!('profileTheme' in data) || (data.profileTheme in ['aurora', 'sunset', 'emerald', 'ocean', 'royal']))
+          && (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 80))
+          && (!('lastName' in data) || (data.lastName is string && data.lastName.size() <= 80))
+          && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
+          && (!('nid' in data) || (data.nid is string && data.nid.size() <= 40))
+          && (!('gender' in data) || (data.gender is string && data.gender.size() <= 24))
+          && (!('maritalStatus' in data) || (data.maritalStatus is string && data.maritalStatus.size() <= 24))
+          && (!('bloodGroup' in data) || (data.bloodGroup is string && data.bloodGroup.size() <= 12))
+          && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 240))
+          && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 240))
+          && (!('passportNumber' in data) || (data.passportNumber is string && data.passportNumber.size() <= 40))
+          && (!('passportExpiry' in data) || (data.passportExpiry is string && data.passportExpiry.size() <= 32))
+          && (!('passportCountry' in data) || (data.passportCountry is string && data.passportCountry.size() <= 80))
+          && (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 64))
+          && (!('nationality' in data) || (data.nationality is string && data.nationality.size() <= 80))
+          && (!('religion' in data) || (data.religion is string && data.religion.size() <= 40))
+          && (!('preferredLanguage' in data) || (data.preferredLanguage is string && data.preferredLanguage.size() <= 40))
+          && (!('homeAirport' in data) || (data.homeAirport is string && data.homeAirport.size() <= 16))
+          && (!('seatPreference' in data) || (data.seatPreference is string && data.seatPreference.size() <= 40))
+          && (!('mealPreference' in data) || (data.mealPreference is string && data.mealPreference.size() <= 40))
+          && (!('frequentFlyer' in data) || (data.frequentFlyer is string && data.frequentFlyer.size() <= 60))
+          && (!('bio' in data) || (data.bio is string && data.bio.size() <= 320))
+          && (!('loyaltyPoints' in data) || (data.loyaltyPoints is int && data.loyaltyPoints >= 0 && data.loyaltyPoints <= 10000000))
+          && (!('loyaltyTier' in data) || (data.loyaltyTier in ['Bronze', 'Silver', 'Gold', 'Platinum']))
+          && (!('walletBalance' in data) || (data.walletBalance is number && data.walletBalance >= 0 && data.walletBalance <= 100000000))
+          && (!('lastWalletTxId' in data) || isValidId(data.lastWalletTxId))
+          && data.role in ['customer', 'agent', 'staff', 'manager', 'admin']
+          && data.accountStatus in ['active', 'suspended']
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      function isValidWalletBalanceUpdate(targetUid, existingData, incomingData) {
+        return ('walletBalance' in incomingData)
+          && ('lastWalletTxId' in incomingData)
+          && isValidId(incomingData.lastWalletTxId)
+          && incomingData.role == existingData.role
+          && incomingData.accountStatus == existingData.accountStatus
+          && incomingData.diff(existingData).affectedKeys().hasOnly(['walletBalance', 'lastWalletTxId', 'updatedAt'])
+          && existsAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId))
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.userId == targetUid
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.status == 'completed'
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.balanceAfter == incomingData.walletBalance
+          && (
+            isStaff() || (
+              isVerified() &&
+              request.auth.uid == targetUid &&
+              getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.type in ['deposit', 'booking_payment']
+            )
+          );
+      }
+
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isStaff());
+      allow list: if isStaff() || (request.auth != null && resource.data.uid == request.auth.uid);
+      allow create: if request.auth != null
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            request.resource.data.accountStatus == 'active' &&
+            (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0) &&
+            !('lastWalletTxId' in request.resource.data) &&
+            !('agentCommissionPercent' in request.resource.data) &&
+            !('roleLockedByAdmin' in request.resource.data) &&
+            !('agentReviewedAt' in request.resource.data) &&
+            !('agentReviewNote' in request.resource.data) &&
+            (
+              (request.resource.data.role == 'customer' && (!('agentStatus' in request.resource.data) || request.resource.data.agentStatus == 'none')) ||
+              (
+                request.resource.data.role == 'agent' &&
+                request.resource.data.agentStatus == 'pending' &&
+                ('agencyName' in request.resource.data) && request.resource.data.agencyName.size() >= 2 &&
+                ('tradeLicenseNumber' in request.resource.data) && request.resource.data.tradeLicenseNumber.size() >= 3
+              ) ||
+              (request.resource.data.role in ['staff', 'manager'] && hasActiveRoleInvite(request.resource.data.role))
+            )
+          )
+        );
+      allow update: if request.auth != null
+        && isValidId(userId)
+        && isValidUserProfile(request.resource.data)
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin() ||
+          isValidWalletBalanceUpdate(userId, resource.data, request.resource.data) ||
+          (
+            request.auth.uid == userId &&
+            request.resource.data.role == resource.data.role &&
+            request.resource.data.accountStatus == resource.data.accountStatus &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'displayName', 'phone', 'whatsapp', 'company', 'profession', 'avatarUrl', 'avatarBadge', 'profileTheme',
+              'firstName', 'lastName', 'dob', 'nid', 'gender', 'maritalStatus', 'bloodGroup',
+              'presentAddress', 'permanentAddress', 'passportNumber', 'passportExpiry', 'passportCountry',
+              'emergencyContact', 'nationality', 'religion', 'preferredLanguage',
+              'homeAirport', 'seatPreference', 'mealPreference', 'frequentFlyer', 'bio', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            resource.data.accountStatus == 'active' &&
+            resource.data.role == 'customer' &&
+            request.resource.data.accountStatus == resource.data.accountStatus &&
+            request.resource.data.role == 'agent' &&
+            request.resource.data.agentStatus == 'pending' &&
+            ('agencyName' in request.resource.data) && request.resource.data.agencyName.size() >= 2 &&
+            ('tradeLicenseNumber' in request.resource.data) && request.resource.data.tradeLicenseNumber.size() >= 3 &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'role', 'agentStatus', 'agencyName', 'tradeLicenseNumber', 'civilAviationLicense',
+              'atabNumber', 'iataCode', 'tinNumber', 'businessAddress', 'businessCity',
+              'ownerName', 'company', 'phone', 'whatsapp', 'agentAppliedAt', 'updatedAt'
+            ])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            resource.data.accountStatus == 'active' &&
+            resource.data.role == 'customer' &&
+            request.resource.data.accountStatus == resource.data.accountStatus &&
+            request.resource.data.role in ['staff', 'manager'] &&
+            hasActiveRoleInvite(request.resource.data.role) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'role', 'company', 'displayName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+
+      match /travelers/{travelerId} {
+        function isValidCustomProfileField(f) {
+          return f is map
+            && f.keys().hasAll(['label', 'value'])
+            && f.keys().hasOnly(['label', 'value'])
+            && f.label is string && f.label.size() >= 1 && f.label.size() <= 40
+            && f.value is string && f.value.size() <= 120;
+        }
+
+        function isValidSavedTraveler(data) {
+          return data.keys().hasAll(['id', 'userId', 'title', 'firstName', 'lastName', 'nationality', 'createdAt', 'updatedAt'])
+            && data.keys().hasOnly([
+              'id', 'userId', 'profileLabel', 'profileCategory', 'title', 'firstName', 'lastName',
+              'email', 'phone', 'dob', 'gender', 'nid', 'nationality',
+              'passportNumber', 'passportExpiry', 'passportCountry', 'frequentFlyer',
+              'seatPreference', 'mealPreference', 'homeAirport', 'company', 'notes',
+              'colorTheme', 'isDefault', 'customFields', 'createdAt', 'updatedAt'
+            ])
+            && (!('profileLabel' in data) || (data.profileLabel is string && data.profileLabel.size() <= 60))
+            && (!('profileCategory' in data) || (data.profileCategory is string && data.profileCategory.size() <= 32))
+            && data.title in ['MR.', 'MS.', 'MRS.', 'MSTR.', 'MISS']
+            && data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 80
+            && data.lastName is string && data.lastName.size() >= 1 && data.lastName.size() <= 80
+            && (!('email' in data) || (data.email is string && data.email.size() <= 160))
+            && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+            && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
+            && (!('gender' in data) || (data.gender is string && data.gender.size() <= 24))
+            && (!('nid' in data) || (data.nid is string && data.nid.size() <= 40))
+            && data.nationality is string && data.nationality.size() >= 1 && data.nationality.size() <= 80
+            && (!('passportNumber' in data) || (data.passportNumber is string && data.passportNumber.size() <= 40))
+            && (!('passportExpiry' in data) || (data.passportExpiry is string && data.passportExpiry.size() <= 32))
+            && (!('passportCountry' in data) || (data.passportCountry is string && data.passportCountry.size() <= 80))
+            && (!('frequentFlyer' in data) || (data.frequentFlyer is string && data.frequentFlyer.size() <= 60))
+            && (!('seatPreference' in data) || (data.seatPreference is string && data.seatPreference.size() <= 40))
+            && (!('mealPreference' in data) || (data.mealPreference is string && data.mealPreference.size() <= 40))
+            && (!('homeAirport' in data) || (data.homeAirport is string && data.homeAirport.size() <= 16))
+            && (!('company' in data) || (data.company is string && data.company.size() <= 120))
+            && (!('notes' in data) || (data.notes is string && data.notes.size() <= 300))
+            && (!('colorTheme' in data) || (data.colorTheme in ['aurora', 'sunset', 'emerald', 'ocean', 'royal']))
+            && (!('isDefault' in data) || data.isDefault is bool)
+            && (!('customFields' in data) || (
+              data.customFields is list
+              && data.customFields.size() <= 8
+              && (data.customFields.size() == 0 || isValidCustomProfileField(data.customFields[0]))
+            ))
+            && data.createdAt is timestamp
+            && data.updatedAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(travelerId) && ((request.auth != null && request.auth.uid == userId) || isStaff());
+        allow list: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isStaff());
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(travelerId)
+          && request.auth.uid == userId
+          && isValidSavedTraveler(request.resource.data)
+          && request.resource.data.id == travelerId
+          && request.resource.data.userId == userId
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(travelerId)
+          && request.auth.uid == userId
+          && isValidSavedTraveler(request.resource.data)
+          && request.resource.data.id == resource.data.id
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(travelerId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      }
+
+      match /saved/{itemId} {
+        function isValidSavedItem(data) {
+          return data.keys().hasAll(['id', 'userId', 'itemType', 'title', 'price', 'currency', 'createdAt'])
+            && data.keys().hasOnly(['id', 'userId', 'itemType', 'title', 'subtitle', 'price', 'currency', 'imageUrl', 'createdAt'])
+            && data.itemType in ['flight', 'hotel', 'tour']
+            && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+            && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 220))
+            && data.price is number && data.price >= 0 && data.price <= 100000000
+            && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+            && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+            && data.createdAt is timestamp;
+        }
+
+        allow get: if isValidId(userId) && isValidId(itemId) && request.auth != null && request.auth.uid == userId;
+        allow list: if isValidId(userId) && request.auth != null && request.auth.uid == userId;
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(itemId)
+          && request.auth.uid == userId
+          && isValidSavedItem(request.resource.data)
+          && request.resource.data.id == itemId
+          && request.resource.data.userId == userId
+          && request.resource.data.createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(itemId) && request.auth != null && request.auth.uid == userId;
+      }
+    }
+
+    match /admins/{userId} {
+      function isValidAdminRecord(data) {
+        return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt'])
+          && data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt'])
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+          && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+          && data.createdAt is timestamp;
+      }
+
+      allow get: if isValidId(userId) && ((request.auth != null && request.auth.uid == userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(userId)
+        && isValidAdminRecord(request.resource.data)
+        && request.resource.data.uid == userId
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    match /staff_invites/{emailKey} {
+      function isValidStaffInvite(data) {
+        return data.keys().hasAll(['id', 'email', 'displayName', 'role', 'active', 'createdBy', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'id', 'email', 'displayName', 'role', 'department',
+            'active', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && isValidEmailDocId(data.id)
+          && isValidEmailDocId(data.email)
+          && data.id == data.email
+          && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+          && data.role in ['staff', 'manager']
+          && (!('department' in data) || (data.department is string && data.department.size() <= 80))
+          && data.active is bool
+          && isValidId(data.createdBy)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidEmailDocId(emailKey) && (
+        isAdmin() ||
+        (isVerified() && request.auth.token.email is string && request.auth.token.email.lower() == emailKey)
+      );
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidEmailDocId(emailKey)
+        && isValidStaffInvite(request.resource.data)
+        && request.resource.data.id == emailKey
+        && request.resource.data.email == emailKey
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidEmailDocId(emailKey)
+        && isValidStaffInvite(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.email == resource.data.email
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidEmailDocId(emailKey) && isAdmin();
+    }
+
+    match /bookings/{bookingId} {
+      function isValidBookingPassenger(p) {
+        return p is map
+          && p.keys().hasAll(['title', 'paxType', 'firstName', 'lastName'])
+          && p.keys().hasOnly([
+            'title', 'paxType', 'firstName', 'lastName', 'dob', 'gender',
+            'nationality', 'passportNumber', 'passportExpiry', 'passportCountry',
+            'frequentFlyer', 'mealPreference', 'seatPreference'
+          ])
+          && p.title in ['MR.', 'MS.', 'MRS.', 'MSTR.', 'MISS']
+          && p.paxType in ['ADULT', 'CHILD', 'INFANT']
+          && p.firstName is string && p.firstName.size() >= 1 && p.firstName.size() <= 80
+          && p.lastName is string && p.lastName.size() >= 1 && p.lastName.size() <= 80
+          && (!('dob' in p) || (p.dob is string && p.dob.size() <= 32))
+          && (!('gender' in p) || (p.gender is string && p.gender.size() <= 24))
+          && (!('nationality' in p) || (p.nationality is string && p.nationality.size() <= 80))
+          && (!('passportNumber' in p) || (p.passportNumber is string && p.passportNumber.size() <= 40))
+          && (!('passportExpiry' in p) || (p.passportExpiry is string && p.passportExpiry.size() <= 32))
+          && (!('passportCountry' in p) || (p.passportCountry is string && p.passportCountry.size() <= 80))
+          && (!('frequentFlyer' in p) || (p.frequentFlyer is string && p.frequentFlyer.size() <= 60))
+          && (!('mealPreference' in p) || (p.mealPreference is string && p.mealPreference.size() <= 40))
+          && (!('seatPreference' in p) || (p.seatPreference is string && p.seatPreference.size() <= 40));
+      }
+
+      function hasBookingTicketAndPnr(data) {
+        return ('ticketNumber' in data)
+          && data.ticketNumber is string
+          && data.ticketNumber.size() >= 1
+          && data.ticketNumber.size() <= 120
+          && (
+            (('reservationPnr' in data) && data.reservationPnr is string && data.reservationPnr.size() >= 1 && data.reservationPnr.size() <= 40)
+            || (('airlinePnr' in data) && data.airlinePnr is string && data.airlinePnr.size() >= 1 && data.airlinePnr.size() <= 40)
+          );
+      }
+
+      function canTransitionToRefunded(existingData, incomingData) {
+        return incomingData.paymentStatus != 'refunded'
+          || existingData.paymentStatus == 'refunded'
+          || (existingData.paymentStatus == 'paid' && hasBookingTicketAndPnr(incomingData));
+      }
+
+      function canApproveOrCompleteTicketService(existingData, incomingData) {
+        return !('ticketServiceStatus' in incomingData)
+          || !(incomingData.ticketServiceStatus in ['approved', 'completed'])
+          || !('ticketServiceType' in incomingData)
+          || !(incomingData.ticketServiceType in ['void', 'refund', 'reissue'])
+          || (
+            ('ticketServiceStatus' in existingData && existingData.ticketServiceStatus == incomingData.ticketServiceStatus)
+            || (existingData.paymentStatus == 'paid' && hasBookingTicketAndPnr(incomingData))
+          );
+      }
+
+      function isValidBooking(data) {
+        return data.keys().hasAll([
+            'id', 'bookingRef', 'userId', 'customerName', 'customerEmail',
+            'bookingType', 'title', 'destination', 'checkInDate', 'travelersCount',
+            'baseAmount', 'markupAmount', 'taxAmount', 'totalAmount', 'currency',
+            'provider', 'status', 'paymentStatus', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'bookingRef', 'userId', 'customerName', 'customerEmail', 'customerPhone',
+            'bookingType', 'title', 'subtitle', 'origin', 'destination',
+            'checkInDate', 'checkOutDate', 'travelersCount', 'passengers',
+            'baseAmount', 'markupAmount', 'taxAmount', 'discountAmount', 'totalAmount', 'currency',
+            'provider', 'externalRef', 'reservationPnr', 'airlinePnr', 'ticketNumber',
+            'airlineManageUrl', 'airlineTicketUrl',
+            'ticketDeliveryStatus', 'ticketDeliveredAt',
+            'ticketServiceType', 'ticketServiceStatus', 'ticketServiceReason',
+            'ticketServiceReissueDate', 'ticketServiceReissueReturnDate',
+            'ticketServiceFee', 'ticketServiceDeskNote',
+            'ticketServiceRequestedAt', 'ticketServiceUpdatedAt',
+            'promoCode', 'paymentMethod', 'walletTxId', 'addonsSummary',
+            'status', 'paymentStatus', 'notes', 'itineraryMeta', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.userId)
+          && data.bookingRef is string && data.bookingRef.size() >= 4 && data.bookingRef.size() <= 32
+          && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+          && data.customerEmail is string && data.customerEmail.size() >= 3 && data.customerEmail.size() <= 200
+          && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 32))
+          && data.bookingType in ['flight', 'hotel', 'package', 'tour', 'giftcard']
+          && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+          && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 220))
+          && (!('origin' in data) || (data.origin is string && data.origin.size() <= 80))
+          && data.destination is string && data.destination.size() >= 1 && data.destination.size() <= 120
+          && data.checkInDate is string && data.checkInDate.size() >= 4 && data.checkInDate.size() <= 32
+          && (!('checkOutDate' in data) || (data.checkOutDate is string && data.checkOutDate.size() <= 32))
+          && data.travelersCount is int && data.travelersCount >= 1 && data.travelersCount <= 20
+          && (!('passengers' in data) || (data.passengers is list && data.passengers.size() <= 20 && (data.passengers.size() == 0 || isValidBookingPassenger(data.passengers[0]))))
+          && data.baseAmount is number && data.baseAmount >= 0 && data.baseAmount <= 100000000
+          && data.markupAmount is number && data.markupAmount >= 0 && data.markupAmount <= 50000000
+          && data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 50000000
+          && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 50000000))
+          && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 200000000
+          && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+          && data.provider is string && data.provider.size() >= 2 && data.provider.size() <= 60
+          && (!('externalRef' in data) || (data.externalRef is string && data.externalRef.size() <= 120))
+          && (!('reservationPnr' in data) || (data.reservationPnr is string && data.reservationPnr.size() <= 40))
+          && (!('airlinePnr' in data) || (data.airlinePnr is string && data.airlinePnr.size() <= 40))
+          && (!('ticketNumber' in data) || (data.ticketNumber is string && data.ticketNumber.size() <= 120))
+          && (!('airlineManageUrl' in data) || (data.airlineManageUrl is string && data.airlineManageUrl.size() <= 500))
+          && (!('airlineTicketUrl' in data) || (data.airlineTicketUrl is string && data.airlineTicketUrl.size() <= 500))
+          && (!('ticketDeliveryStatus' in data) || (data.ticketDeliveryStatus in ['pending', 'issued', 'delivered']))
+          && (!('ticketDeliveredAt' in data) || (data.ticketDeliveredAt is string && data.ticketDeliveredAt.size() <= 40))
+          && (!('ticketServiceType' in data) || (data.ticketServiceType in ['none', 'void', 'refund', 'reissue']))
+          && (!('ticketServiceStatus' in data) || (data.ticketServiceStatus in ['none', 'requested', 'processing', 'approved', 'completed', 'rejected']))
+          && (!('ticketServiceReason' in data) || (data.ticketServiceReason is string && data.ticketServiceReason.size() <= 300))
+          && (!('ticketServiceReissueDate' in data) || (data.ticketServiceReissueDate is string && data.ticketServiceReissueDate.size() <= 32))
+          && (!('ticketServiceReissueReturnDate' in data) || (data.ticketServiceReissueReturnDate is string && data.ticketServiceReissueReturnDate.size() <= 32))
+          && (!('ticketServiceFee' in data) || (data.ticketServiceFee is number && data.ticketServiceFee >= 0 && data.ticketServiceFee <= 50000000))
+          && (!('ticketServiceDeskNote' in data) || (data.ticketServiceDeskNote is string && data.ticketServiceDeskNote.size() <= 400))
+          && (!('ticketServiceRequestedAt' in data) || (data.ticketServiceRequestedAt is string && data.ticketServiceRequestedAt.size() <= 40))
+          && (!('ticketServiceUpdatedAt' in data) || (data.ticketServiceUpdatedAt is string && data.ticketServiceUpdatedAt.size() <= 40))
+          && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
+          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60))
+          && (!('walletTxId' in data) || isValidId(data.walletTxId))
+          && (!('addonsSummary' in data) || (data.addonsSummary is string && data.addonsSummary.size() <= 240))
+          && data.status in ['pending', 'confirmed', 'checked_in', 'completed', 'cancelled']
+          && data.paymentStatus in ['unpaid', 'paid', 'refunded']
+          && (!('notes' in data) || (data.notes is string && data.notes.size() <= 500))
+          && (!('itineraryMeta' in data) || (data.itineraryMeta is string && data.itineraryMeta.size() <= 2400))
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      function isValidWalletBookingSettlement(bookingData) {
+        return isVerified()
+          && bookingData.userId == request.auth.uid
+          && bookingData.status == 'confirmed'
+          && bookingData.paymentStatus == 'paid'
+          && bookingData.paymentMethod == 'Main Balance (Advance Deposit)'
+          && ('walletTxId' in bookingData)
+          && isValidId(bookingData.walletTxId)
+          && existsAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId))
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId)).data.type == 'booking_payment'
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId)).data.status == 'completed'
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId)).data.userId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId)).data.bookingId == bookingData.id
+          && getAfter(/databases/$(database)/documents/wallet_transactions/$(bookingData.walletTxId)).data.amount >= bookingData.totalAmount - 0.05
+          && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastWalletTxId == bookingData.walletTxId;
+      }
+
+      allow get: if isValidId(bookingId) && (
+        isStaff() ||
+        (request.auth != null && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(bookingId)
+        && isValidBooking(request.resource.data)
+        && request.resource.data.id == bookingId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (isStaff() && request.resource.data.paymentStatus != 'refunded') ||
+          (
+            request.resource.data.userId == request.auth.uid &&
+            !('reservationPnr' in request.resource.data) &&
+            !('airlinePnr' in request.resource.data) &&
+            !('ticketNumber' in request.resource.data) &&
+            !('airlineManageUrl' in request.resource.data) &&
+            !('airlineTicketUrl' in request.resource.data) &&
+            !('ticketDeliveredAt' in request.resource.data) &&
+            !('ticketServiceFee' in request.resource.data) &&
+            !('ticketServiceDeskNote' in request.resource.data) &&
+            (!('ticketDeliveryStatus' in request.resource.data) || request.resource.data.ticketDeliveryStatus == 'pending') &&
+            (!('ticketServiceType' in request.resource.data) || request.resource.data.ticketServiceType == 'none') &&
+            (!('ticketServiceStatus' in request.resource.data) || request.resource.data.ticketServiceStatus == 'none') &&
+            (
+              (
+                request.resource.data.status == 'pending' &&
+                request.resource.data.paymentStatus == 'unpaid' &&
+                !('walletTxId' in request.resource.data)
+              ) ||
+              isValidWalletBookingSettlement(request.resource.data)
+            )
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(bookingId)
+        && isValidBooking(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            isManager() &&
+            canTransitionToRefunded(resource.data, request.resource.data) &&
+            canApproveOrCompleteTicketService(resource.data, request.resource.data)
+          ) ||
+          (
+            isStaff() &&
+            canTransitionToRefunded(resource.data, request.resource.data) &&
+            canApproveOrCompleteTicketService(resource.data, request.resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'externalRef', 'reservationPnr', 'airlinePnr', 'ticketNumber',
+              'airlineManageUrl', 'airlineTicketUrl',
+              'ticketDeliveryStatus', 'ticketDeliveredAt',
+              'checkInDate', 'checkOutDate',
+              'ticketServiceType', 'ticketServiceStatus', 'ticketServiceReason',
+              'ticketServiceReissueDate', 'ticketServiceReissueReturnDate',
+              'ticketServiceFee', 'ticketServiceDeskNote',
+              'ticketServiceRequestedAt', 'ticketServiceUpdatedAt',
+              'status', 'paymentStatus',
+              'paymentMethod', 'notes', 'updatedAt'
+            ])
+          ) ||
+          (
+            resource.data.userId == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            resource.data.paymentStatus == 'unpaid' &&
+            (!('ticketDeliveryStatus' in resource.data) || resource.data.ticketDeliveryStatus == 'pending') &&
+            request.resource.data.status == 'cancelled' &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          ) ||
+          (
+            resource.data.userId == request.auth.uid &&
+            resource.data.paymentStatus == 'paid' &&
+            resource.data.status in ['confirmed', 'checked_in'] &&
+            ('ticketDeliveryStatus' in resource.data) &&
+            resource.data.ticketDeliveryStatus in ['issued', 'delivered'] &&
+            hasBookingTicketAndPnr(resource.data) &&
+            request.resource.data.status == resource.data.status &&
+            request.resource.data.paymentStatus == resource.data.paymentStatus &&
+            request.resource.data.ticketServiceType in ['void', 'refund', 'reissue'] &&
+            request.resource.data.ticketServiceStatus == 'requested' &&
+            (!('ticketServiceFee' in request.resource.data) || ('ticketServiceFee' in resource.data && request.resource.data.ticketServiceFee == resource.data.ticketServiceFee)) &&
+            (!('ticketServiceDeskNote' in request.resource.data) || ('ticketServiceDeskNote' in resource.data && request.resource.data.ticketServiceDeskNote == resource.data.ticketServiceDeskNote)) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'ticketServiceType', 'ticketServiceStatus', 'ticketServiceReason',
+              'ticketServiceReissueDate', 'ticketServiceReissueReturnDate',
+              'ticketServiceRequestedAt', 'ticketServiceUpdatedAt',
+              'notes', 'updatedAt'
+            ])
+          ) ||
+          (
+            resource.data.userId == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            resource.data.paymentStatus == 'unpaid' &&
+            request.resource.data.status == resource.data.status &&
+            request.resource.data.paymentStatus == resource.data.paymentStatus &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentMethod', 'notes', 'updatedAt'])
+          ) ||
+          (
+            resource.data.userId == request.auth.uid &&
+            resource.data.status == 'pending' &&
+            resource.data.paymentStatus == 'unpaid' &&
+            request.resource.data.paymentMethod == 'Main Balance (Advance Deposit)' &&
+            isValidWalletBookingSettlement(request.resource.data) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status', 'paymentStatus', 'paymentMethod', 'walletTxId', 'notes', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    match /packages/{packageId} {
+      function isValidPackage(data) {
+        return data.keys().hasAll([
+            'id', 'code', 'title', 'category', 'destination', 'durationDays',
+            'basePrice', 'currency', 'availableSlots', 'featured', 'active',
+            'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'code', 'title', 'category', 'origin', 'destination', 'durationDays',
+            'basePrice', 'currency', 'availableSlots', 'featured', 'active',
+            'imageUrl', 'description', 'inclusions', 'exclusions', 'timingInfo',
+            'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.code is string && data.code.size() >= 2 && data.code.size() <= 32
+          && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+          && data.category in [
+            'flight_bundle', 'hotel_stay', 'corporate_retreat', 'visa_concierge',
+            'tour_attraction', 'tour_adventure', 'tour_dayout', 'honeymoon'
+          ]
+          && (!('origin' in data) || (data.origin is string && data.origin.size() <= 80))
+          && data.destination is string && data.destination.size() >= 2 && data.destination.size() <= 120
+          && data.durationDays is int && data.durationDays >= 1 && data.durationDays <= 90
+          && data.basePrice is number && data.basePrice >= 0 && data.basePrice <= 100000000
+          && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+          && data.availableSlots is int && data.availableSlots >= 0 && data.availableSlots <= 10000
+          && data.featured is bool
+          && data.active is bool
+          && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+          && (!('description' in data) || (data.description is string && data.description.size() <= 1200))
+          && (!('inclusions' in data) || (data.inclusions is string && data.inclusions.size() <= 600))
+          && (!('exclusions' in data) || (data.exclusions is string && data.exclusions.size() <= 600))
+          && (!('timingInfo' in data) || (data.timingInfo is string && data.timingInfo.size() <= 160))
+          && isValidId(data.createdBy)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(packageId) && (resource.data.active == true || isManager());
+      allow list: if resource.data.active == true || isManager();
+      allow create: if isManager()
+        && isValidId(packageId)
+        && isValidPackage(request.resource.data)
+        && request.resource.data.id == packageId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isManager()
+        && isValidId(packageId)
+        && isValidPackage(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          isAdmin() ||
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'title', 'category', 'origin', 'destination', 'durationDays',
+            'basePrice', 'currency', 'availableSlots', 'featured', 'active',
+            'imageUrl', 'description', 'inclusions', 'exclusions', 'timingInfo', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(packageId) && isAdmin();
+    }
+
+    match /promotions/{promoId} {
+      function isValidPromotion(data) {
+        return data.keys().hasAll([
+            'id', 'code', 'title', 'category', 'section', 'discountType',
+            'discountValue', 'active', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'code', 'title', 'subtitle', 'badgeText', 'imageUrl', 'category', 'section',
+            'discountType', 'discountValue', 'minSpend', 'maxDiscount',
+            'validUntil', 'terms', 'secret', 'active', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.code is string && data.code.size() >= 2 && data.code.size() <= 40
+          && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+          && (!('subtitle' in data) || (data.subtitle is string && data.subtitle.size() <= 240))
+          && (!('badgeText' in data) || (data.badgeText is string && data.badgeText.size() <= 60))
+          && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+          && data.category in ['flight', 'hotel', 'tour', 'visa', 'other']
+          && data.section in ['hot_deal', 'special_offer']
+          && data.discountType in ['percent', 'flat']
+          && data.discountValue is number && data.discountValue >= 0 && data.discountValue <= 1000000
+          && (!('minSpend' in data) || (data.minSpend is number && data.minSpend >= 0 && data.minSpend <= 10000000))
+          && (!('maxDiscount' in data) || (data.maxDiscount is number && data.maxDiscount >= 0 && data.maxDiscount <= 10000000))
+          && (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40))
+          && (!('terms' in data) || (data.terms is string && data.terms.size() <= 600))
+          && (!('secret' in data) || data.secret is bool)
+          && data.active is bool
+          && isValidId(data.createdBy)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(promoId) && (resource.data.active == true || isManager());
+      allow list: if resource.data.active == true || isManager();
+      allow create: if isManager()
+        && isValidId(promoId)
+        && isValidPromotion(request.resource.data)
+        && request.resource.data.id == promoId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isManager()
+        && isValidId(promoId)
+        && isValidPromotion(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(promoId) && isAdmin();
+    }
+
+    match /manual_flights/{flightId} {
+      function isValidManualFlight(data) {
+        return data.keys().hasAll([
+            'id', 'flightScope', 'airline', 'airlineCode', 'flightNumber',
+            'origin', 'destination', 'departureTime', 'arrivalTime',
+            'durationMinutes', 'stops', 'cabinClass', 'basePrice', 'currency',
+            'refundable', 'availableSeats', 'active', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'flightScope', 'airline', 'airlineCode', 'flightNumber', 'aircraft',
+            'origin', 'originCity', 'originAirport', 'destination', 'destinationCity', 'destinationAirport',
+            'departureTime', 'arrivalTime', 'durationMinutes', 'stops', 'cabinClass',
+            'basePrice', 'taxAmount', 'currency', 'refundable', 'baggageAllowance',
+            'availableSeats', 'active', 'createdBy', 'createdAt', 'updatedAt'
+          ])
+          && data.flightScope in ['domestic', 'international']
+          && data.airline is string && data.airline.size() >= 2 && data.airline.size() <= 80
+          && data.airlineCode is string && data.airlineCode.size() >= 2 && data.airlineCode.size() <= 4
+          && data.flightNumber is string && data.flightNumber.size() >= 2 && data.flightNumber.size() <= 20
+          && (!('aircraft' in data) || (data.aircraft is string && data.aircraft.size() <= 60))
+          && data.origin is string && data.origin.size() >= 3 && data.origin.size() <= 4
+          && (!('originCity' in data) || (data.originCity is string && data.originCity.size() <= 80))
+          && (!('originAirport' in data) || (data.originAirport is string && data.originAirport.size() <= 140))
+          && data.destination is string && data.destination.size() >= 3 && data.destination.size() <= 4
+          && (!('destinationCity' in data) || (data.destinationCity is string && data.destinationCity.size() <= 80))
+          && (!('destinationAirport' in data) || (data.destinationAirport is string && data.destinationAirport.size() <= 140))
+          && data.departureTime is string && data.departureTime.size() >= 1 && data.departureTime.size() <= 40
+          && data.arrivalTime is string && data.arrivalTime.size() >= 1 && data.arrivalTime.size() <= 40
+          && data.durationMinutes is int && data.durationMinutes >= 20 && data.durationMinutes <= 2400
+          && data.stops is int && data.stops >= 0 && data.stops <= 5
+          && data.cabinClass in ['ECO', 'PEC', 'BUS', 'FST']
+          && data.basePrice is number && data.basePrice >= 0 && data.basePrice <= 1000000
+          && (!('taxAmount' in data) || (data.taxAmount is number && data.taxAmount >= 0 && data.taxAmount <= 1000000))
+          && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+          && data.refundable is bool
+          && (!('baggageAllowance' in data) || (data.baggageAllowance is string && data.baggageAllowance.size() <= 80))
+          && data.availableSeats is int && data.availableSeats >= 0 && data.availableSeats <= 600
+          && data.active is bool
+          && isValidId(data.createdBy)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(flightId) && (resource.data.active == true || isManager());
+      allow list: if resource.data.active == true || isManager();
+      allow create: if isManager()
+        && isValidId(flightId)
+        && isValidManualFlight(request.resource.data)
+        && request.resource.data.id == flightId
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isManager()
+        && isValidId(flightId)
+        && isValidManualFlight(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdBy == resource.data.createdBy
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(flightId) && isAdmin();
+    }
+
+    match /visa_countries/{countryId} {
+      function isValidVisaCountry(data) {
+        return data.keys().hasAll([
+            'id', 'countryCode', 'countryName', 'visaType', 'processingTime',
+            'processingFee', 'currency', 'active', 'updatedBy', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'countryCode', 'countryName', 'visaType', 'processingTime',
+            'processingFee', 'currency', 'requirementsSummary', 'importantNotes',
+            'active', 'updatedBy', 'createdAt', 'updatedAt'
+          ])
+          && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 8
+          && data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 80
+          && data.visaType is string && data.visaType.size() >= 2 && data.visaType.size() <= 60
+          && data.processingTime is string && data.processingTime.size() >= 2 && data.processingTime.size() <= 80
+          && data.processingFee is number && data.processingFee >= 0 && data.processingFee <= 1000000
+          && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+          && (!('requirementsSummary' in data) || (data.requirementsSummary is string && data.requirementsSummary.size() <= 2000))
+          && (!('importantNotes' in data) || (data.importantNotes is string && data.importantNotes.size() <= 1000))
+          && data.active is bool
+          && isValidId(data.updatedBy)
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(countryId) && (resource.data.active == true || isManager());
+      allow list: if resource.data.active == true || isManager();
+      allow create: if isManager()
+        && isValidId(countryId)
+        && isValidVisaCountry(request.resource.data)
+        && request.resource.data.id == countryId
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isManager()
+        && isValidId(countryId)
+        && isValidVisaCountry(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(countryId) && isAdmin();
+    }
+
+    match /inquiries/{inquiryId} {
+      function isValidInquiry(data) {
+        return data.keys().hasAll(['id', 'userId', 'inquiryType', 'name', 'email', 'status', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly([
+            'id', 'userId', 'inquiryType', 'name', 'email', 'phone',
+            'countryOrDestination', 'preferredDate', 'message', 'status',
+            'adminNotes', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.userId)
+          && data.inquiryType in ['visa_assistance', 'tour_consultation', 'custom_tour', 'support_chat']
+          && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+          && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+          && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+          && (!('countryOrDestination' in data) || (data.countryOrDestination is string && data.countryOrDestination.size() <= 120))
+          && (!('preferredDate' in data) || (data.preferredDate is string && data.preferredDate.size() <= 40))
+          && (!('message' in data) || (data.message is string && data.message.size() <= 1000))
+          && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 500))
+          && data.status in ['new', 'contacted', 'in_progress', 'resolved']
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(inquiryId) && (isStaff() || (request.auth != null && resource.data.userId == request.auth.uid));
+      allow list: if isStaff() || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(inquiryId)
+        && isValidInquiry(request.resource.data)
+        && request.resource.data.id == inquiryId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'new'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isStaff()
+        && isValidId(inquiryId)
+        && isValidInquiry(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(inquiryId) && isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      function isValidReview(data) {
+        return data.keys().hasAll(['id', 'userId', 'authorName', 'targetType', 'targetTitle', 'rating', 'comment', 'status', 'createdAt', 'updatedAt'])
+          && data.keys().hasOnly(['id', 'userId', 'authorName', 'targetType', 'targetTitle', 'rating', 'comment', 'status', 'createdAt', 'updatedAt'])
+          && isValidId(data.userId)
+          && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+          && data.targetType in ['hotel', 'tour', 'flight']
+          && data.targetTitle is string && data.targetTitle.size() >= 2 && data.targetTitle.size() <= 160
+          && data.rating is number && data.rating >= 1 && data.rating <= 5
+          && data.comment is string && data.comment.size() >= 2 && data.comment.size() <= 600
+          && data.status in ['published', 'hidden']
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(reviewId) && (resource.data.status == 'published' || isManager() || (request.auth != null && resource.data.userId == request.auth.uid));
+      allow list: if resource.data.status == 'published' || isManager() || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(reviewId)
+        && isValidReview(request.resource.data)
+        && request.resource.data.id == reviewId
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.status == 'published'
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isManager()
+        && isValidId(reviewId)
+        && isValidReview(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isValidId(reviewId) && (isAdmin() || (request.auth != null && resource.data.userId == request.auth.uid));
+    }
+
+    match /settings/{settingId} {
+      function isValidSettings(data) {
+        return data.keys().hasAll([
+            'id', 'companyName', 'supportEmail', 'defaultCurrency',
+            'flightMarkupPercent', 'hotelMarkupPercent', 'serviceFeeFlat',
+            'taxPercent', 'maintenanceMode', 'allowNewRegistrations',
+            'updatedBy', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'companyName', 'brandShortName', 'supportEmail', 'supportPhone', 'whatsappNumber',
+            'bankAccountInfo', 'officeAddress1', 'officeAddress2', 'officeAddress3',
+            'heroHeadline', 'heroSubtitle', 'storyTag', 'storyTitle', 'storySubtitle',
+            'enableFlights', 'enableMultiCityFlights', 'multiCityMaxLegs', 'enableGdsClassMatrix', 'gdsDefaultSortOrder',
+            'enableHotels', 'enableTours', 'enableVisa', 'enableGiftCards',
+            'enableAgentProgram', 'agentDiscountPercent',
+            'enabledPaymentMethods', 'enabledCardNetworks', 'paymentGatewayNote',
+            'defaultCurrency', 'exchangeRateBdt', 'flightMarkupPercent', 'hotelMarkupPercent',
+            'serviceFeeFlat', 'taxPercent', 'announcementBanner', 'maintenanceMode',
+            'allowNewRegistrations', 'apiRoutingMode', 'apiAutoFailover', 'apiPreferProvider', 'apiSlotOverrides',
+            'updatedBy', 'updatedAt'
+          ])
+          && data.companyName is string && data.companyName.size() >= 2 && data.companyName.size() <= 100
+          && (!('brandShortName' in data) || (data.brandShortName is string && data.brandShortName.size() <= 24))
+          && data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 200
+          && (!('supportPhone' in data) || (data.supportPhone is string && data.supportPhone.size() <= 40))
+          && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 40))
+          && (!('bankAccountInfo' in data) || (data.bankAccountInfo is string && data.bankAccountInfo.size() <= 400))
+          && (!('officeAddress1' in data) || (data.officeAddress1 is string && data.officeAddress1.size() <= 240))
+          && (!('officeAddress2' in data) || (data.officeAddress2 is string && data.officeAddress2.size() <= 240))
+          && (!('officeAddress3' in data) || (data.officeAddress3 is string && data.officeAddress3.size() <= 240))
+          && (!('heroHeadline' in data) || (data.heroHeadline is string && data.heroHeadline.size() <= 160))
+          && (!('heroSubtitle' in data) || (data.heroSubtitle is string && data.heroSubtitle.size() <= 300))
+          && (!('storyTag' in data) || (data.storyTag is string && data.storyTag.size() <= 60))
+          && (!('storyTitle' in data) || (data.storyTitle is string && data.storyTitle.size() <= 120))
+          && (!('storySubtitle' in data) || (data.storySubtitle is string && data.storySubtitle.size() <= 300))
+          && (!('multiCityMaxLegs' in data) || (data.multiCityMaxLegs is int && data.multiCityMaxLegs >= 2 && data.multiCityMaxLegs <= 4))
+          && (!('gdsDefaultSortOrder' in data) || (data.gdsDefaultSortOrder in ['lowest_first', 'cabin_order']))
+          && (!('enableAgentProgram' in data) || data.enableAgentProgram is bool)
+          && (!('agentDiscountPercent' in data) || (data.agentDiscountPercent is number && data.agentDiscountPercent >= 0 && data.agentDiscountPercent <= 50))
+          && (!('enabledPaymentMethods' in data) || (data.enabledPaymentMethods is list && data.enabledPaymentMethods.size() <= 20 && (data.enabledPaymentMethods.size() == 0 || (data.enabledPaymentMethods[0] is string && data.enabledPaymentMethods[0].size() <= 32))))
+          && (!('enabledCardNetworks' in data) || (data.enabledCardNetworks is list && data.enabledCardNetworks.size() <= 12 && (data.enabledCardNetworks.size() == 0 || (data.enabledCardNetworks[0] is string && data.enabledCardNetworks[0].size() <= 32))))
+          && (!('paymentGatewayNote' in data) || (data.paymentGatewayNote is string && data.paymentGatewayNote.size() <= 400))
+          && data.defaultCurrency is string && data.defaultCurrency.size() >= 3 && data.defaultCurrency.size() <= 8
+          && (!('exchangeRateBdt' in data) || (data.exchangeRateBdt is number && data.exchangeRateBdt >= 1 && data.exchangeRateBdt <= 1000))
+          && data.flightMarkupPercent is number && data.flightMarkupPercent >= 0 && data.flightMarkupPercent <= 100
+          && data.hotelMarkupPercent is number && data.hotelMarkupPercent >= 0 && data.hotelMarkupPercent <= 100
+          && data.serviceFeeFlat is number && data.serviceFeeFlat >= 0 && data.serviceFeeFlat <= 5000
+          && data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 50
+          && (!('announcementBanner' in data) || (data.announcementBanner is string && data.announcementBanner.size() <= 240))
+          && data.maintenanceMode is bool
+          && data.allowNewRegistrations is bool
+          && (!('apiRoutingMode' in data) || (data.apiRoutingMode in ['priority_cascade', 'quota_balanced', 'round_robin']))
+          && (!('apiAutoFailover' in data) || data.apiAutoFailover is bool)
+          && (!('apiPreferProvider' in data) || (data.apiPreferProvider in ['auto', 'apihiver', 'priceline']))
+          && (!('apiSlotOverrides' in data) || (data.apiSlotOverrides is list && data.apiSlotOverrides.size() <= 16 && (data.apiSlotOverrides.size() == 0 || (data.apiSlotOverrides[0] is string && data.apiSlotOverrides[0].size() <= 40))))
+          && isValidId(data.updatedBy)
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(settingId) && (settingId == 'global' || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(request.resource.data)
+        && request.resource.data.id == settingId
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && isValidSettings(request.resource.data)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      function isValidAuditLog(data) {
+        return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+          && data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'targetType', 'targetId', 'summary', 'createdAt'])
+          && isValidId(data.actorUid)
+          && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 200
+          && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+          && data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 40
+          && data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128
+          && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300
+          && data.createdAt is timestamp;
+      }
+
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isStaff()
+        && isValidId(logId)
+        && isValidAuditLog(request.resource.data)
+        && request.resource.data.id == logId
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /wallet_transactions/{txId} {
+      function isValidWalletTransaction(data) {
+        return data.keys().hasAll([
+            'id', 'userId', 'userEmail', 'type', 'status', 'amount',
+            'currency', 'balanceBefore', 'balanceAfter', 'createdAt', 'updatedAt'
+          ])
+          && data.keys().hasOnly([
+            'id', 'userId', 'userEmail', 'userName', 'type', 'status', 'amount', 'currency',
+            'displayCurrency', 'displayAmount', 'balanceBefore', 'balanceAfter',
+            'paymentMethod', 'paymentRef', 'bookingId', 'bookingRef', 'note',
+            'actorUid', 'actorEmail', 'createdAt', 'updatedAt'
+          ])
+          && isValidId(data.id)
+          && isValidId(data.userId)
+          && data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 200
+          && (!('userName' in data) || (data.userName is string && data.userName.size() <= 100))
+          && data.type in ['deposit', 'booking_payment', 'refund_credit', 'admin_adjustment']
+          && data.status in ['pending', 'completed', 'rejected']
+          && data.amount is number && data.amount > 0 && data.amount <= 10000000
+          && data.currency is string && data.currency.size() >= 3 && data.currency.size() <= 8
+          && (!('displayCurrency' in data) || (data.displayCurrency is string && data.displayCurrency.size() <= 8))
+          && (!('displayAmount' in data) || (data.displayAmount is number && data.displayAmount >= 0 && data.displayAmount <= 1000000000))
+          && data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 100000000
+          && data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000
+          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60))
+          && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 80))
+          && (!('bookingId' in data) || isValidId(data.bookingId))
+          && (!('bookingRef' in data) || (data.bookingRef is string && data.bookingRef.size() <= 32))
+          && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+          && (!('actorUid' in data) || isValidId(data.actorUid))
+          && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 200))
+          && data.createdAt is timestamp
+          && data.updatedAt is timestamp;
+      }
+
+      allow get: if isValidId(txId) && (
+        isStaff() ||
+        (request.auth != null && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isStaff()
+        || (request.auth != null && resource.data.userId == request.auth.uid);
+      allow create: if isVerified()
+        && isValidId(txId)
+        && isValidWalletTransaction(request.resource.data)
+        && request.resource.data.id == txId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (!('actorUid' in request.resource.data) || request.resource.data.actorUid == request.auth.uid)
+        && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.userId))
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.lastWalletTxId == txId
+        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.walletBalance == request.resource.data.balanceAfter
+        && (
+          isStaff() || (
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.status == 'completed' &&
+            (
+              (
+                request.resource.data.type == 'deposit' &&
+                request.resource.data.balanceAfter >= request.resource.data.balanceBefore + request.resource.data.amount - 0.02 &&
+                request.resource.data.balanceAfter <= request.resource.data.balanceBefore + request.resource.data.amount + 0.02
+              ) ||
+              (
+                request.resource.data.type == 'booking_payment' &&
+                ('bookingId' in request.resource.data) &&
+                request.resource.data.balanceAfter >= request.resource.data.balanceBefore - request.resource.data.amount - 0.02 &&
+                request.resource.data.balanceAfter <= request.resource.data.balanceBefore - request.resource.data.amount + 0.02 &&
+                existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
+              )
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
