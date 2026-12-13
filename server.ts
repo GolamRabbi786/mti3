@@ -2150,6 +2150,7 @@ async function createApp() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        allowedHosts: true as const,
         ws: enableHmr ? undefined : false,
         hmr: enableHmr ? undefined : false,
         watch: enableHmr ? {} : null,
