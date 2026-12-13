@@ -657,6 +657,7 @@ export function TopNav({
                         type="button"
                         onClick={() => {
                           setDrawerOpen(false);
+                          onNavigate('home');
                           void signOut();
                         }}
                         className="mti-option-card rounded-lg px-2.5 py-1 text-xs font-bold text-rose-600 hover:bg-rose-50 cursor-pointer"

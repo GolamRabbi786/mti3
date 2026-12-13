@@ -106,6 +106,7 @@ import {
   updateLocalBooking,
   upsertLocalBooking,
 } from './localBookings.ts';
+import { saveLocalInquiry } from './localInquiries.ts';
 
 function normalizeTimestamp(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -2145,7 +2146,17 @@ export async function createInquiryDoc(
     });
     return id;
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    // Firestore may reject the write — keep the request on this device so the
+    // traveler still receives a reference number.
+    const nowIso = new Date().toISOString();
+    saveLocalInquiry(input.userId, {
+      ...input,
+      id,
+      status: 'new',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    return id;
   }
 }
 

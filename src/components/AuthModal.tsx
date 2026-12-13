@@ -50,7 +50,7 @@ function formatAuthError(err: unknown): string {
     return 'This app domain is not yet authorized in Firebase Authentication. Reload once or check Authorized Domains in Firebase Console.';
   }
   if (code === 'auth/operation-not-allowed' || msg.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not enabled in Firebase Authentication yet. You can sign in immediately with Google above, or enable Email/Password under Firebase Console -> Authentication -> Sign-in method.';
+    return 'Email/Password sign-in is not available on this Firebase project right now. Please use Google sign-in, or try again in a moment.';
   }
   if (
     code === 'auth/account-exists-with-different-credential' ||
@@ -85,7 +85,7 @@ function formatAuthError(err: unknown): string {
     return 'Network error contacting Firebase Authentication. Please check your internet connection.';
   }
   if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
-    return 'Signed in, but Firestore permissions prevented creating your traveler profile. Please refresh and try again.';
+    return 'Signed in, but this account could not be synced to the cloud database. Your profile was saved on this device instead — please refresh and try again.';
   }
   return msg || 'Authentication failed. Please try again.';
 }

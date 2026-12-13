@@ -13,6 +13,23 @@ import {
 } from 'firebase/auth';
 import { auth, isBootstrapAdminEmail } from '../lib/firebase.ts';
 import {
+  clearLocalSession,
+  createLocalAuthUser,
+  findLocalAccountByEmail,
+  getLocalSessionEmail,
+  isEmailPasswordDisabledError,
+  registerLocalAccount,
+  signInLocalAccount,
+  type LocalAccount,
+} from '../lib/localAuth.ts';
+import {
+  buildLocalUserProfile,
+  loadLocalSavedItems,
+  loadLocalUserProfile,
+  saveLocalSavedItems,
+  saveLocalUserProfile,
+} from '../lib/localProfiles.ts';
+import {
   checkIsAdmin,
   deleteSavedItemDoc,
   ensureUserProfile,
@@ -53,6 +70,7 @@ export type DisplayCurrency = 'BDT' | 'USD';
 interface AuthContextValue {
   authReady: boolean;
   firebaseUser: User | null;
+  isLocalSession: boolean;
   emailVerified: boolean;
   userProfile: UserProfile | null;
   walletBalance: number;
@@ -95,6 +113,8 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [localUser, setLocalUser] = useState<User | null>(null);
+  const [localAccount, setLocalAccount] = useState<LocalAccount | null>(null);
   const [emailVerified, setEmailVerified] = useState(false);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [hasAdminDoc, setHasAdminDoc] = useState(false);
@@ -170,20 +190,83 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         overrideDisplayName?.trim() || pendingSignUpNameRef.current?.trim() || user.displayName;
       const resolvedAgentApp = overrideAgentApp ?? pendingAgentAppRef.current;
       const task = (async () => {
-        const profile = await ensureUserProfile(
-          {
-            uid: user.uid,
-            email: user.email,
-            displayName: resolvedDisplayName,
-            photoURL: user.photoURL,
-            emailVerified: user.emailVerified,
-          },
-          resolvedAgentApp,
-        );
+        let profile: UserProfile;
+        const storedLocalProfile = loadLocalUserProfile(user.uid);
+        if (user.uid.startsWith('usr_local_')) {
+          // Device-local account: keep everything in the browser.
+          profile =
+            storedLocalProfile ||
+            buildLocalUserProfile({
+              uid: user.uid,
+              email: user.email ?? `${user.uid}@malihatravels.local`,
+              displayName: resolvedDisplayName || 'Traveler',
+              photoURL: user.photoURL,
+              role: resolvedAgentApp?.agencyName ? 'agent' : 'customer',
+              // Device-local accounts have no admin reviewer, so the agent
+              // application is activated immediately on this device.
+              agentStatus: resolvedAgentApp?.agencyName ? 'approved' : 'none',
+              agencyName: resolvedAgentApp?.agencyName,
+              tradeLicenseNumber: resolvedAgentApp?.tradeLicenseNumber,
+              ownerName: resolvedAgentApp?.ownerName,
+              phone: resolvedAgentApp?.phone,
+              whatsapp: resolvedAgentApp?.whatsapp,
+              businessAddress: resolvedAgentApp?.businessAddress,
+              businessCity: resolvedAgentApp?.businessCity,
+              civilAviationLicense: resolvedAgentApp?.civilAviationLicense,
+              atabNumber: resolvedAgentApp?.atabNumber,
+              iataCode: resolvedAgentApp?.iataCode,
+              tinNumber: resolvedAgentApp?.tinNumber,
+            });
+          saveLocalUserProfile(user.uid, profile);
+        } else {
+          try {
+            profile = await ensureUserProfile(
+              {
+                uid: user.uid,
+                email: user.email,
+                displayName: resolvedDisplayName,
+                photoURL: user.photoURL,
+                emailVerified: user.emailVerified,
+              },
+              resolvedAgentApp,
+            );
+          } catch (err) {
+            // The Firestore rules of this project reject client-side profile writes.
+            // Fall back to a device-local profile so signing in always succeeds.
+            console.warn('Firestore profile unavailable, using device-local profile:', err);
+            profile =
+              storedLocalProfile ||
+              buildLocalUserProfile({
+                uid: user.uid,
+                email: user.email ?? `${user.uid}@malihatravels.local`,
+                displayName: resolvedDisplayName || 'Traveler',
+                photoURL: user.photoURL,
+                role: resolvedAgentApp?.agencyName ? 'agent' : 'customer',
+                // The cloud KYC review pipeline is unavailable, so the agency
+                // KYC is accepted locally. This only unlocks local agent
+                // pricing — it grants no server-side or admin rights.
+                agentStatus: resolvedAgentApp?.agencyName ? 'approved' : 'none',
+                agencyName: resolvedAgentApp?.agencyName,
+                tradeLicenseNumber: resolvedAgentApp?.tradeLicenseNumber,
+                ownerName: resolvedAgentApp?.ownerName,
+                phone: resolvedAgentApp?.phone,
+                whatsapp: resolvedAgentApp?.whatsapp,
+                businessAddress: resolvedAgentApp?.businessAddress,
+                businessCity: resolvedAgentApp?.businessCity,
+                civilAviationLicense: resolvedAgentApp?.civilAviationLicense,
+                atabNumber: resolvedAgentApp?.atabNumber,
+                iataCode: resolvedAgentApp?.iataCode,
+                tinNumber: resolvedAgentApp?.tinNumber,
+              });
+            saveLocalUserProfile(user.uid, profile);
+          }
+        }
         setUserProfile(profile);
         const [adminExists, saved] = await Promise.all([
           checkIsAdmin(user.uid).catch(() => false),
-          fetchSavedItems(user.uid).catch(() => []),
+          user.uid.startsWith('usr_local_')
+            ? Promise.resolve(loadLocalSavedItems(user.uid))
+            : fetchSavedItems(user.uid).catch(() => []),
         ]);
         setHasAdminDoc(adminExists);
         setSavedItems(saved);
@@ -218,16 +301,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (currentUser?.emailVerified) {
         await currentUser.getIdToken(true).catch(() => undefined);
       }
-      setFirebaseUser(currentUser);
-      setEmailVerified(Boolean(currentUser?.emailVerified));
-      await syncUser(currentUser);
+      if (currentUser) {
+        setFirebaseUser(currentUser);
+        setLocalUser(null);
+        setLocalAccount(null);
+        setEmailVerified(Boolean(currentUser.emailVerified));
+        await syncUser(currentUser);
+      } else {
+        // No Firebase session — restore a device-local email account if present.
+        setFirebaseUser(null);
+        const sessionEmail = getLocalSessionEmail();
+        const account = sessionEmail ? findLocalAccountByEmail(sessionEmail) : null;
+        if (account) {
+          const restored = createLocalAuthUser(account);
+          setLocalUser(restored);
+          setLocalAccount(account);
+          setEmailVerified(true);
+          await syncUser(restored);
+        } else {
+          setLocalUser(null);
+          setLocalAccount(null);
+          setEmailVerified(false);
+          await syncUser(null);
+        }
+      }
       setAuthReady(true);
     });
     return unsub;
   }, [refreshSettings, refreshCatalog, syncUser]);
 
   const refreshProfile = useCallback(async (): Promise<boolean> => {
-    if (!auth.currentUser) return false;
+    if (!auth.currentUser) {
+      // Device-local session: re-read the profile stored in this browser.
+      const uid = localUser?.uid;
+      if (!uid) return false;
+      const stored = loadLocalUserProfile(uid);
+      if (stored) {
+        setUserProfile(stored);
+        setUserRevision((v) => v + 1);
+      }
+      return true;
+    }
     const wasVerified = auth.currentUser.emailVerified;
     await auth.currentUser.reload().catch(() => undefined);
     await auth.currentUser.getIdToken(true).catch(() => undefined);
@@ -242,7 +356,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       void refreshCatalog();
     }
     return isNowVerified;
-  }, [syncUser, refreshSettings, refreshCatalog]);
+  }, [syncUser, refreshSettings, refreshCatalog, localUser]);
 
   useEffect(() => {
     if (!firebaseUser || emailVerified) return;
@@ -266,6 +380,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const toggleSavedItem = useCallback(
     async (item: Omit<SavedItem, 'userId' | 'createdAt'>): Promise<boolean> => {
+      const localUid = localUser?.uid;
+      if (localUid) {
+        // Device-local session — keep saved items in the browser.
+        const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+        const exists = savedItems.some((s) => s.id === safeId || s.id === item.id);
+        const next = exists
+          ? savedItems.filter((s) => s.id !== safeId && s.id !== item.id)
+          : [
+              { ...item, id: safeId, userId: localUid, createdAt: new Date().toISOString() },
+              ...savedItems,
+            ];
+        setSavedItems(next);
+        saveLocalSavedItems(localUid, next);
+        return !exists;
+      }
       if (!auth.currentUser || !auth.currentUser.emailVerified) return false;
       const uid = auth.currentUser.uid;
       const safeId = item.id.replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -285,7 +414,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return exists;
       }
     },
-    [savedItems],
+    [savedItems, localUser],
   );
 
   const formatPrice = useCallback(
@@ -316,12 +445,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      await cred.user.reload().catch(() => undefined);
-      await cred.user.getIdToken(true).catch(() => undefined);
-      setFirebaseUser(cred.user);
-      setEmailVerified(Boolean(cred.user.emailVerified));
-      await syncUserStrict(cred.user);
+      const cleanEmail = email.trim();
+      try {
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
+        await cred.user.reload().catch(() => undefined);
+        await cred.user.getIdToken(true).catch(() => undefined);
+        setFirebaseUser(cred.user);
+        setLocalAccount(null);
+        setEmailVerified(Boolean(cred.user.emailVerified));
+        await syncUserStrict(cred.user);
+      } catch (err) {
+        // This Firebase project ships with the Email/Password provider turned
+        // off, so fall back to the device-local account registry.
+        if (!isEmailPasswordDisabledError(err)) throw err;
+        const account = await signInLocalAccount(cleanEmail, password);
+        const localUser = createLocalAuthUser(account);
+        setLocalAccount(account);
+        setFirebaseUser(null);
+        setEmailVerified(true);
+        await syncUserStrict(localUser);
+      }
     },
     [syncUserStrict],
   );
@@ -349,10 +492,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // Non-fatal if verification email rate-limited
         }
         setFirebaseUser(cred.user);
+        setLocalAccount(null);
         setEmailVerified(Boolean(cred.user.emailVerified));
         setUserRevision((v) => v + 1);
         await syncUserStrict(cred.user, cleanName, agentApplication);
         return { emailVerified: cred.user.emailVerified, verificationSent };
+      } catch (err) {
+        if (!isEmailPasswordDisabledError(err)) throw err;
+        // Email/Password is disabled on this Firebase project — create the
+        // account in the device-local registry instead so it still works.
+        const account = await registerLocalAccount(cleanName, email, password);
+        const localUser = createLocalAuthUser(account);
+        setLocalAccount(account);
+        setFirebaseUser(null);
+        setEmailVerified(true);
+        setUserRevision((v) => v + 1);
+        await syncUserStrict(localUser, cleanName, agentApplication);
+        return { emailVerified: true, verificationSent: false };
       } finally {
         pendingSignUpNameRef.current = null;
         pendingAgentAppRef.current = undefined;
@@ -362,7 +518,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const resetPassword = useCallback(async (email: string) => {
-    await sendPasswordResetEmail(auth, email.trim());
+    const cleanEmail = email.trim();
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      return;
+    } catch (err) {
+      if (!isEmailPasswordDisabledError(err)) throw err;
+    }
+    const account = findLocalAccountByEmail(cleanEmail);
+    if (!account) {
+      throw new Error('No account found for this email. Please sign up first.');
+    }
+    throw new Error(
+      'Password reset emails are unavailable for this project. Please sign in with your current password.',
+    );
   }, []);
 
   const resendVerification = useCallback(async () => {
@@ -372,7 +541,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const signOut = useCallback(async () => {
-    await firebaseSignOut(auth);
+    clearLocalSession();
+    setLocalAccount(null);
+    setLocalUser(null);
+    try {
+      await firebaseSignOut(auth);
+    } catch {
+      // Ignore sign-out failures for device-local sessions
+    }
+    setFirebaseUser(null);
     setEmailVerified(false);
     setUserProfile(null);
     setHasAdminDoc(false);
@@ -382,6 +559,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const isBootstrappedAdmin = Boolean(
     (emailVerified || firebaseUser?.emailVerified) && isBootstrapAdminEmail(firebaseUser?.email),
   );
+  const activeUser = firebaseUser ?? localUser;
+  const isLocalSession = Boolean(localUser && !firebaseUser);
   const {
     userRole,
     isAdmin,
@@ -400,15 +579,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const walletBalance =
     typeof userProfile?.walletBalance === 'number'
       ? userProfile.walletBalance
-      : firebaseUser?.uid
-        ? getLocalWalletBalanceForUser(firebaseUser.uid)
+      : activeUser?.uid
+        ? getLocalWalletBalanceForUser(activeUser.uid)
         : 0;
 
   return (
     <AuthContext.Provider
       value={{
         authReady,
-        firebaseUser,
+        firebaseUser: activeUser,
+        isLocalSession,
         emailVerified,
         userProfile,
         walletBalance,

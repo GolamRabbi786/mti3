@@ -77,6 +77,7 @@ import {
   saveActiveCustomProfileId,
   saveLocalCustomProfiles,
   saveLocalGuestProfile,
+  updateLocalUserProfile,
 } from '../lib/localProfiles.ts';
 import type {
   Booking,
@@ -84,6 +85,7 @@ import type {
   CustomProfileTheme,
   Review,
   SavedTraveler,
+  UserProfile,
   WalletTransaction,
 } from '../lib/types.ts';
 import {
@@ -166,6 +168,7 @@ export function ProfilePortal({
 }: ProfilePortalProps) {
   const {
     firebaseUser,
+    isLocalSession,
     emailVerified,
     userProfile,
     walletBalance,
@@ -501,7 +504,7 @@ export function ProfilePortal({
     setProfileNotice('');
     try {
       const dataUrl = await resizeImageFileToSquareDataUrl(file, 256);
-      if (firebaseUser) {
+      if (firebaseUser && !isLocalSession) {
         const token = await (auth.currentUser ?? firebaseUser).getIdToken(true);
         const res = await fetch('/api/profile/avatar', {
           method: 'POST',
@@ -524,11 +527,17 @@ export function ProfilePortal({
         const nextForm = { ...form, avatarUrl: dataUrl };
         setForm(nextForm);
         setAvatarBroken(false);
-        saveLocalGuestProfile({
-          ...nextForm,
-          displayName: `${nextForm.firstName} ${nextForm.lastName}`.trim() || 'Guest Traveler',
-        });
-        setProfileNotice('Profile photo saved locally. Sign in to sync across devices.');
+        if (isLocalSession && firebaseUser) {
+          updateLocalUserProfile(firebaseUser.uid, { avatarUrl: dataUrl });
+          await refreshProfile();
+          setProfileNotice('Profile photo saved to your account on this device.');
+        } else {
+          saveLocalGuestProfile({
+            ...nextForm,
+            displayName: `${nextForm.firstName} ${nextForm.lastName}`.trim() || 'Guest Traveler',
+          });
+          setProfileNotice('Profile photo saved locally. Sign in to sync across devices.');
+        }
       }
     } catch (err) {
       setActionError(formatUserFacingError(err, 'Unable to update your profile photo.'));
@@ -543,10 +552,17 @@ export function ProfilePortal({
     setProfileNotice('');
     try {
       if (firebaseUser) {
-        await updateOwnProfile(firebaseUser.uid, { avatarUrl: '' });
-        setForm((prev) => ({ ...prev, avatarUrl: '' }));
-        await refreshProfile();
-        setProfileNotice('Profile photo removed.');
+        try {
+          await updateOwnProfile(firebaseUser.uid, { avatarUrl: '' });
+          setForm((prev) => ({ ...prev, avatarUrl: '' }));
+          await refreshProfile();
+          setProfileNotice('Profile photo removed.');
+        } catch {
+          updateLocalUserProfile(firebaseUser.uid, { avatarUrl: '' });
+          setForm((prev) => ({ ...prev, avatarUrl: '' }));
+          await refreshProfile();
+          setProfileNotice('Profile photo removed from this device.');
+        }
       } else {
         const nextForm = { ...form, avatarUrl: '' };
         setForm(nextForm);
@@ -571,10 +587,17 @@ export function ProfilePortal({
     try {
       const displayName = `${form.firstName} ${form.lastName}`.trim() || userProfile?.displayName || 'Traveler';
       if (firebaseUser) {
-        await updateOwnProfile(firebaseUser.uid, { ...form, displayName });
-        await refreshProfile();
-        setEditingProfile(false);
-        setProfileNotice('Profile & traveler preferences synced to your MTI account.');
+        try {
+          await updateOwnProfile(firebaseUser.uid, { ...form, displayName });
+          await refreshProfile();
+          setProfileNotice('Profile & traveler preferences synced to your MTI account.');
+        } catch {
+          // Firestore rules may reject the write — keep it on this device instead.
+          updateLocalUserProfile(firebaseUser.uid, { ...form, displayName } as Partial<UserProfile>);
+          await refreshProfile();
+          setEditingProfile(false);
+          setProfileNotice('Profile saved on this device. Cloud sync is unavailable for this account.');
+        }
       } else {
         saveLocalGuestProfile({ ...form, displayName });
         setEditingProfile(false);
@@ -597,7 +620,9 @@ export function ProfilePortal({
     }
     setSavingTraveler(true);
     try {
-      const canCloudWrite = Boolean(firebaseUser && (isActuallyVerified || auth.currentUser?.emailVerified));
+      const canCloudWrite = Boolean(
+        !isLocalSession && firebaseUser && (isActuallyVerified || auth.currentUser?.emailVerified),
+      );
       const cleanId = editingTravelerId || makeSafeId('trv');
       const resolvedLabel =
         newTraveler.profileLabel.trim() ||

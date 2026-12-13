@@ -71,6 +71,25 @@ function MTIAppShell() {
   }, [firebaseUser, isPendingAgent, refreshProfile]);
   const [route, setRoute] = useState<AppRoute>('home');
   const [homeServiceTab, setHomeServiceTab] = useState<'flight' | 'hotel' | 'tour'>('flight');
+
+  // Signing out must always land the traveler back on the home page.
+  const wasSignedInRef = React.useRef(false);
+  React.useEffect(() => {
+    const signedIn = Boolean(firebaseUser);
+    if (wasSignedInRef.current && !signedIn) {
+      setRoute('home');
+      setHomeServiceTab('flight');
+      setProfileSection('personal');
+      setAuthModalOpen(false);
+      setChatOpen(false);
+      setSelectedFlight(null);
+      setSelectedFare(null);
+      setSelectedHotel(null);
+      setSelectedTour(null);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+    wasSignedInRef.current = signedIn;
+  }, [firebaseUser]);
   const [profileSection, setProfileSection] = useState<ProfileSection>('personal');
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
