@@ -13,6 +13,7 @@ interface AirlineLogoProps {
   name?: string;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   className?: string;
+  logoUrl?: string;
 }
 
 const SIZE_CLASSES: Record<NonNullable<AirlineLogoProps['size']>, string> = {
@@ -39,7 +40,7 @@ function getCarrierPalette(code: string): [string, string, string] {
   return CARRIER_PALETTES[sum % CARRIER_PALETTES.length];
 }
 
-export function AirlineLogo({ code, name, size = 'md', className = '' }: AirlineLogoProps) {
+export function AirlineLogo({ code, name, size = 'md', className = '', logoUrl }: AirlineLogoProps) {
   const cleanCode = useMemo(() => {
     const raw = (code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (/^[A-Z0-9]{2}$/.test(raw) && !['MT', 'GL'].includes(raw)) {
@@ -55,32 +56,48 @@ export function AirlineLogo({ code, name, size = 'md', className = '' }: Airline
     return raw.slice(0, 2) || 'MT';
   }, [code, name]);
 
+  const safeRemoteLogo = useMemo(() => {
+    if (!logoUrl || typeof logoUrl !== 'string') return '';
+    const trimmed = logoUrl.trim();
+    if (!trimmed.startsWith('https://')) return '';
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'https:' ? parsed.toString() : '';
+    } catch {
+      return '';
+    }
+  }, [logoUrl]);
+
   const meta = findAirlineByCode(cleanCode);
   const paths = getAirlineLogoPaths(cleanCode);
   const isKnownLocal = hasLocalAirlineLogo(cleanCode);
 
-  const initialTier: 'local' | 'proxy' | 'badge' = !cleanCode || cleanCode === 'MT'
+  const fallbackTier: 'local' | 'proxy' | 'badge' = !cleanCode || cleanCode === 'MT'
     ? 'badge'
     : isKnownLocal
       ? 'local'
       : 'proxy';
 
-  const [tier, setTier] = useState<'local' | 'proxy' | 'cdn1' | 'cdn2' | 'badge'>(initialTier);
+  const initialTier: 'remote' | 'local' | 'proxy' | 'badge' = safeRemoteLogo ? 'remote' : fallbackTier;
+
+  const [tier, setTier] = useState<'remote' | 'local' | 'proxy' | 'cdn1' | 'cdn2' | 'badge'>(initialTier);
 
   React.useEffect(() => {
     setTier(initialTier);
   }, [initialTier]);
 
   const src =
-    tier === 'local'
-      ? paths.local
-      : tier === 'proxy'
-        ? `/api/airline-logo/${cleanCode}`
-        : tier === 'cdn1'
-          ? paths.cdnPrimary
-          : tier === 'cdn2'
-            ? paths.cdnSecondary
-            : '';
+    tier === 'remote'
+      ? safeRemoteLogo
+      : tier === 'local'
+        ? paths.local
+        : tier === 'proxy'
+          ? `/api/airline-logo/${cleanCode}`
+          : tier === 'cdn1'
+            ? paths.cdnPrimary
+            : tier === 'cdn2'
+              ? paths.cdnSecondary
+              : '';
 
   const showImg = tier !== 'badge' && Boolean(src);
   const [c1, c2, accent] = getCarrierPalette(cleanCode);
@@ -105,13 +122,21 @@ export function AirlineLogo({ code, name, size = 'md', className = '' }: Airline
             const img = e.currentTarget;
             if (img.naturalWidth < 6 || img.naturalHeight < 6) {
               setTier((prev) =>
-                prev === 'local' ? 'proxy' : prev === 'proxy' ? 'badge' : 'badge',
+                prev === 'remote' ? fallbackTier : prev === 'local' ? 'proxy' : prev === 'proxy' ? 'badge' : 'badge',
               );
             }
           }}
           onError={() => {
             setTier((prev) =>
-              prev === 'local' ? 'proxy' : prev === 'proxy' ? 'badge' : prev === 'cdn1' ? 'cdn2' : 'badge',
+              prev === 'remote'
+                ? fallbackTier
+                : prev === 'local'
+                  ? 'proxy'
+                  : prev === 'proxy'
+                    ? 'badge'
+                    : prev === 'cdn1'
+                      ? 'cdn2'
+                      : 'badge',
             );
           }}
         />

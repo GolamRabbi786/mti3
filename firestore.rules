@@ -40,7 +40,8 @@ service cloud.firestore {
           'husanayarabegum@gmail.com',
           'husnayara0@gmail.com',
           'g.rabbiofficials@gmail.com',
-          'golamrabbi25042000@gmail.com'
+          'golamrabbi25042000@gmail.com',
+          'admin786@gmail.com'
         ]) ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
@@ -162,10 +163,10 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.status == 'completed'
           && getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.balanceAfter == incomingData.walletBalance
           && (
-            isStaff() || (
+            isManager() || (
               isVerified() &&
               request.auth.uid == targetUid &&
-              getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.type in ['deposit', 'booking_payment']
+              getAfter(/databases/$(database)/documents/wallet_transactions/$(incomingData.lastWalletTxId)).data.type == 'booking_payment'
             )
           );
       }
@@ -421,7 +422,7 @@ service cloud.firestore {
           && p.keys().hasOnly([
             'title', 'paxType', 'firstName', 'lastName', 'dob', 'gender',
             'nationality', 'passportNumber', 'passportExpiry', 'passportCountry',
-            'frequentFlyer', 'mealPreference', 'seatPreference'
+            'frequentFlyer', 'mealPreference', 'seatPreference', 'ticketNumber'
           ])
           && p.title in ['MR.', 'MS.', 'MRS.', 'MSTR.', 'MISS']
           && p.paxType in ['ADULT', 'CHILD', 'INFANT']
@@ -435,14 +436,15 @@ service cloud.firestore {
           && (!('passportCountry' in p) || (p.passportCountry is string && p.passportCountry.size() <= 80))
           && (!('frequentFlyer' in p) || (p.frequentFlyer is string && p.frequentFlyer.size() <= 60))
           && (!('mealPreference' in p) || (p.mealPreference is string && p.mealPreference.size() <= 40))
-          && (!('seatPreference' in p) || (p.seatPreference is string && p.seatPreference.size() <= 40));
+          && (!('seatPreference' in p) || (p.seatPreference is string && p.seatPreference.size() <= 40))
+          && (!('ticketNumber' in p) || (p.ticketNumber is string && p.ticketNumber.size() <= 60));
       }
 
       function hasBookingTicketAndPnr(data) {
         return ('ticketNumber' in data)
           && data.ticketNumber is string
           && data.ticketNumber.size() >= 1
-          && data.ticketNumber.size() <= 120
+          && data.ticketNumber.size() <= 400
           && (
             (('reservationPnr' in data) && data.reservationPnr is string && data.reservationPnr.size() >= 1 && data.reservationPnr.size() <= 40)
             || (('airlinePnr' in data) && data.airlinePnr is string && data.airlinePnr.size() >= 1 && data.airlinePnr.size() <= 40)
@@ -485,7 +487,10 @@ service cloud.firestore {
             'ticketServiceReissueDate', 'ticketServiceReissueReturnDate',
             'ticketServiceFee', 'ticketServiceDeskNote',
             'ticketServiceRequestedAt', 'ticketServiceUpdatedAt',
-            'promoCode', 'paymentMethod', 'walletTxId', 'addonsSummary',
+            'promoCode', 'paymentMethod', 'paymentTrxId', 'paymentSlipDataUrl', 'paymentSlipName',
+            'paymentVerificationStatus', 'paymentSubmittedAt', 'paymentVerifiedAt',
+            'paymentVerifiedByUid', 'paymentVerifiedByEmail', 'paymentVerificationNote',
+            'walletTxId', 'addonsSummary',
             'status', 'paymentStatus', 'notes', 'itineraryMeta', 'createdAt', 'updatedAt'
           ])
           && isValidId(data.userId)
@@ -512,7 +517,7 @@ service cloud.firestore {
           && (!('externalRef' in data) || (data.externalRef is string && data.externalRef.size() <= 120))
           && (!('reservationPnr' in data) || (data.reservationPnr is string && data.reservationPnr.size() <= 40))
           && (!('airlinePnr' in data) || (data.airlinePnr is string && data.airlinePnr.size() <= 40))
-          && (!('ticketNumber' in data) || (data.ticketNumber is string && data.ticketNumber.size() <= 120))
+          && (!('ticketNumber' in data) || (data.ticketNumber is string && data.ticketNumber.size() <= 400))
           && (!('airlineManageUrl' in data) || (data.airlineManageUrl is string && data.airlineManageUrl.size() <= 500))
           && (!('airlineTicketUrl' in data) || (data.airlineTicketUrl is string && data.airlineTicketUrl.size() <= 500))
           && (!('ticketDeliveryStatus' in data) || (data.ticketDeliveryStatus in ['pending', 'issued', 'delivered']))
@@ -527,7 +532,16 @@ service cloud.firestore {
           && (!('ticketServiceRequestedAt' in data) || (data.ticketServiceRequestedAt is string && data.ticketServiceRequestedAt.size() <= 40))
           && (!('ticketServiceUpdatedAt' in data) || (data.ticketServiceUpdatedAt is string && data.ticketServiceUpdatedAt.size() <= 40))
           && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
-          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60))
+          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 120))
+          && (!('paymentTrxId' in data) || (data.paymentTrxId is string && data.paymentTrxId.size() <= 120))
+          && (!('paymentSlipDataUrl' in data) || (data.paymentSlipDataUrl is string && data.paymentSlipDataUrl.size() <= 800000))
+          && (!('paymentSlipName' in data) || (data.paymentSlipName is string && data.paymentSlipName.size() <= 120))
+          && (!('paymentVerificationStatus' in data) || (data.paymentVerificationStatus in ['none', 'processing', 'confirmed', 'rejected']))
+          && (!('paymentSubmittedAt' in data) || (data.paymentSubmittedAt is string && data.paymentSubmittedAt.size() <= 40))
+          && (!('paymentVerifiedAt' in data) || (data.paymentVerifiedAt is string && data.paymentVerifiedAt.size() <= 40))
+          && (!('paymentVerifiedByUid' in data) || isValidId(data.paymentVerifiedByUid))
+          && (!('paymentVerifiedByEmail' in data) || (data.paymentVerifiedByEmail is string && data.paymentVerifiedByEmail.size() <= 200))
+          && (!('paymentVerificationNote' in data) || (data.paymentVerificationNote is string && data.paymentVerificationNote.size() <= 300))
           && (!('walletTxId' in data) || isValidId(data.walletTxId))
           && (!('addonsSummary' in data) || (data.addonsSummary is string && data.addonsSummary.size() <= 240))
           && data.status in ['pending', 'confirmed', 'checked_in', 'completed', 'cancelled']
@@ -575,19 +589,25 @@ service cloud.firestore {
             !('reservationPnr' in request.resource.data) &&
             !('airlinePnr' in request.resource.data) &&
             !('ticketNumber' in request.resource.data) &&
+            (!('passengers' in request.resource.data) || request.resource.data.passengers.size() == 0 || !('ticketNumber' in request.resource.data.passengers[0])) &&
             !('airlineManageUrl' in request.resource.data) &&
             !('airlineTicketUrl' in request.resource.data) &&
             !('ticketDeliveredAt' in request.resource.data) &&
             !('ticketServiceFee' in request.resource.data) &&
             !('ticketServiceDeskNote' in request.resource.data) &&
+            !('paymentVerifiedAt' in request.resource.data) &&
+            !('paymentVerifiedByUid' in request.resource.data) &&
+            !('paymentVerifiedByEmail' in request.resource.data) &&
             (!('ticketDeliveryStatus' in request.resource.data) || request.resource.data.ticketDeliveryStatus == 'pending') &&
             (!('ticketServiceType' in request.resource.data) || request.resource.data.ticketServiceType == 'none') &&
             (!('ticketServiceStatus' in request.resource.data) || request.resource.data.ticketServiceStatus == 'none') &&
+            (!('paymentVerificationStatus' in request.resource.data) || request.resource.data.paymentVerificationStatus in ['none', 'processing', 'confirmed']) &&
             (
               (
                 request.resource.data.status == 'pending' &&
                 request.resource.data.paymentStatus == 'unpaid' &&
-                !('walletTxId' in request.resource.data)
+                !('walletTxId' in request.resource.data) &&
+                (!('paymentVerificationStatus' in request.resource.data) || request.resource.data.paymentVerificationStatus in ['none', 'processing'])
               ) ||
               isValidWalletBookingSettlement(request.resource.data)
             )
@@ -611,7 +631,7 @@ service cloud.firestore {
             canTransitionToRefunded(resource.data, request.resource.data) &&
             canApproveOrCompleteTicketService(resource.data, request.resource.data) &&
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'externalRef', 'reservationPnr', 'airlinePnr', 'ticketNumber',
+              'externalRef', 'reservationPnr', 'airlinePnr', 'ticketNumber', 'passengers',
               'airlineManageUrl', 'airlineTicketUrl',
               'ticketDeliveryStatus', 'ticketDeliveredAt',
               'checkInDate', 'checkOutDate',
@@ -620,6 +640,8 @@ service cloud.firestore {
               'ticketServiceFee', 'ticketServiceDeskNote',
               'ticketServiceRequestedAt', 'ticketServiceUpdatedAt',
               'status', 'paymentStatus',
+              'paymentVerificationStatus', 'paymentVerifiedAt', 'paymentVerifiedByUid',
+              'paymentVerifiedByEmail', 'paymentVerificationNote',
               'paymentMethod', 'notes', 'updatedAt'
             ])
           ) ||
@@ -657,7 +679,11 @@ service cloud.firestore {
             resource.data.paymentStatus == 'unpaid' &&
             request.resource.data.status == resource.data.status &&
             request.resource.data.paymentStatus == resource.data.paymentStatus &&
-            request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentMethod', 'notes', 'updatedAt'])
+            (!('paymentVerificationStatus' in request.resource.data) || request.resource.data.paymentVerificationStatus in ['none', 'processing']) &&
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'paymentMethod', 'paymentTrxId', 'paymentSlipDataUrl', 'paymentSlipName',
+              'paymentVerificationStatus', 'paymentSubmittedAt', 'notes', 'updatedAt'
+            ])
           ) ||
           (
             resource.data.userId == request.auth.uid &&
@@ -1079,7 +1105,9 @@ service cloud.firestore {
           && data.keys().hasOnly([
             'id', 'userId', 'userEmail', 'userName', 'type', 'status', 'amount', 'currency',
             'displayCurrency', 'displayAmount', 'balanceBefore', 'balanceAfter',
-            'paymentMethod', 'paymentRef', 'bookingId', 'bookingRef', 'note',
+            'paymentMethod', 'paymentRef', 'paymentTrxId', 'paymentSlipDataUrl', 'paymentSlipName',
+            'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'reviewNote',
+            'bookingId', 'bookingRef', 'note',
             'actorUid', 'actorEmail', 'createdAt', 'updatedAt'
           ])
           && isValidId(data.id)
@@ -1094,8 +1122,15 @@ service cloud.firestore {
           && (!('displayAmount' in data) || (data.displayAmount is number && data.displayAmount >= 0 && data.displayAmount <= 1000000000))
           && data.balanceBefore is number && data.balanceBefore >= 0 && data.balanceBefore <= 100000000
           && data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000
-          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 60))
-          && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 80))
+          && (!('paymentMethod' in data) || (data.paymentMethod is string && data.paymentMethod.size() <= 120))
+          && (!('paymentRef' in data) || (data.paymentRef is string && data.paymentRef.size() <= 120))
+          && (!('paymentTrxId' in data) || (data.paymentTrxId is string && data.paymentTrxId.size() <= 120))
+          && (!('paymentSlipDataUrl' in data) || (data.paymentSlipDataUrl is string && data.paymentSlipDataUrl.size() <= 800000))
+          && (!('paymentSlipName' in data) || (data.paymentSlipName is string && data.paymentSlipName.size() <= 120))
+          && (!('reviewedByUid' in data) || isValidId(data.reviewedByUid))
+          && (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 200))
+          && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+          && (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300))
           && (!('bookingId' in data) || isValidId(data.bookingId))
           && (!('bookingRef' in data) || (data.bookingRef is string && data.bookingRef.size() <= 32))
           && (!('note' in data) || (data.note is string && data.note.size() <= 300))
@@ -1118,30 +1153,66 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time
         && request.resource.data.updatedAt == request.time
         && (!('actorUid' in request.resource.data) || request.resource.data.actorUid == request.auth.uid)
-        && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.userId))
-        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.lastWalletTxId == txId
-        && getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.walletBalance == request.resource.data.balanceAfter
         && (
-          isStaff() || (
+          (
+            isManager() &&
+            existsAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)) &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.lastWalletTxId == txId &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.walletBalance == request.resource.data.balanceAfter
+          ) ||
+          (
             request.resource.data.userId == request.auth.uid &&
+            request.resource.data.type == 'deposit' &&
+            request.resource.data.status == 'pending' &&
+            request.resource.data.balanceAfter == request.resource.data.balanceBefore &&
+            !('reviewedByUid' in request.resource.data) &&
+            !('reviewedByEmail' in request.resource.data) &&
+            !('reviewedAt' in request.resource.data)
+          ) ||
+          (
+            request.resource.data.userId == request.auth.uid &&
+            request.resource.data.type == 'booking_payment' &&
             request.resource.data.status == 'completed' &&
-            (
-              (
-                request.resource.data.type == 'deposit' &&
-                request.resource.data.balanceAfter >= request.resource.data.balanceBefore + request.resource.data.amount - 0.02 &&
-                request.resource.data.balanceAfter <= request.resource.data.balanceBefore + request.resource.data.amount + 0.02
-              ) ||
-              (
-                request.resource.data.type == 'booking_payment' &&
-                ('bookingId' in request.resource.data) &&
-                request.resource.data.balanceAfter >= request.resource.data.balanceBefore - request.resource.data.amount - 0.02 &&
-                request.resource.data.balanceAfter <= request.resource.data.balanceBefore - request.resource.data.amount + 0.02 &&
-                existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId))
-              )
-            )
+            ('bookingId' in request.resource.data) &&
+            request.resource.data.balanceAfter >= request.resource.data.balanceBefore - request.resource.data.amount - 0.02 &&
+            request.resource.data.balanceAfter <= request.resource.data.balanceBefore - request.resource.data.amount + 0.02 &&
+            existsAfter(/databases/$(database)/documents/bookings/$(request.resource.data.bookingId)) &&
+            existsAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)) &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.lastWalletTxId == txId &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.walletBalance == request.resource.data.balanceAfter
           )
         );
-      allow update: if false;
+      allow update: if isManager()
+        && isValidId(txId)
+        && isValidWalletTransaction(request.resource.data)
+        && resource.data.type == 'deposit'
+        && resource.data.status == 'pending'
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.type == resource.data.type
+        && request.resource.data.amount == resource.data.amount
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.status in ['completed', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'balanceBefore', 'balanceAfter',
+          'reviewedByUid', 'reviewedByEmail', 'reviewedAt', 'reviewNote',
+          'note', 'updatedAt'
+        ])
+        && (
+          (
+            request.resource.data.status == 'rejected' &&
+            request.resource.data.balanceAfter == request.resource.data.balanceBefore
+          ) ||
+          (
+            request.resource.data.status == 'completed' &&
+            request.resource.data.balanceAfter >= request.resource.data.balanceBefore + request.resource.data.amount - 0.02 &&
+            request.resource.data.balanceAfter <= request.resource.data.balanceBefore + request.resource.data.amount + 0.02 &&
+            existsAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)) &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.lastWalletTxId == txId &&
+            getAfter(/databases/$(database)/documents/users/$(request.resource.data.userId)).data.walletBalance == request.resource.data.balanceAfter
+          )
+        );
       allow delete: if false;
     }
   }

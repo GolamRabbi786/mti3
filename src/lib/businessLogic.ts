@@ -8,8 +8,12 @@ import type {
   BusinessSettings,
   CustomProfileField,
   CustomProfileTheme,
+  FlightResult,
+  GdsBookingClassAvailability,
+  GdsChannelKey,
   PackageCategory,
   PaymentStatus,
+  PaymentVerificationStatus,
   Promotion,
   TicketServiceStatus,
   TicketServiceType,
@@ -104,7 +108,15 @@ export function calculateBookingPricing(params: {
   settings: BusinessSettings;
   addonsTotal?: number;
   promo?: Promotion | null;
-}): PricingBreakdown {
+  applyAgentDiscount?: boolean;
+  agentDiscountPercent?: number;
+}): PricingBreakdown & {
+  agentBaseAmount: number;
+  agentDiscountAmount: number;
+  agentAppliedPercent: number;
+  promoDiscountAmount: number;
+  grossTotalAmount: number;
+} {
   const travelers = Math.max(1, Math.min(20, Math.floor(params.travelersCount || 1)));
   const unitPrice = Math.max(0, Number(params.unitBasePrice) || 0);
   const multiplier = params.bookingType === 'hotel' || params.bookingType === 'giftcard' ? 1 : travelers;
@@ -124,9 +136,25 @@ export function calculateBookingPricing(params: {
   const subtotal = baseAmount + markupAmount;
   const taxRate = params.bookingType === 'giftcard' ? 0 : Math.max(0, params.settings.taxPercent);
   const taxAmount = roundMoney(subtotal * (taxRate / 100));
-  const preDiscount = subtotal + taxAmount;
-  const discountAmount = calculatePromoDiscount(params.promo, preDiscount);
-  const totalAmount = roundMoney(Math.max(0, preDiscount - discountAmount));
+  const grossTotalAmount = roundMoney(subtotal + taxAmount);
+
+  const canApplyAgent =
+    Boolean(params.applyAgentDiscount) &&
+    params.bookingType !== 'giftcard' &&
+    typeof params.agentDiscountPercent === 'number' &&
+    Number.isFinite(params.agentDiscountPercent) &&
+    params.agentDiscountPercent > 0;
+  const agentAppliedPercent = canApplyAgent
+    ? roundMoney(Math.max(0, Math.min(50, params.agentDiscountPercent!)))
+    : 0;
+  const agentDiscountAmount = canApplyAgent
+    ? roundMoney(baseAmount * (agentAppliedPercent / 100))
+    : 0;
+  const agentBaseAmount = roundMoney(Math.max(0, baseAmount - agentDiscountAmount));
+  const afterAgentTotal = roundMoney(Math.max(0, grossTotalAmount - agentDiscountAmount));
+  const promoDiscountAmount = calculatePromoDiscount(params.promo, afterAgentTotal);
+  const discountAmount = roundMoney(Math.min(grossTotalAmount, agentDiscountAmount + promoDiscountAmount));
+  const totalAmount = roundMoney(Math.max(0, grossTotalAmount - discountAmount));
 
   return {
     baseAmount,
@@ -134,6 +162,194 @@ export function calculateBookingPricing(params: {
     taxAmount,
     discountAmount,
     totalAmount,
+    agentBaseAmount,
+    agentDiscountAmount,
+    agentAppliedPercent,
+    promoDiscountAmount,
+    grossTotalAmount,
+  };
+}
+
+export interface FlightGroupFareBreakdown extends PricingBreakdown {
+  adultsCount: number;
+  childrenCount: number;
+  infantsCount: number;
+  payingCount: number;
+  totalCount: number;
+  addonsAmount: number;
+  unitTotalPrice: number;
+  unitBaseFare: number;
+  unitTaxFare: number;
+  infantLapTotal: number;
+  airfareTotal: number;
+  grossTotalAmount: number;
+  agentBaseAmount: number;
+  agentAirfareTotal: number;
+  agentDiscountAmount: number;
+  agentAppliedPercent: number;
+  promoDiscountAmount: number;
+}
+
+export function formatTravelerBreakdownLabel(params: {
+  adults?: number;
+  children?: number;
+  infants?: number;
+}): string {
+  const adults = Math.max(1, Math.floor(params.adults || 1));
+  const children = Math.max(0, Math.floor(params.children || 0));
+  const infants = Math.max(0, Math.min(adults, Math.floor(params.infants || 0)));
+  const parts = [`${adults} ADT`];
+  if (children > 0) parts.push(`${children} CHD`);
+  if (infants > 0) parts.push(`${infants} INF`);
+  return parts.join(' · ');
+}
+
+export function formatTravelerFullSummary(params: {
+  adults?: number;
+  children?: number;
+  infants?: number;
+}): string {
+  const adults = Math.max(1, Math.floor(params.adults || 1));
+  const children = Math.max(0, Math.floor(params.children || 0));
+  const infants = Math.max(0, Math.min(adults, Math.floor(params.infants || 0)));
+  const parts = [`${adults} Adult${adults > 1 ? 's' : ''}`];
+  if (children > 0) parts.push(`${children} Child${children > 1 ? 'ren' : ''}`);
+  if (infants > 0) parts.push(`${infants} Infant${infants > 1 ? 's' : ''}`);
+  return parts.join(', ');
+}
+
+export function calculateFlightGroupFare(params: {
+  unitTotalPrice: number;
+  unitBaseFare?: number;
+  unitTaxFare?: number;
+  adults?: number;
+  children?: number;
+  infants?: number;
+  isDuffelOffer?: boolean;
+  duffelTotalAmount?: number;
+  duffelBaseAmount?: number;
+  duffelTaxAmount?: number;
+  useExactDuffelAggregate?: boolean;
+  infantLapRatio?: number;
+  addonsTotal?: number;
+  promo?: Promotion | null;
+  applyAgentDiscount?: boolean;
+  agentDiscountPercent?: number;
+}): FlightGroupFareBreakdown {
+  const adultsCount = Math.max(1, Math.floor(params.adults || 1));
+  const childrenCount = Math.max(0, Math.floor(params.children || 0));
+  const infantsCount = Math.max(0, Math.min(adultsCount, Math.floor(params.infants || 0)));
+  const payingCount = adultsCount + childrenCount;
+  const totalCount = payingCount + infantsCount;
+
+  const safeUnitTotal = roundMoney(Math.max(0, Number(params.unitTotalPrice) || 0));
+  const rawTax =
+    typeof params.unitTaxFare === 'number' && Number.isFinite(params.unitTaxFare) && params.unitTaxFare >= 0
+      ? params.unitTaxFare
+      : safeUnitTotal * 0.22;
+  const rawBase =
+    typeof params.unitBaseFare === 'number' && Number.isFinite(params.unitBaseFare) && params.unitBaseFare >= 0
+      ? params.unitBaseFare
+      : Math.max(0, safeUnitTotal - rawTax);
+  const rawSum = rawBase + rawTax;
+  const safeUnitTax =
+    rawSum > 0 && Math.abs(rawSum - safeUnitTotal) > 0.01
+      ? roundMoney(Math.min(safeUnitTotal, safeUnitTotal * (rawTax / rawSum)))
+      : roundMoney(Math.min(safeUnitTotal, rawTax));
+  const safeUnitBase = roundMoney(Math.max(0, safeUnitTotal - safeUnitTax));
+
+  const useDuffelExact =
+    Boolean(params.isDuffelOffer) &&
+    params.useExactDuffelAggregate !== false &&
+    typeof params.duffelTotalAmount === 'number' &&
+    Number.isFinite(params.duffelTotalAmount) &&
+    params.duffelTotalAmount > 0;
+
+  let baseAmount = 0;
+  let taxAmount = 0;
+  let airfareTotal = 0;
+  let infantLapTotal = 0;
+
+  if (useDuffelExact) {
+    airfareTotal = roundMoney(params.duffelTotalAmount!);
+    if (
+      typeof params.duffelBaseAmount === 'number' &&
+      Number.isFinite(params.duffelBaseAmount) &&
+      params.duffelBaseAmount > 0 &&
+      params.duffelBaseAmount <= airfareTotal
+    ) {
+      baseAmount = roundMoney(params.duffelBaseAmount);
+      taxAmount = roundMoney(Math.max(0, airfareTotal - baseAmount));
+    } else if (
+      typeof params.duffelTaxAmount === 'number' &&
+      Number.isFinite(params.duffelTaxAmount) &&
+      params.duffelTaxAmount >= 0 &&
+      params.duffelTaxAmount <= airfareTotal
+    ) {
+      taxAmount = roundMoney(params.duffelTaxAmount);
+      baseAmount = roundMoney(Math.max(0, airfareTotal - taxAmount));
+    } else {
+      taxAmount = roundMoney(Math.min(airfareTotal, safeUnitTax * payingCount));
+      baseAmount = roundMoney(Math.max(0, airfareTotal - taxAmount));
+    }
+  } else {
+    const lapRatio = params.isDuffelOffer ? 0 : Math.max(0, Math.min(1, params.infantLapRatio ?? 0.1));
+    infantLapTotal = infantsCount > 0 && lapRatio > 0 ? roundMoney(safeUnitTotal * lapRatio * infantsCount) : 0;
+    const payingTotal = roundMoney(safeUnitTotal * payingCount);
+    airfareTotal = roundMoney(payingTotal + infantLapTotal);
+    const payingTax = roundMoney(Math.min(payingTotal, safeUnitTax * payingCount));
+    const payingBase = roundMoney(Math.max(0, payingTotal - payingTax));
+    baseAmount = roundMoney(payingBase + infantLapTotal);
+    taxAmount = roundMoney(Math.max(0, airfareTotal - baseAmount));
+  }
+
+  const addonsAmount = roundMoney(Math.max(0, Number(params.addonsTotal) || 0));
+  const markupAmount = addonsAmount;
+  const grossTotalAmount = roundMoney(baseAmount + taxAmount + markupAmount);
+
+  // Agent discount applies strictly to Base Airfare only — never to Taxes & Carrier Fees or Add-ons
+  const canApplyAgent =
+    Boolean(params.applyAgentDiscount) &&
+    typeof params.agentDiscountPercent === 'number' &&
+    Number.isFinite(params.agentDiscountPercent) &&
+    params.agentDiscountPercent > 0;
+  const agentAppliedPercent = canApplyAgent
+    ? roundMoney(Math.max(0, Math.min(50, params.agentDiscountPercent!)))
+    : 0;
+  const agentDiscountAmount = canApplyAgent
+    ? roundMoney(baseAmount * (agentAppliedPercent / 100))
+    : 0;
+  const agentBaseAmount = roundMoney(Math.max(0, baseAmount - agentDiscountAmount));
+  const agentAirfareTotal = roundMoney(agentBaseAmount + taxAmount);
+
+  const afterAgentTotal = roundMoney(Math.max(0, grossTotalAmount - agentDiscountAmount));
+  const promoDiscountAmount = calculatePromoDiscount(params.promo, afterAgentTotal);
+  const discountAmount = roundMoney(Math.min(grossTotalAmount, agentDiscountAmount + promoDiscountAmount));
+  const totalAmount = roundMoney(Math.max(0, grossTotalAmount - discountAmount));
+
+  return {
+    adultsCount,
+    childrenCount,
+    infantsCount,
+    payingCount,
+    totalCount,
+    addonsAmount,
+    unitTotalPrice: safeUnitTotal,
+    unitBaseFare: safeUnitBase,
+    unitTaxFare: safeUnitTax,
+    infantLapTotal,
+    airfareTotal,
+    baseAmount,
+    markupAmount,
+    taxAmount,
+    discountAmount,
+    totalAmount,
+    grossTotalAmount,
+    agentBaseAmount,
+    agentAirfareTotal,
+    agentDiscountAmount,
+    agentAppliedPercent,
+    promoDiscountAmount,
   };
 }
 
@@ -610,20 +826,146 @@ export function canViewAgentFlightPrices(
   );
 }
 
-export function calculateAgentFlightFare(
-  grossFareUsd: number,
+export const canViewAgentPrices = canViewAgentFlightPrices;
+
+export interface AgentNetFareBreakdown {
+  grossBaseUsd: number;
+  grossTaxUsd: number;
+  grossTotalUsd: number;
+  agentBaseUsd: number;
+  agentTaxUsd: number;
+  agentPriceUsd: number;
+  savingsUsd: number;
+  appliedPercent: number;
+}
+
+export function resolveEffectiveAgentDiscountPercent(
   defaultDiscountPercent = 6,
   userCommissionPercent?: number,
-): { agentPriceUsd: number; savingsUsd: number; appliedPercent: number } {
-  const safeGross = Math.max(0, Number(grossFareUsd) || 0);
+): number {
   const rawPct =
     typeof userCommissionPercent === 'number' && Number.isFinite(userCommissionPercent) && userCommissionPercent > 0
       ? userCommissionPercent
       : Number(defaultDiscountPercent) || 0;
-  const appliedPercent = roundMoney(Math.max(0, Math.min(50, rawPct)));
-  const agentPriceUsd = roundMoney(Math.max(0, safeGross * (1 - appliedPercent / 100)));
-  const savingsUsd = roundMoney(Math.max(0, safeGross - agentPriceUsd));
-  return { agentPriceUsd, savingsUsd, appliedPercent };
+  return roundMoney(Math.max(0, Math.min(50, rawPct)));
+}
+
+/**
+ * Base-only agent net pricing formula:
+ * - Discount applies strictly to Base Fare / Room Base Rate
+ * - Taxes, carrier fees, and service fees are added back unchanged
+ * - agentBase = base - (base * appliedPercent / 100)
+ * - agentTotal = agentBase + tax
+ */
+export function calculateAgentNetFare(params: {
+  baseFareUsd: number;
+  taxUsd: number;
+  grossTotalUsd?: number;
+  defaultDiscountPercent?: number;
+  userCommissionPercent?: number;
+}): AgentNetFareBreakdown {
+  const rawBase = roundMoney(Math.max(0, Number(params.baseFareUsd) || 0));
+  const rawTax = roundMoney(Math.max(0, Number(params.taxUsd) || 0));
+  const hasGross =
+    typeof params.grossTotalUsd === 'number' &&
+    Number.isFinite(params.grossTotalUsd) &&
+    params.grossTotalUsd >= 0;
+  const targetGross = hasGross ? roundMoney(params.grossTotalUsd!) : roundMoney(rawBase + rawTax);
+
+  let effectiveBase = rawBase;
+  let effectiveTax = rawTax;
+  if (hasGross && targetGross > 0 && Math.abs(rawBase + rawTax - targetGross) > 0.01) {
+    effectiveTax = roundMoney(Math.min(targetGross, rawTax));
+    effectiveBase = roundMoney(Math.max(0, targetGross - effectiveTax));
+  }
+
+  const appliedPercent = resolveEffectiveAgentDiscountPercent(
+    params.defaultDiscountPercent,
+    params.userCommissionPercent,
+  );
+  const savingsUsd = roundMoney(effectiveBase * (appliedPercent / 100));
+  const agentBaseUsd = roundMoney(Math.max(0, effectiveBase - savingsUsd));
+  const agentPriceUsd = roundMoney(agentBaseUsd + effectiveTax);
+
+  return {
+    grossBaseUsd: effectiveBase,
+    grossTaxUsd: effectiveTax,
+    grossTotalUsd: roundMoney(effectiveBase + effectiveTax),
+    agentBaseUsd,
+    agentTaxUsd: effectiveTax,
+    agentPriceUsd,
+    savingsUsd,
+    appliedPercent,
+  };
+}
+
+export function calculateAgentFlightFare(
+  grossFareUsd: number,
+  defaultDiscountPercent = 6,
+  userCommissionPercent?: number,
+  baseFareUsd?: number,
+  taxFareUsd?: number,
+): AgentNetFareBreakdown {
+  const safeGross = roundMoney(Math.max(0, Number(grossFareUsd) || 0));
+  const hasBase = typeof baseFareUsd === 'number' && Number.isFinite(baseFareUsd) && baseFareUsd >= 0;
+  const hasTax = typeof taxFareUsd === 'number' && Number.isFinite(taxFareUsd) && taxFareUsd >= 0;
+
+  let resolvedBase = 0;
+  let resolvedTax = 0;
+  if (hasBase && hasTax) {
+    resolvedBase = roundMoney(baseFareUsd!);
+    resolvedTax = roundMoney(taxFareUsd!);
+  } else if (hasBase) {
+    resolvedBase = roundMoney(Math.min(safeGross, baseFareUsd!));
+    resolvedTax = roundMoney(Math.max(0, safeGross - resolvedBase));
+  } else if (hasTax) {
+    resolvedTax = roundMoney(Math.min(safeGross, taxFareUsd!));
+    resolvedBase = roundMoney(Math.max(0, safeGross - resolvedTax));
+  } else {
+    // Fallback when caller omits explicit split: standard 78% base / 22% tax so taxes remain untouched
+    resolvedTax = roundMoney(safeGross * 0.22);
+    resolvedBase = roundMoney(Math.max(0, safeGross - resolvedTax));
+  }
+
+  return calculateAgentNetFare({
+    baseFareUsd: resolvedBase,
+    taxUsd: resolvedTax,
+    grossTotalUsd: safeGross > 0 ? safeGross : roundMoney(resolvedBase + resolvedTax),
+    defaultDiscountPercent,
+    userCommissionPercent,
+  });
+}
+
+export function calculateAgentHotelFare(params: {
+  baseRoomAmountUsd: number;
+  settings: BusinessSettings;
+  defaultDiscountPercent?: number;
+  userCommissionPercent?: number;
+  promo?: Promotion | null;
+}): ReturnType<typeof calculateBookingPricing> & {
+  agentPriceUsd: number;
+  savingsUsd: number;
+  appliedPercent: number;
+} {
+  const appliedPercent = resolveEffectiveAgentDiscountPercent(
+    params.defaultDiscountPercent ?? params.settings.agentDiscountPercent ?? 6,
+    params.userCommissionPercent,
+  );
+  const pricing = calculateBookingPricing({
+    unitBasePrice: params.baseRoomAmountUsd,
+    bookingType: 'hotel',
+    travelersCount: 1,
+    settings: params.settings,
+    promo: params.promo,
+    applyAgentDiscount: appliedPercent > 0,
+    agentDiscountPercent: appliedPercent,
+  });
+  return {
+    ...pricing,
+    agentPriceUsd: pricing.totalAmount,
+    savingsUsd: pricing.agentDiscountAmount,
+    appliedPercent: pricing.agentAppliedPercent,
+  };
 }
 
 export function validateAgentSignupInput(
@@ -651,16 +993,186 @@ export function validateAgentSignupInput(
   return { valid: errors.length === 0, errors };
 }
 
-export function isCustomerTicketReady(booking: Pick<Booking, 'ticketDeliveryStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr'>): boolean {
+export function isCustomerTicketReady(
+  booking: Pick<Booking, 'ticketDeliveryStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr' | 'passengers'>,
+): boolean {
   const delivery = booking.ticketDeliveryStatus ?? 'pending';
   if (delivery !== 'delivered' && delivery !== 'issued') {
     return false;
   }
+  const hasPassengerTicket = Array.isArray(booking.passengers)
+    ? booking.passengers.some((p) => Boolean(p?.ticketNumber && p.ticketNumber.trim()))
+    : false;
   return Boolean(
-    (booking.ticketNumber && booking.ticketNumber.trim()) ||
-    (booking.reservationPnr && booking.reservationPnr.trim()) ||
-    (booking.airlinePnr && booking.airlinePnr.trim()),
+    hasPassengerTicket ||
+      (booking.ticketNumber && booking.ticketNumber.trim()) ||
+      (booking.reservationPnr && booking.reservationPnr.trim()) ||
+      (booking.airlinePnr && booking.airlinePnr.trim()),
   );
+}
+
+const AIRLINE_TICKET_PREFIX_MAP: Record<string, string> = {
+  EK: '176',
+  BG: '997',
+  BS: '779',
+  VQ: '804',
+  QR: '157',
+  SV: '065',
+  TK: '235',
+  SQ: '618',
+  MH: '232',
+  EY: '607',
+  TG: '217',
+  CX: '160',
+  LH: '220',
+  BA: '125',
+  AI: '098',
+  KU: '229',
+  GF: '072',
+  WY: '910',
+  FZ: '141',
+  G9: '514',
+  UL: '603',
+  MH1: '232',
+};
+
+export function resolveCarrierTicketPrefix(airlineCodeOrText?: string): string {
+  const raw = (airlineCodeOrText || '').trim().toUpperCase();
+  if (!raw) return '176';
+  if (AIRLINE_TICKET_PREFIX_MAP[raw]) return AIRLINE_TICKET_PREFIX_MAP[raw];
+  const codeMatch = raw.match(/\b([A-Z0-9]{2})(?:[-\s]?\d{1,4})?\b/);
+  if (codeMatch?.[1] && AIRLINE_TICKET_PREFIX_MAP[codeMatch[1]]) {
+    return AIRLINE_TICKET_PREFIX_MAP[codeMatch[1]];
+  }
+  if (raw.includes('BIMAN')) return '997';
+  if (raw.includes('US-BANGLA') || raw.includes('USBANGLA')) return '779';
+  if (raw.includes('NOVOAIR')) return '804';
+  if (raw.includes('QATAR')) return '157';
+  if (raw.includes('EMIRATES')) return '176';
+  if (raw.includes('SAUDIA')) return '065';
+  if (raw.includes('TURKISH')) return '235';
+  if (raw.includes('SINGAPORE')) return '618';
+  if (raw.includes('ETIHAD')) return '607';
+  if (raw.includes('MALAYSIA')) return '232';
+  if (raw.includes('AIR INDIA')) return '098';
+  if (raw.includes('BRITISH')) return '125';
+  if (raw.includes('LUFTHANSA')) return '220';
+  return '176';
+}
+
+export function incrementTicketNumber(seedTicket: string, offset: number): string {
+  const clean = (seedTicket || '').trim();
+  if (!clean || offset <= 0) return clean;
+  const match = clean.match(/^(.*?)(\d+)$/);
+  if (!match) return `${clean}-${offset + 1}`;
+  const [, prefix, digits] = match;
+  try {
+    const nextDigits = (BigInt(digits) + BigInt(offset)).toString().padStart(digits.length, '0');
+    return `${prefix}${nextDigits}`;
+  } catch {
+    return `${clean}-${offset + 1}`;
+  }
+}
+
+export function generateSequentialPassengerTickets(
+  count: number,
+  options?: { seedTicket?: string; airlineHint?: string },
+): string[] {
+  const total = Math.max(1, Math.min(20, Math.round(Number(count) || 1)));
+  const seedRaw = (options?.seedTicket || '').trim();
+  let baseTicket = seedRaw;
+  if (!baseTicket) {
+    const prefix = resolveCarrierTicketPrefix(options?.airlineHint);
+    const randStart =
+      Math.floor(1000000000 + Math.random() * 8800000000)
+        .toString()
+        .slice(0, 10);
+    baseTicket = `${prefix}-${randStart}`;
+  }
+  return Array.from({ length: total }, (_, idx) =>
+    idx === 0 ? baseTicket : incrementTicketNumber(baseTicket, idx),
+  );
+}
+
+export function formatCombinedPassengerTickets(
+  passengers: BookingPassenger[] | undefined,
+  fallbackTicketNumber?: string,
+  maxLength = 400,
+): string {
+  const seen = new Set<string>();
+  const collected: string[] = [];
+  if (Array.isArray(passengers)) {
+    for (const pax of passengers) {
+      const tkt = (pax?.ticketNumber ?? '').trim().toUpperCase();
+      if (tkt && !seen.has(tkt)) {
+        seen.add(tkt);
+        collected.push(tkt);
+      }
+    }
+  }
+  const raw = collected.length > 0 ? collected.join(', ') : (fallbackTicketNumber ?? '').trim();
+  return clampFieldStr(raw, maxLength);
+}
+
+export function buildNormalizedPassengerTicketRows(booking: {
+  travelersCount?: number;
+  passengers?: BookingPassenger[];
+  customerName?: string;
+  ticketNumber?: string;
+}): BookingPassenger[] {
+  const existing = Array.isArray(booking.passengers) ? sanitizeBookingPassengers(booking.passengers) : [];
+  const total = Math.max(1, Math.min(20, Number(booking.travelersCount) || 1), existing.length);
+  const ticketParts = (booking.ticketNumber ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const nameTokens = (booking.customerName ?? 'Traveler Guest').trim().split(/\s+/).filter(Boolean);
+  const leadFirst = nameTokens[0] || 'Traveler';
+  const leadLast = nameTokens.slice(1).join(' ') || 'Guest';
+
+  return Array.from({ length: total }, (_, idx): BookingPassenger => {
+    const src = existing[idx];
+    const resolvedTicket =
+      (src?.ticketNumber ?? '').trim() ||
+      ticketParts[idx] ||
+      '';
+    if (src) {
+      return {
+        ...src,
+        ...(resolvedTicket ? { ticketNumber: resolvedTicket } : {}),
+      };
+    }
+    return {
+      title: 'MR.',
+      paxType: 'ADULT',
+      firstName: idx === 0 ? leadFirst : `Traveler`,
+      lastName: idx === 0 ? leadLast : `${idx + 1}`,
+      nationality: 'Bangladesh',
+      ...(resolvedTicket ? { ticketNumber: resolvedTicket } : {}),
+    };
+  });
+}
+
+export function resolvePassengerTicketNumber(
+  booking: Pick<Booking, 'ticketDeliveryStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr' | 'passengers'>,
+  passengerIndex: number,
+  options?: { forceShowUnmasked?: boolean; fallback?: string },
+): string {
+  const ready = options?.forceShowUnmasked ? true : isCustomerTicketReady(booking);
+  if (!ready) {
+    return options?.fallback || 'Pending Desk Issuance';
+  }
+  const paxList = Array.isArray(booking.passengers) ? booking.passengers : [];
+  const direct = paxList[passengerIndex]?.ticketNumber?.trim();
+  if (direct) return direct;
+
+  const rawTkt = (booking.ticketNumber ?? '').trim();
+  const ticketParts = rawTkt
+    ? rawTkt.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  if (ticketParts[passengerIndex]) return ticketParts[passengerIndex];
+  if (paxList.length <= 1 && ticketParts[0]) return ticketParts[0];
+  return options?.fallback || ticketParts[0] || 'Pending Desk Issuance';
 }
 
 export function getCustomerTicketDisplay(booking: Booking): {
@@ -687,6 +1199,7 @@ export function getCustomerTicketDisplay(booking: Booking): {
       ticketNumber: 'Pending Desk Issuance',
     };
   }
+  const resolvedTickets = formatCombinedPassengerTickets(booking.passengers, booking.ticketNumber);
   return {
     ready: true,
     isReady: true,
@@ -694,7 +1207,7 @@ export function getCustomerTicketDisplay(booking: Booking): {
     deliveryLabel: booking.ticketDeliveryStatus === 'delivered' ? 'E-Ticket Delivered' : 'PNR Issued',
     reservationPnr: booking.reservationPnr || booking.externalRef || 'Assigned',
     airlinePnr: booking.airlinePnr || 'Assigned',
-    ticketNumber: booking.ticketNumber || 'Issued at Desk',
+    ticketNumber: resolvedTickets || 'Issued at Desk',
   };
 }
 
@@ -752,6 +1265,20 @@ export function extractPaymentTransactionRef(notes?: string): string {
   const raw = (notes || '').trim();
   if (!raw) return '';
   const trxMatch = raw.match(/\bTrxID\s+([A-Z0-9-]{4,32})/i);
+  if (trxMatch?.[1]) return `TrxID ${trxMatch[1].toUpperCase()}`;
+  const bankMatch = raw.match(/\bRef:\s*([A-Z0-9-]{4,32})/i);
+  if (bankMatch?.[1]) return `Ref ${bankMatch[1]}`;
+  const endingMatch = raw.match(/ending\s+(\d{4})/i);
+  if (endingMatch?.[1]) return `Card •••• ${endingMatch[1]}`;
+  return '';
+}
+
+export function extractPaymentReference(paymentMethod?: string, paymentTrxId?: string): string {
+  const directTrx = (paymentTrxId ?? '').trim();
+  if (directTrx) return `TrxID ${directTrx.toUpperCase()}`;
+  const raw = (paymentMethod ?? '').trim();
+  if (!raw) return '';
+  const trxMatch = raw.match(/\bTrxID:\s*([A-Z0-9-]{4,32})/i);
   if (trxMatch?.[1]) return `TrxID ${trxMatch[1].toUpperCase()}`;
   const bankMatch = raw.match(/\bRef:\s*([A-Z0-9-]{4,32})/i);
   if (bankMatch?.[1]) return `Ref ${bankMatch[1]}`;
@@ -884,6 +1411,158 @@ export const VALID_PAX_TYPES = new Set(['ADULT', 'CHILD', 'INFANT']);
 export const VALID_BOOKING_TYPES = new Set<Booking['bookingType']>(['flight', 'hotel', 'package', 'tour', 'giftcard']);
 export const VALID_BOOKING_STATUSES = new Set<BookingStatus>(['pending', 'confirmed', 'checked_in', 'completed', 'cancelled']);
 export const VALID_PAYMENT_STATUSES = new Set<PaymentStatus>(['unpaid', 'paid', 'refunded']);
+export const VALID_PAYMENT_VERIFICATION_STATUSES = new Set<PaymentVerificationStatus>([
+  'none',
+  'processing',
+  'confirmed',
+  'rejected',
+]);
+
+export const MFS_PAYMENT_METHOD_IDS = new Set(['bkash', 'nagad', 'rocket', 'upay', 'tap']);
+export const SLIP_REQUIRED_METHOD_IDS = new Set(['bkash', 'nagad', 'rocket', 'upay', 'tap', 'npsb', 'netbanking', 'emi']);
+export const MAX_PAYMENT_SLIP_DATA_URL_LENGTH = 800_000;
+export const ALLOWED_PAYMENT_SLIP_MIME_REGEX =
+  /^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isMfsPaymentMethodId(methodId?: string | null): boolean {
+  return MFS_PAYMENT_METHOD_IDS.has((methodId ?? '').trim().toLowerCase());
+}
+
+export function isMerchantPromptBlocked(methodId?: string | null, mfsMode?: string | null): boolean {
+  return isMfsPaymentMethodId(methodId) && (mfsMode ?? 'trxid').trim().toLowerCase() === 'prompt';
+}
+
+export function requiresPaymentSlipForMethod(methodId?: string | null, mfsMode?: string | null): boolean {
+  const cleanId = (methodId ?? '').trim().toLowerCase();
+  if (!cleanId || cleanId === 'wallet') return false;
+  if (isMfsPaymentMethodId(cleanId)) {
+    return (mfsMode ?? 'trxid').trim().toLowerCase() !== 'prompt';
+  }
+  return SLIP_REQUIRED_METHOD_IDS.has(cleanId);
+}
+
+export function isInstantWalletMethod(methodId?: string | null): boolean {
+  return (methodId ?? '').trim().toLowerCase() === 'wallet';
+}
+
+export function canDeskConfirmDeposit(role?: string | null): boolean {
+  const r = (role ?? '').trim().toLowerCase();
+  return r === 'admin' || r === 'manager';
+}
+
+export function canDeskConfirmBookingPayment(role?: string | null): boolean {
+  const r = (role ?? '').trim().toLowerCase();
+  return r === 'admin' || r === 'manager' || r === 'staff';
+}
+
+export function sanitizePaymentSlipDataUrl(value?: string | null): string {
+  const raw = (value ?? '').trim();
+  if (!raw) return '';
+  if (raw.length > MAX_PAYMENT_SLIP_DATA_URL_LENGTH) return '';
+  if (!ALLOWED_PAYMENT_SLIP_MIME_REGEX.test(raw)) return '';
+  return raw;
+}
+
+export function validatePaymentSlipFileInput(params: {
+  mimeType?: string;
+  sizeBytes?: number;
+  dataUrl?: string;
+}): { ok: boolean; error?: string } {
+  const mime = (params.mimeType ?? '').trim().toLowerCase();
+  const isImage =
+    mime === 'image/png' ||
+    mime === 'image/jpeg' ||
+    mime === 'image/jpg' ||
+    mime === 'image/webp' ||
+    mime === 'image/gif';
+  const isPdf = mime === 'application/pdf';
+  if (mime && !isImage && !isPdf) {
+    return {
+      ok: false,
+      error: 'Only JPG, PNG, WebP, GIF images or PDF transaction slips are supported.',
+    };
+  }
+  if (typeof params.sizeBytes === 'number' && Number.isFinite(params.sizeBytes)) {
+    const maxRawBytes = isPdf ? 580_000 : 12 * 1024 * 1024;
+    if (params.sizeBytes > maxRawBytes) {
+      return {
+        ok: false,
+        error: isPdf
+          ? 'PDF transaction slip must be under 580 KB. Please upload a smaller PDF or screenshot image.'
+          : 'Slip image exceeds the 12 MB upload limit.',
+      };
+    }
+  }
+  if (params.dataUrl !== undefined) {
+    const clean = sanitizePaymentSlipDataUrl(params.dataUrl);
+    if (!clean) {
+      return {
+        ok: false,
+        error: 'Transaction slip could not be validated or exceeds storage limits (max ~600 KB encoded).',
+      };
+    }
+  }
+  return { ok: true };
+}
+
+export interface PaymentVerificationMeta {
+  status: PaymentVerificationStatus;
+  label: string;
+  badgeClass: string;
+  isProcessing: boolean;
+  isConfirmed: boolean;
+  isRejected: boolean;
+}
+
+export function getPaymentVerificationStatusMeta(
+  booking: Pick<Booking, 'paymentStatus' | 'paymentVerificationStatus' | 'paymentTrxId' | 'paymentSlipDataUrl'>,
+): PaymentVerificationMeta {
+  const explicit = booking.paymentVerificationStatus;
+  if (booking.paymentStatus === 'paid' && explicit !== 'processing' && explicit !== 'rejected') {
+    return {
+      status: 'confirmed',
+      label: 'PAYMENT CONFIRMED',
+      badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      isProcessing: false,
+      isConfirmed: true,
+      isRejected: false,
+    };
+  }
+  if (explicit === 'rejected') {
+    return {
+      status: 'rejected',
+      label: 'PROOF REJECTED',
+      badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+      isProcessing: false,
+      isConfirmed: false,
+      isRejected: true,
+    };
+  }
+  if (
+    explicit === 'processing' ||
+    (booking.paymentStatus === 'unpaid' && Boolean((booking.paymentTrxId ?? '').trim() || (booking.paymentSlipDataUrl ?? '').trim()))
+  ) {
+    return {
+      status: 'processing',
+      label: 'PROCESSING REVIEW',
+      badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+      isProcessing: true,
+      isConfirmed: false,
+      isRejected: false,
+    };
+  }
+  return {
+    status: 'none',
+    label: booking.paymentStatus === 'refunded' ? 'REFUNDED' : 'AWAITING PAYMENT',
+    badgeClass:
+      booking.paymentStatus === 'refunded'
+        ? 'bg-sky-50 text-sky-700 border-sky-200'
+        : 'bg-slate-100 text-slate-700 border-slate-200',
+    isProcessing: false,
+    isConfirmed: false,
+    isRejected: false,
+  };
+}
 export const VALID_TICKET_DELIVERY_STATUSES = new Set<'pending' | 'issued' | 'delivered'>([
   'pending',
   'issued',
@@ -909,9 +1588,15 @@ export function canCancelBooking(booking: Pick<Booking, 'status' | 'paymentStatu
 }
 
 export function hasBookingTicketAndPnr(
-  booking: Pick<Booking, 'ticketNumber' | 'reservationPnr' | 'airlinePnr'>,
+  booking: Pick<Booking, 'ticketNumber' | 'reservationPnr' | 'airlinePnr'> & {
+    passengers?: Booking['passengers'];
+  },
 ): boolean {
-  const hasTicket = Boolean((booking.ticketNumber ?? '').trim());
+  const hasCombinedTicket = Boolean((booking.ticketNumber ?? '').trim());
+  const hasPassengerTicket = Array.isArray(booking.passengers)
+    ? booking.passengers.some((p) => Boolean(p?.ticketNumber && p.ticketNumber.trim()))
+    : false;
+  const hasTicket = hasCombinedTicket || hasPassengerTicket;
   const hasResPnr = Boolean((booking.reservationPnr ?? '').trim());
   const hasAirPnr = Boolean((booking.airlinePnr ?? '').trim());
   return hasTicket && (hasResPnr || hasAirPnr);
@@ -921,7 +1606,7 @@ export function canRequestTicketService(
   booking: Pick<
     Booking,
     'status' | 'paymentStatus' | 'ticketDeliveryStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr'
-  >,
+  > & { passengers?: Booking['passengers'] },
 ): boolean {
   if (booking.status === 'cancelled' || booking.status === 'completed') {
     return false;
@@ -939,7 +1624,7 @@ export function isBookingTicketProcessing(
   booking: Pick<
     Booking,
     'status' | 'paymentStatus' | 'ticketDeliveryStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr'
-  >,
+  > & { passengers?: Booking['passengers'] },
 ): boolean {
   if (booking.status === 'cancelled' || booking.status === 'completed') {
     return false;
@@ -948,7 +1633,9 @@ export function isBookingTicketProcessing(
 }
 
 export function canAdminRefundBooking(
-  booking: Pick<Booking, 'paymentStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr'>,
+  booking: Pick<Booking, 'paymentStatus' | 'ticketNumber' | 'reservationPnr' | 'airlinePnr'> & {
+    passengers?: Booking['passengers'];
+  },
 ): boolean {
   return booking.paymentStatus === 'paid' && hasBookingTicketAndPnr(booking);
 }
@@ -1126,6 +1813,7 @@ export const VALID_LOYALTY_TIERS = new Set(['Bronze', 'Silver', 'Gold', 'Platinu
 
 export function sanitizeBookingPassengers(
   passengers: BookingPassenger[] | undefined,
+  options?: { stripTicketNumbers?: boolean },
 ): BookingPassenger[] {
   if (!Array.isArray(passengers) || passengers.length === 0) return [];
   return passengers.slice(0, 20).map((p) => {
@@ -1136,8 +1824,8 @@ export function sanitizeBookingPassengers(
     const clean: BookingPassenger = {
       title,
       paxType,
-      firstName: clampFieldStr(p.firstName, 80) || 'Traveler',
-      lastName: clampFieldStr(p.lastName, 80) || 'Guest',
+      firstName: (clampFieldStr(p.firstName, 80) || 'TRAVELER').toUpperCase(),
+      lastName: (clampFieldStr(p.lastName, 80) || 'GUEST').toUpperCase(),
     };
     if (p.dob) clean.dob = clampFieldStr(p.dob, 32);
     if (p.gender) clean.gender = clampFieldStr(p.gender, 24);
@@ -1148,6 +1836,10 @@ export function sanitizeBookingPassengers(
     if (p.frequentFlyer) clean.frequentFlyer = clampFieldStr(p.frequentFlyer, 60);
     if (p.mealPreference) clean.mealPreference = clampFieldStr(p.mealPreference, 40);
     if (p.seatPreference) clean.seatPreference = clampFieldStr(p.seatPreference, 40);
+    if (!options?.stripTicketNumbers && p.ticketNumber) {
+      const cleanTkt = clampFieldStr(p.ticketNumber, 60).toUpperCase();
+      if (cleanTkt) clean.ticketNumber = cleanTkt;
+    }
     return clean;
   });
 }
@@ -1156,8 +1848,11 @@ export function sanitizeBookingCreatePayload(
   id: string,
   input: Omit<Booking, 'id' | 'createdAt' | 'updatedAt'>,
   fallbackUid?: string | null,
+  options?: { stripPassengerTicketNumbers?: boolean },
 ): Record<string, unknown> {
-  const cleanPassengers = sanitizeBookingPassengers(input.passengers);
+  const cleanPassengers = sanitizeBookingPassengers(input.passengers, {
+    stripTicketNumbers: options?.stripPassengerTicketNumbers,
+  });
   const rawUid = clampFieldStr(input.userId, 128);
   const resolvedUidSource =
     rawUid && rawUid !== 'guest' && rawUid !== 'manager_desk' && rawUid !== 'admin_manual'
@@ -1199,7 +1894,20 @@ export function sanitizeBookingCreatePayload(
     provider,
     externalRef: clampFieldStr(input.externalRef, 120),
     promoCode: clampFieldStr(input.promoCode, 40),
-    paymentMethod: clampFieldStr(input.paymentMethod, 60),
+    paymentMethod: clampFieldStr(input.paymentMethod, 120),
+    ...(input.paymentTrxId ? { paymentTrxId: clampFieldStr(input.paymentTrxId, 120) } : {}),
+    ...(sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl)
+      ? { paymentSlipDataUrl: sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl) }
+      : {}),
+    ...(input.paymentSlipName ? { paymentSlipName: clampFieldStr(input.paymentSlipName, 120) } : {}),
+    ...(input.paymentVerificationStatus && VALID_PAYMENT_VERIFICATION_STATUSES.has(input.paymentVerificationStatus)
+      ? { paymentVerificationStatus: input.paymentVerificationStatus }
+      : {}),
+    ...(input.paymentSubmittedAt ? { paymentSubmittedAt: clampFieldStr(input.paymentSubmittedAt, 40) } : {}),
+    ...(input.paymentVerifiedAt ? { paymentVerifiedAt: clampFieldStr(input.paymentVerifiedAt, 40) } : {}),
+    ...(input.paymentVerifiedByUid ? { paymentVerifiedByUid: sanitizeFirestoreDocId(input.paymentVerifiedByUid, 'usr', 128) } : {}),
+    ...(input.paymentVerifiedByEmail ? { paymentVerifiedByEmail: clampFieldStr(input.paymentVerifiedByEmail, 200) } : {}),
+    ...(input.paymentVerificationNote ? { paymentVerificationNote: clampFieldStr(input.paymentVerificationNote, 300) } : {}),
     ...(input.walletTxId ? { walletTxId: sanitizeFirestoreDocId(input.walletTxId, 'wtx', 128) } : {}),
     addonsSummary: clampFieldStr(input.addonsSummary, 240),
     status,
@@ -1213,7 +1921,10 @@ export function sanitizeBookingCreatePayload(
   }
   if (input.reservationPnr) payload.reservationPnr = clampFieldStr(input.reservationPnr, 40).toUpperCase();
   if (input.airlinePnr) payload.airlinePnr = clampFieldStr(input.airlinePnr, 40).toUpperCase();
-  if (input.ticketNumber) payload.ticketNumber = clampFieldStr(input.ticketNumber, 120);
+  if (input.ticketNumber || (!options?.stripPassengerTicketNumbers && cleanPassengers.some((p) => p.ticketNumber))) {
+    const combinedTickets = formatCombinedPassengerTickets(cleanPassengers, input.ticketNumber, 400);
+    if (combinedTickets) payload.ticketNumber = combinedTickets;
+  }
   if (input.airlineManageUrl) payload.airlineManageUrl = clampFieldStr(input.airlineManageUrl, 500);
   if (input.airlineTicketUrl) payload.airlineTicketUrl = clampFieldStr(input.airlineTicketUrl, 500);
   if (
@@ -1687,9 +2398,11 @@ export function sanitizeGlobalSettingsPayload(
         : 'priority_cascade',
     apiAutoFailover: settings.apiAutoFailover !== false,
     apiPreferProvider:
-      settings.apiPreferProvider === 'apihiver' || settings.apiPreferProvider === 'priceline'
+      settings.apiPreferProvider === 'apihiver' || settings.apiPreferProvider === 'duffel'
         ? settings.apiPreferProvider
-        : 'auto',
+        : (settings.apiPreferProvider as string) === 'priceline'
+          ? 'duffel'
+          : 'auto',
     apiSlotOverrides: Array.isArray(settings.apiSlotOverrides)
       ? settings.apiSlotOverrides
           .map((item) => clampFieldStr(item, 40))
@@ -1746,6 +2459,13 @@ export function sanitizeWalletTransactionPayload(input: {
   balanceAfter: number;
   paymentMethod?: string;
   paymentRef?: string;
+  paymentTrxId?: string;
+  paymentSlipDataUrl?: string;
+  paymentSlipName?: string;
+  reviewedByUid?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
   bookingId?: string;
   bookingRef?: string;
   note?: string;
@@ -1756,6 +2476,7 @@ export function sanitizeWalletTransactionPayload(input: {
   const balanceBefore = sanitizeWalletAmount(input.balanceBefore, 0, 100000000);
   const balanceAfter = sanitizeWalletAmount(input.balanceAfter, 0, 100000000);
   const safeEmail = clampFieldStr(input.userEmail, 200).toLowerCase();
+  const safeSlip = sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl);
 
   return {
     id: sanitizeFirestoreDocId(input.id, 'wtx', 128),
@@ -1772,8 +2493,15 @@ export function sanitizeWalletTransactionPayload(input: {
       : {}),
     balanceBefore,
     balanceAfter,
-    ...(input.paymentMethod ? { paymentMethod: clampFieldStr(input.paymentMethod, 60) } : {}),
-    ...(input.paymentRef ? { paymentRef: clampFieldStr(input.paymentRef, 80) } : {}),
+    ...(input.paymentMethod ? { paymentMethod: clampFieldStr(input.paymentMethod, 120) } : {}),
+    ...(input.paymentRef ? { paymentRef: clampFieldStr(input.paymentRef, 120) } : {}),
+    ...(input.paymentTrxId ? { paymentTrxId: clampFieldStr(input.paymentTrxId, 120) } : {}),
+    ...(safeSlip ? { paymentSlipDataUrl: safeSlip } : {}),
+    ...(input.paymentSlipName ? { paymentSlipName: clampFieldStr(input.paymentSlipName, 120) } : {}),
+    ...(input.reviewedByUid ? { reviewedByUid: sanitizeFirestoreDocId(input.reviewedByUid, 'usr', 128) } : {}),
+    ...(input.reviewedByEmail ? { reviewedByEmail: clampFieldStr(input.reviewedByEmail, 200) } : {}),
+    ...(input.reviewedAt ? { reviewedAt: clampFieldStr(input.reviewedAt, 40) } : {}),
+    ...(input.reviewNote ? { reviewNote: clampFieldStr(input.reviewNote, 300) } : {}),
     ...(input.bookingId ? { bookingId: sanitizeFirestoreDocId(input.bookingId, 'bk', 128) } : {}),
     ...(input.bookingRef ? { bookingRef: clampFieldStr(input.bookingRef, 32) } : {}),
     ...(input.note ? { note: clampFieldStr(input.note, 300) } : {}),
@@ -1899,6 +2627,319 @@ export function resolveAccountAttribution(
     isDeskCreated,
     agencyName: (matchedUser?.agencyName ?? '').trim(),
   };
+}
+
+export type CanonicalCabinCode = 'ECO' | 'PEC' | 'BUS' | 'FST';
+
+export const CABIN_CLASS_DISPLAY_META: Record<
+  CanonicalCabinCode,
+  { code: CanonicalCabinCode; label: string; shortLabel: string; badgeClass: string; duffel: string }
+> = {
+  ECO: {
+    code: 'ECO',
+    label: 'Economy Class',
+    shortLabel: 'Economy',
+    badgeClass: 'bg-blue-50 text-[#00026E] border-blue-200',
+    duffel: 'economy',
+  },
+  PEC: {
+    code: 'PEC',
+    label: 'Premium Economy',
+    shortLabel: 'Prem. Economy',
+    badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+    duffel: 'premium_economy',
+  },
+  BUS: {
+    code: 'BUS',
+    label: 'Business Class',
+    shortLabel: 'Business',
+    badgeClass: 'bg-amber-50 text-amber-900 border-amber-300',
+    duffel: 'business',
+  },
+  FST: {
+    code: 'FST',
+    label: 'First Class',
+    shortLabel: 'First',
+    badgeClass: 'bg-purple-50 text-purple-900 border-purple-300',
+    duffel: 'first',
+  },
+};
+
+export function normalizeCabinCode(raw?: string | null): CanonicalCabinCode {
+  const clean = String(raw ?? '').trim().toUpperCase();
+  if (clean === 'PEC' || clean === 'PREMIUM_ECONOMY' || clean === 'PREMIUM ECONOMY' || clean === 'W') {
+    return 'PEC';
+  }
+  if (clean === 'BUS' || clean === 'BUSINESS' || clean === 'BUSINESS CLASS' || clean === 'J' || clean === 'C' || clean === 'D') {
+    return 'BUS';
+  }
+  if (clean === 'FST' || clean === 'FIRST' || clean === 'FIRST CLASS' || clean === 'F' || clean === 'A') {
+    return 'FST';
+  }
+  return 'ECO';
+}
+
+export function flightMatchesCabinClass(
+  flight: Pick<FlightResult, 'cabinClass'>,
+  requestedCabin?: string | null,
+): boolean {
+  if (!requestedCabin) return true;
+  return normalizeCabinCode(flight.cabinClass) === normalizeCabinCode(requestedCabin);
+}
+
+export function isDuffelAirwaysCarrier(
+  code?: string | null,
+  name?: string | null,
+): boolean {
+  const cleanCode = String(code ?? '').trim().toUpperCase();
+  const cleanName = String(name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  if (cleanCode === 'ZZ') return true;
+  if (
+    cleanName &&
+    (cleanName.includes('duffel airway') || cleanName === 'duffel air' || cleanName === 'duffel')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isDuffelAirwaysFlight(
+  flight: Pick<
+    FlightResult,
+    'airline' | 'airlineCode' | 'flightNumber' | 'segments' | 'returnLeg' | 'multiLegs'
+  >,
+): boolean {
+  if (isDuffelAirwaysCarrier(flight.airlineCode, flight.airline)) return true;
+  const fn = String(flight.flightNumber ?? '').trim().toUpperCase();
+  if (/^ZZ[\s-]?\d/.test(fn)) return true;
+  if (
+    flight.segments?.some(
+      (s) =>
+        isDuffelAirwaysCarrier(s.airlineCode, s.airline) ||
+        isDuffelAirwaysCarrier(s.operatingCarrierCode, s.operatingCarrierName) ||
+        /^ZZ[\s-]?\d/.test(String(s.flightNumber ?? '').trim().toUpperCase()),
+    )
+  ) {
+    return true;
+  }
+  if (flight.returnLeg) {
+    if (isDuffelAirwaysCarrier(flight.returnLeg.airlineCode, flight.returnLeg.airline)) return true;
+    if (/^ZZ[\s-]?\d/.test(String(flight.returnLeg.flightNumber ?? '').trim().toUpperCase())) return true;
+    if (
+      flight.returnLeg.segments?.some(
+        (s) =>
+          isDuffelAirwaysCarrier(s.airlineCode, s.airline) ||
+          isDuffelAirwaysCarrier(s.operatingCarrierCode, s.operatingCarrierName) ||
+          /^ZZ[\s-]?\d/.test(String(s.flightNumber ?? '').trim().toUpperCase()),
+      )
+    ) {
+      return true;
+    }
+  }
+  if (flight.multiLegs) {
+    for (const leg of flight.multiLegs) {
+      if (isDuffelAirwaysCarrier(leg.airlineCode, leg.airline)) return true;
+      if (/^ZZ[\s-]?\d/.test(String(leg.flightNumber ?? '').trim().toUpperCase())) return true;
+      if (
+        leg.segments?.some(
+          (s) =>
+            isDuffelAirwaysCarrier(s.airlineCode, s.airline) ||
+            isDuffelAirwaysCarrier(s.operatingCarrierCode, s.operatingCarrierName) ||
+            /^ZZ[\s-]?\d/.test(String(s.flightNumber ?? '').trim().toUpperCase()),
+        )
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function excludeDuffelAirwaysFlights<
+  T extends Pick<
+    FlightResult,
+    'airline' | 'airlineCode' | 'flightNumber' | 'segments' | 'returnLeg' | 'multiLegs'
+  >,
+>(flights: readonly T[]): T[] {
+  return flights.filter((f) => !isDuffelAirwaysFlight(f));
+}
+
+export function getGdsClassesForCabin(
+  flight: Pick<FlightResult, 'gdsClasses' | 'cabinClass'>,
+  requestedCabin?: string | null,
+): GdsBookingClassAvailability[] {
+  const all = flight.gdsClasses ?? [];
+  if (all.length === 0) return [];
+  const target = normalizeCabinCode(requestedCabin ?? flight.cabinClass);
+  const exact = all.filter((g) => normalizeCabinCode(g.cabinCode) === target);
+  return exact.length > 0 ? exact : all;
+}
+
+export function getFlightPriceForCabinAndChannel(
+  flight: FlightResult,
+  requestedCabin?: string | null,
+  preferredChannelKey?: GdsChannelKey,
+): number {
+  const targetCabin = normalizeCabinCode(requestedCabin ?? flight.cabinClass);
+  const matchingTiers = (flight.fareOptions ?? []).filter(
+    (t) => !t.cabinCode || normalizeCabinCode(t.cabinCode) === targetCabin,
+  );
+  const tierPrices = matchingTiers
+    .map((t) => t.totalPrice)
+    .filter((p) => Number.isFinite(p) && p > 0);
+  const lowestTier = tierPrices.length > 0 ? Math.min(...tierPrices) : undefined;
+
+  if (flight.duffelOfferId) {
+    if (lowestTier !== undefined) return lowestTier;
+    return Number.isFinite(flight.basePrice) ? flight.basePrice : 0;
+  }
+
+  const matchingGds = getGdsClassesForCabin(flight, targetCabin);
+  const availGds = matchingGds.filter((g) => g.seatsAvailable > 0);
+  const gdsPool = availGds.length > 0 ? availGds : matchingGds;
+  const gdsPrices = gdsPool
+    .map((g) => g.totalPrice)
+    .filter((p) => Number.isFinite(p) && p > 0);
+  const lowestGdsPrice = gdsPrices.length > 0 ? Math.min(...gdsPrices) : undefined;
+
+  const baseForChannel =
+    lowestGdsPrice !== undefined
+      ? lowestGdsPrice
+      : lowestTier !== undefined
+        ? lowestTier
+        : Number.isFinite(flight.basePrice)
+          ? flight.basePrice
+          : 0;
+
+  if (flight.channelFares && flight.channelFares.length > 0) {
+    const channelMatch = preferredChannelKey
+      ? flight.channelFares.find((c) => c.channelKey === preferredChannelKey)
+      : [...flight.channelFares].sort((a, b) => a.totalPrice - b.totalPrice)[0];
+    if (channelMatch && Number.isFinite(channelMatch.totalPrice) && channelMatch.totalPrice > 0) {
+      if (Number.isFinite(flight.basePrice) && flight.basePrice > 0) {
+        const ratio = channelMatch.totalPrice / flight.basePrice;
+        return Math.max(1, roundMoney(baseForChannel * ratio));
+      }
+      return roundMoney(channelMatch.totalPrice);
+    }
+  }
+
+  return roundMoney(Math.max(0, baseForChannel));
+}
+
+export function sortFlightsByMode(
+  flights: FlightResult[],
+  mode: 'cheapest' | 'fastest',
+  requestedCabin?: string | null,
+  preferredChannelKey?: GdsChannelKey,
+): FlightResult[] {
+  const priceMap = new Map<string, number>();
+  for (const f of flights) {
+    priceMap.set(f.id, getFlightPriceForCabinAndChannel(f, requestedCabin, preferredChannelKey));
+  }
+  return [...flights].sort((a, b) => {
+    const priceA = priceMap.get(a.id) ?? a.basePrice;
+    const priceB = priceMap.get(b.id) ?? b.basePrice;
+    const durA = Number.isFinite(a.durationMinutes) && a.durationMinutes > 0 ? a.durationMinutes : 99999;
+    const durB = Number.isFinite(b.durationMinutes) && b.durationMinutes > 0 ? b.durationMinutes : 99999;
+    if (mode === 'fastest') {
+      if (durA !== durB) return durA - durB;
+      if ((a.stops ?? 0) !== (b.stops ?? 0)) return (a.stops ?? 0) - (b.stops ?? 0);
+      if (priceA !== priceB) return priceA - priceB;
+      return String(a.departureTime).localeCompare(String(b.departureTime));
+    }
+    if (priceA !== priceB) return priceA - priceB;
+    if (durA !== durB) return durA - durB;
+    if ((a.stops ?? 0) !== (b.stops ?? 0)) return (a.stops ?? 0) - (b.stops ?? 0);
+    return String(a.departureTime).localeCompare(String(b.departureTime));
+  });
+}
+
+export interface FlexibleDateOption {
+  iso: string;
+  dayNum: string;
+  monthShort: string;
+  weekdayShort: string;
+  label: string;
+  price: number;
+  isSelected: boolean;
+  isCheapest: boolean;
+  priceRatio: number;
+  tier: 'low' | 'mid' | 'high';
+  diffFromSelected: number;
+}
+
+export function buildExploreDateOffsets(daysAfter = 30, daysBefore = 3): number[] {
+  const safeBefore = Math.max(0, Math.min(14, Math.floor(Number(daysBefore) || 0)));
+  const safeAfter = Math.max(7, Math.min(90, Math.floor(Number(daysAfter) || 30)));
+  const offsets: number[] = [];
+  for (let i = -safeBefore; i <= safeAfter; i++) {
+    offsets.push(i);
+  }
+  return offsets;
+}
+
+export function buildFlexibleDateStrip(
+  departureDate: string,
+  baseLowestFare: number,
+  cabinClass?: string | null,
+  offsets: readonly number[] = [-2, -1, 0, 1, 2, 3, 4],
+): FlexibleDateOption[] {
+  const safeBaseFare = Number.isFinite(baseLowestFare) && baseLowestFare > 0 ? baseLowestFare : 41;
+  const parsed = Date.parse(`${departureDate}T00:00:00Z`);
+  const baseMs = Number.isNaN(parsed) ? Date.now() : parsed;
+  const cabinCode = normalizeCabinCode(cabinClass);
+  const cabinSeed = cabinCode === 'FST' ? 17 : cabinCode === 'BUS' ? 11 : cabinCode === 'PEC' ? 5 : 2;
+
+  const rawItems = offsets.map((offset) => {
+    const d = new Date(baseMs + offset * 86400000);
+    const iso = d.toISOString().slice(0, 10);
+    const dayNum = d.toLocaleDateString('en-US', { day: '2-digit', timeZone: 'UTC' });
+    const monthShort = d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' });
+    const weekdayShort = d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' });
+    const label = `${dayNum} ${monthShort}`;
+    const dow = d.getUTCDay();
+    const isWeekend = dow === 5 || dow === 6;
+
+    let price = safeBaseFare;
+    if (offset !== 0) {
+      let hash = cabinSeed;
+      for (let i = 0; i < iso.length; i++) {
+        hash = (hash * 31 + iso.charCodeAt(i)) % 997;
+      }
+      const wave = ((hash % 23) - 8) / 100;
+      const weekendBump = isWeekend ? 0.05 : 0;
+      const factor = Math.max(0.88, Math.min(1.24, 1 + wave + weekendBump));
+      price = Math.round(safeBaseFare * factor * 100) / 100;
+    }
+
+    return {
+      iso,
+      dayNum,
+      monthShort,
+      weekdayShort,
+      label,
+      price,
+      isSelected: offset === 0,
+    };
+  });
+
+  const minPrice = Math.min(...rawItems.map((i) => i.price));
+  const maxPrice = Math.max(...rawItems.map((i) => i.price));
+  const span = Math.max(0.01, maxPrice - minPrice);
+
+  return rawItems.map((item) => {
+    const norm = maxPrice === minPrice ? 0.35 : (item.price - minPrice) / span;
+    const isCheapest = Math.abs(item.price - minPrice) < 0.01;
+    const tier: 'low' | 'mid' | 'high' = isCheapest || norm <= 0.33 ? 'low' : norm <= 0.68 ? 'mid' : 'high';
+    return {
+      ...item,
+      isCheapest,
+      priceRatio: Math.round((0.28 + norm * 0.72) * 100) / 100,
+      tier,
+      diffFromSelected: Math.round((item.price - safeBaseFare) * 100) / 100,
+    };
+  });
 }
 
 

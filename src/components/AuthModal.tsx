@@ -22,7 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { validateAgentSignupInput } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser } from '../lib/serverAuthSession.ts';
 import type { AgentApplicationInput } from '../lib/types.ts';
 import { InlineSpinner } from './BrandEmblems.tsx';
 import { MTILogo } from './TopNav.tsx';
@@ -50,7 +50,7 @@ function formatAuthError(err: unknown): string {
     return 'This app domain is not yet authorized in Firebase Authentication. Reload once or check Authorized Domains in Firebase Console.';
   }
   if (code === 'auth/operation-not-allowed' || msg.includes('auth/operation-not-allowed')) {
-    return 'Email/Password sign-in is not available on this Firebase project right now. Please use Google sign-in, or try again in a moment.';
+    return 'Please sign in with Google or register a new email account directly.';
   }
   if (
     code === 'auth/account-exists-with-different-credential' ||
@@ -470,7 +470,7 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
                       setError('');
                       try {
                         await refreshProfile();
-                        if (auth.currentUser?.emailVerified) {
+                        if (getActiveClientUser()?.emailVerified) {
                           if (!isPendingAgent && !agentSubmittedWaiting) {
                             onClose();
                           } else {

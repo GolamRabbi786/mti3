@@ -9,6 +9,24 @@ export interface PdfPreviewField {
   value: string;
 }
 
+export interface PdfHotelPreviewMeta {
+  hotelName: string;
+  starRating: number;
+  city: string;
+  address?: string;
+  checkIn: string;
+  checkInTime: string;
+  checkOut: string;
+  checkOutTime: string;
+  nights: number;
+  rooms: number;
+  roomCategory: string;
+  mealPlan: string;
+  voucherNo: string;
+  couponCode?: string;
+  isConfirmed: boolean;
+}
+
 export interface PdfPreviewData {
   title: string;
   subtitle: string;
@@ -17,6 +35,7 @@ export interface PdfPreviewData {
   amountValue?: string;
   fields: PdfPreviewField[];
   footerNote?: string;
+  hotelMeta?: PdfHotelPreviewMeta;
 }
 
 export interface PdfOverlayState {
@@ -336,6 +355,29 @@ export function buildPrintableHtmlFromPreview(preview: PdfPreviewData): string {
       display: flex;
       justify-content: space-between;
     }
+    .hotel-timeline {
+      margin: 14px 22px 0;
+      border-radius: 12px;
+      border: 1px solid #99f6e4;
+      background: linear-gradient(135deg, #f0fdfa 0%, #eff6ff 55%, #fffbeb 100%);
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .hotel-col-label { font-size: 9px; font-weight: 800; color: #0f766e; text-transform: uppercase; letter-spacing: 0.05em; }
+    .hotel-col-val { font-size: 13px; font-weight: 800; color: #00026e; margin-top: 2px; }
+    .hotel-col-sub { font-size: 10px; font-weight: 600; color: #475569; }
+    .hotel-mid-pill {
+      background: #00026e;
+      color: #fccd03;
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
   </style>
 </head>
 <body>
@@ -353,6 +395,23 @@ export function buildPrintableHtmlFromPreview(preview: PdfPreviewData): string {
           : ''
       }
     </div>
+    ${
+      preview.hotelMeta
+        ? `<div class="hotel-timeline">
+            <div>
+              <div class="hotel-col-label">Check-In</div>
+              <div class="hotel-col-val">${escapeHtmlClient(preview.hotelMeta.checkIn)}</div>
+              <div class="hotel-col-sub">From ${escapeHtmlClient(preview.hotelMeta.checkInTime)}</div>
+            </div>
+            <div class="hotel-mid-pill">${escapeHtmlClient(`${preview.hotelMeta.nights} Night(s) · ${preview.hotelMeta.rooms} Room(s)`)}</div>
+            <div style="text-align:right;">
+              <div class="hotel-col-label">Check-Out</div>
+              <div class="hotel-col-val">${escapeHtmlClient(preview.hotelMeta.checkOut)}</div>
+              <div class="hotel-col-sub">Until ${escapeHtmlClient(preview.hotelMeta.checkOutTime)}</div>
+            </div>
+          </div>`
+        : ''
+    }
     <div class="grid">${rowsHtml}</div>
     ${
       preview.footerNote
@@ -934,3 +993,153 @@ export async function triggerSmartPrint(options: SmartPrintOptions = {}): Promis
     createdAt: Date.now(),
   });
 }
+
+export const MTI_BRAND_LOGO_URL = '/assets/aistudio/file_0000000061f08208baf928e3d3de02f1_0a1a4fb9.png';
+export const MTI_BRAND_LOGO_ASPECT = 1536 / 1024;
+
+export interface MtiBrandLogoAsset {
+  dataUrl: string;
+  format: 'JPEG' | 'PNG';
+  width: number;
+  height: number;
+}
+
+let cachedMtiLogoAssetPromise: Promise<MtiBrandLogoAsset | null> | null = null;
+
+export function computeContainFitRect(
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  imgW: number,
+  imgH: number,
+  align: 'left' | 'center' | 'right' = 'left',
+): { x: number; y: number; w: number; h: number } {
+  const safeBoxW = Math.max(1, boxW);
+  const safeBoxH = Math.max(1, boxH);
+  const safeRatio = imgW > 0 && imgH > 0 ? imgW / imgH : MTI_BRAND_LOGO_ASPECT;
+  const boxRatio = safeBoxW / safeBoxH;
+
+  let drawW = safeBoxW;
+  let drawH = safeBoxH;
+  if (safeRatio > boxRatio) {
+    drawW = safeBoxW;
+    drawH = safeBoxW / safeRatio;
+  } else {
+    drawH = safeBoxH;
+    drawW = safeBoxH * safeRatio;
+  }
+
+  const x =
+    align === 'right'
+      ? boxX + (safeBoxW - drawW)
+      : align === 'center'
+        ? boxX + (safeBoxW - drawW) / 2
+        : boxX;
+  const y = boxY + (safeBoxH - drawH) / 2;
+
+  return { x, y, w: drawW, h: drawH };
+}
+
+export async function loadMtiBrandLogoDataUrl(): Promise<MtiBrandLogoAsset | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  if (cachedMtiLogoAssetPromise) return cachedMtiLogoAssetPromise;
+
+  cachedMtiLogoAssetPromise = (async () => {
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.crossOrigin = 'anonymous';
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error('Failed to load MTI brand logo'));
+        el.src = MTI_BRAND_LOGO_URL;
+      });
+
+      const natW = img.naturalWidth || 1536;
+      const natH = img.naturalHeight || 1024;
+      const maxDimW = 720;
+      const scale = Math.min(1, maxDimW / Math.max(1, natW));
+      const targetW = Math.max(1, Math.round(natW * scale));
+      const targetH = Math.max(1, Math.round(natH * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.93);
+      if (dataUrl && dataUrl.startsWith('data:image/jpeg')) {
+        return { dataUrl, format: 'JPEG', width: targetW, height: targetH };
+      }
+      const pngUrl = canvas.toDataURL('image/png');
+      return { dataUrl: pngUrl, format: 'PNG', width: targetW, height: targetH };
+    } catch {
+      cachedMtiLogoAssetPromise = null;
+      return null;
+    }
+  })();
+
+  return cachedMtiLogoAssetPromise;
+}
+
+export function drawMtiBrandLogoInPdf(
+  doc: JsPdfInstance,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  logoAsset?: MtiBrandLogoAsset | null,
+  options?: {
+    align?: 'left' | 'center' | 'right';
+    whiteBackdrop?: boolean;
+  },
+): { x: number; y: number; w: number; h: number } {
+  const align = options?.align ?? 'left';
+  if (logoAsset?.dataUrl) {
+    const rect = computeContainFitRect(
+      boxX,
+      boxY,
+      boxW,
+      boxH,
+      logoAsset.width,
+      logoAsset.height,
+      align,
+    );
+    if (options?.whiteBackdrop) {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(rect.x - 0.6, rect.y - 0.6, rect.w + 1.2, rect.h + 1.2, 1.4, 1.4, 'F');
+    }
+    try {
+      doc.addImage(
+        logoAsset.dataUrl,
+        logoAsset.format,
+        rect.x,
+        rect.y,
+        rect.w,
+        rect.h,
+        'mti_brand_logo',
+        'FAST',
+      );
+      return rect;
+    } catch {
+      // Fall through to clean vector fallback
+    }
+  }
+
+  const rect = computeContainFitRect(boxX, boxY, boxW, boxH, 1536, 1024, align);
+  doc.setFillColor(0, 2, 110);
+  doc.setDrawColor(252, 205, 3);
+  doc.setLineWidth(0.45);
+  doc.roundedRect(rect.x, rect.y, rect.w, rect.h, 2.0, 2.0, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(Math.max(8, Math.min(13, rect.h * 0.68)));
+  doc.setTextColor(255, 255, 255);
+  doc.text('MTI', rect.x + rect.w / 2, rect.y + rect.h * 0.66, { align: 'center' });
+  return rect;
+}
+

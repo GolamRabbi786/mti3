@@ -4,6 +4,7 @@ import {
   Activity,
   Briefcase,
   CheckCircle2,
+  Clock,
   Download,
   Edit3,
   ExternalLink,
@@ -26,6 +27,7 @@ import {
   Ticket,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AirlineVerificationPanel } from './AirlineVerificationPanel.tsx';
@@ -37,6 +39,8 @@ import {
 } from './AnimatedFormControls.tsx';
 import { DeskTicketServiceModal } from './DeskTicketServiceModal.tsx';
 import { DeskWalletPanel } from './DeskWalletPanel.tsx';
+import { PassengerTicketsEditor } from './PassengerTicketsEditor.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 import { MTILogo } from './TopNav.tsx';
 import { AirlineLogo } from './AirlineLogo.tsx';
 import { AviationLoader, InlineSpinner } from './BrandEmblems.tsx';
@@ -45,18 +49,25 @@ import { AirlineCombobox, FlightLocationCombobox } from './SearchControls.tsx';
 import { useAuth } from '../context/AuthContext.tsx';
 import { resolveAirlineOfficialLinks } from '../lib/airlineLinks.ts';
 import {
+  buildNormalizedPassengerTicketRows,
   canAdminRefundBooking,
   computeAdminMetrics,
   computePaymentLedgerSummary,
   computeTicketServiceAnalytics,
+  extractPaymentReference,
   extractPaymentTransactionRef,
   filterAndPaginate,
+  formatCombinedPassengerTickets,
   formatUserFacingError,
   generateBookingRef,
+  generateSequentialPassengerTickets,
+  getPaymentVerificationStatusMeta,
   getTicketServiceSummaryMeta,
   hasActiveTicketService,
   isBookingTicketProcessing,
+  resolvePassengerTicketNumber,
   resolvePaymentBrandKey,
+  sanitizeBookingPassengers,
   validateBookingInput,
   validateManualFlightInput,
   validatePackageInput,
@@ -70,7 +81,7 @@ import {
   IATA_AIRLINES,
   subscribeGlobalAirports,
 } from '../lib/iataDirectory.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser } from '../lib/serverAuthSession.ts';
 import { upsertLocalBooking } from '../lib/localBookings.ts';
 import {
   createBookingDoc,
@@ -95,9 +106,11 @@ import {
   updatePackageDoc,
   updatePromotionDoc,
   updateReviewStatusAdmin,
+  verifyDeskBookingPayment,
 } from '../lib/firestoreService.ts';
 import type {
   Booking,
+  BookingPassenger,
   BookingStatus,
   FlightScope,
   Inquiry,
@@ -156,28 +169,33 @@ export function ManagerPortal() {
   const [bkPayStatus, setBkPayStatus] = useState('all');
   const [bkPayChannel, setBkPayChannel] = useState('all');
   const [bkPage, setBkPage] = useState(1);
-  const [bkViewMode, setBkViewMode] = useState<PortalViewMode>('table');
+  const [bkViewMode, setBkViewMode] = useState<PortalViewMode>('grid');
 
   const [fltSearch, setFltSearch] = useState('');
   const [fltScope, setFltScope] = useState<'all' | FlightScope>('all');
   const [fltPage, setFltPage] = useState(1);
-  const [fltViewMode, setFltViewMode] = useState<PortalViewMode>('table');
+  const [fltViewMode, setFltViewMode] = useState<PortalViewMode>('grid');
 
   const [pkgSearch, setPkgSearch] = useState('');
   const [pkgPage, setPkgPage] = useState(1);
+  const [pkgViewMode, setPkgViewMode] = useState<PortalViewMode>('grid');
 
   const [promoSearch, setPromoSearch] = useState('');
   const [promoPage, setPromoPage] = useState(1);
+  const [promoViewMode, setPromoViewMode] = useState<PortalViewMode>('grid');
 
   const [visaSearch, setVisaSearch] = useState('');
   const [visaPage, setVisaPage] = useState(1);
+  const [visaViewMode, setVisaViewMode] = useState<PortalViewMode>('grid');
 
   const [inqSearch, setInqSearch] = useState('');
   const [inqStatus, setInqStatus] = useState('all');
   const [inqPage, setInqPage] = useState(1);
+  const [inqViewMode, setInqViewMode] = useState<PortalViewMode>('grid');
 
   const [revSearch, setRevSearch] = useState('');
   const [revPage, setRevPage] = useState(1);
+  const [revViewMode, setRevViewMode] = useState<PortalViewMode>('grid');
 
   // Modals & forms
   const [showNewBooking, setShowNewBooking] = useState(false);
@@ -197,6 +215,7 @@ export function ManagerPortal() {
     reservationPnr: '',
     airlinePnr: '',
     ticketNumber: '',
+    passengers: [] as BookingPassenger[],
     notes: '',
   });
   const [editingBooking, setEditingBooking] = useState<Booking | null>(null);
@@ -205,6 +224,7 @@ export function ManagerPortal() {
     reservationPnr: '',
     airlinePnr: '',
     ticketNumber: '',
+    passengers: [] as BookingPassenger[],
     ticketDeliveryStatus: 'delivered' as NonNullable<Booking['ticketDeliveryStatus']>,
     status: 'confirmed' as BookingStatus,
     paymentStatus: 'paid' as Booking['paymentStatus'],
@@ -214,6 +234,8 @@ export function ManagerPortal() {
   });
   const [ticketBooking, setTicketBooking] = useState<Booking | null>(null);
   const [afterSalesBooking, setAfterSalesBooking] = useState<Booking | null>(null);
+  const [inspectingBookingSlip, setInspectingBookingSlip] = useState<Booking | null>(null);
+  const [verifyingBookingId, setVerifyingBookingId] = useState<string | null>(null);
 
   const [showFlightForm, setShowFlightForm] = useState(false);
   const [flightForm, setFlightForm] = useState({
@@ -358,6 +380,33 @@ export function ManagerPortal() {
     [bookings],
   );
 
+  const processingProofBookings = useMemo(
+    () => bookings.filter((b) => getPaymentVerificationStatusMeta(b).isProcessing),
+    [bookings],
+  );
+
+  const handleVerifyBookingProof = async (booking: Booking, decision: 'confirm' | 'reject') => {
+    setVerifyingBookingId(booking.id);
+    setError('');
+    try {
+      const updated = await verifyDeskBookingPayment({ booking, decision });
+      setBookings((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (inspectingBookingSlip?.id === booking.id) {
+        setInspectingBookingSlip(null);
+      }
+      setNotice(
+        decision === 'confirm'
+          ? `Confirmed payment proof for ${booking.bookingRef} (${booking.paymentTrxId || 'Gateway'}). Booking is now Confirmed & Paid.`
+          : `Rejected payment proof for ${booking.bookingRef}. Customer must resubmit a valid TrxID & slip.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to verify booking payment proof.'));
+    } finally {
+      setVerifyingBookingId(null);
+    }
+  };
+
   const pagedBookings = useMemo(
     () =>
       filterAndPaginate({
@@ -373,6 +422,7 @@ export function ManagerPortal() {
           b.airlinePnr ?? '',
           b.ticketNumber ?? '',
           b.paymentMethod ?? '',
+          b.paymentTrxId ?? '',
           b.ticketServiceReason ?? '',
           b.ticketServiceDeskNote ?? '',
           extractPaymentTransactionRef(b.notes),
@@ -383,7 +433,9 @@ export function ManagerPortal() {
               ? true
               : bkStatus === 'after_sales'
                 ? hasActiveTicketService(b)
-                : b.status === bkStatus) &&
+                : bkStatus === 'payment_processing'
+                  ? getPaymentVerificationStatusMeta(b).isProcessing
+                  : b.status === bkStatus) &&
             (bkDelivery === 'all' || (b.ticketDeliveryStatus ?? 'pending') === bkDelivery) &&
             (bkPayStatus === 'all' || b.paymentStatus === bkPayStatus);
           if (!baseMatch) return false;
@@ -493,11 +545,13 @@ export function ManagerPortal() {
   }
 
   const openDeliveryModal = (b: Booking) => {
+    const normalizedPax = buildNormalizedPassengerTicketRows(b);
     setDeliveringBooking(b);
     setDeliveryForm({
       reservationPnr: b.reservationPnr || '',
       airlinePnr: b.airlinePnr || '',
-      ticketNumber: b.ticketNumber || '',
+      ticketNumber: formatCombinedPassengerTickets(normalizedPax, b.ticketNumber || '', 400),
+      passengers: normalizedPax,
       ticketDeliveryStatus:
         b.ticketDeliveryStatus === 'issued' || b.ticketDeliveryStatus === 'delivered'
           ? b.ticketDeliveryStatus
@@ -519,7 +573,8 @@ export function ManagerPortal() {
     try {
       const resPnr = deliveryForm.reservationPnr.trim().toUpperCase();
       const airPnr = deliveryForm.airlinePnr.trim().toUpperCase();
-      const tktNum = deliveryForm.ticketNumber.trim();
+      const cleanedPax = sanitizeBookingPassengers(deliveryForm.passengers);
+      const tktNum = formatCombinedPassengerTickets(cleanedPax, deliveryForm.ticketNumber, 400);
       const deliveredAt =
         deliveryForm.ticketDeliveryStatus === 'delivered' || deliveryForm.ticketDeliveryStatus === 'issued'
           ? deliveringBooking.ticketDeliveredAt || new Date().toISOString()
@@ -529,6 +584,7 @@ export function ManagerPortal() {
         reservationPnr: resPnr,
         airlinePnr: airPnr,
         ticketNumber: tktNum,
+        passengers: cleanedPax,
         ticketDeliveryStatus: deliveryForm.ticketDeliveryStatus,
         ticketDeliveredAt: deliveredAt,
         externalRef: combinedRef,
@@ -564,6 +620,8 @@ export function ManagerPortal() {
       const prevTarget = bookings.find((x) => x.id === editingBooking.id) ?? editingBooking;
       const resPnr = (editingBooking.reservationPnr ?? '').trim().toUpperCase();
       const airPnr = (editingBooking.airlinePnr ?? '').trim().toUpperCase();
+      const cleanedPax = sanitizeBookingPassengers(editingBooking.passengers);
+      const tktNum = formatCombinedPassengerTickets(cleanedPax, editingBooking.ticketNumber ?? '', 400);
       const deliverySts = editingBooking.ticketDeliveryStatus ?? 'pending';
       await persistDeskBookingUpdate(prevTarget, {
         customerName: editingBooking.customerName,
@@ -576,7 +634,8 @@ export function ManagerPortal() {
         destination: editingBooking.destination,
         checkInDate: editingBooking.checkInDate,
         checkOutDate: editingBooking.checkOutDate ?? '',
-        travelersCount: Number(editingBooking.travelersCount) || 1,
+        travelersCount: Math.max(Number(editingBooking.travelersCount) || 1, cleanedPax.length || 1),
+        passengers: cleanedPax,
         baseAmount: Number(editingBooking.baseAmount) || 0,
         markupAmount: Number(editingBooking.markupAmount) || 0,
         taxAmount: Number(editingBooking.taxAmount) || 0,
@@ -586,7 +645,7 @@ export function ManagerPortal() {
         externalRef: editingBooking.externalRef || [resPnr, airPnr].filter(Boolean).join(' / '),
         reservationPnr: resPnr,
         airlinePnr: airPnr,
-        ticketNumber: (editingBooking.ticketNumber ?? '').trim(),
+        ticketNumber: tktNum,
         ticketDeliveryStatus: deliverySts,
         ticketDeliveredAt:
           deliverySts === 'delivered' || deliverySts === 'issued'
@@ -814,31 +873,102 @@ export function ManagerPortal() {
     }
   };
 
-  const tabs: { id: ManagerTab; label: string; icon: typeof Activity }[] = [
-    { id: 'overview', label: 'Overview', icon: Activity },
-    { id: 'bookings', label: `Bookings (${bookings.length})`, icon: Briefcase },
-    { id: 'wallet', label: `Wallet & Deposits (${walletTxs.length})`, icon: Wallet },
-    { id: 'flights', label: `Flight Inventory (${manualFlights.length})`, icon: Plane },
-    { id: 'packages', label: `Tours & Packages (${packages.length})`, icon: MapIcon },
-    { id: 'promotions', label: `Deals & Coupons (${promotions.length})`, icon: Tag },
-    { id: 'visa', label: `Visa Directory (${visaList.length})`, icon: FileCheck2 },
-    { id: 'inquiries', label: `Inquiries (${inquiries.length})`, icon: Inbox },
-    { id: 'reviews', label: `Reviews (${reviews.length})`, icon: Star },
+  const tabs: {
+    id: ManagerTab;
+    label: string;
+    icon: typeof Activity;
+    idleBg: string;
+    activeGrad: string;
+    iconGrad: string;
+  }[] = [
+    {
+      id: 'overview',
+      label: 'Overview',
+      icon: Activity,
+      idleBg: 'from-indigo-50 via-white to-blue-50 border-indigo-200',
+      activeGrad: 'from-[#00026E] via-indigo-700 to-blue-600 border-indigo-500',
+      iconGrad: 'from-indigo-600 to-blue-600',
+    },
+    {
+      id: 'bookings',
+      label: `Bookings (${bookings.length})`,
+      icon: Briefcase,
+      idleBg: 'from-blue-50 via-white to-sky-50 border-blue-200',
+      activeGrad: 'from-blue-700 via-blue-600 to-cyan-600 border-blue-500',
+      iconGrad: 'from-blue-600 to-cyan-500',
+    },
+    {
+      id: 'wallet',
+      label: `Wallet & Deposits (${walletTxs.length})`,
+      icon: Wallet,
+      idleBg: 'from-cyan-50 via-white to-emerald-50 border-cyan-200',
+      activeGrad: 'from-cyan-700 via-teal-600 to-emerald-600 border-cyan-500',
+      iconGrad: 'from-cyan-600 to-emerald-500',
+    },
+    {
+      id: 'flights',
+      label: `Flight Inventory (${manualFlights.length})`,
+      icon: Plane,
+      idleBg: 'from-sky-50 via-white to-indigo-50 border-sky-200',
+      activeGrad: 'from-sky-600 via-blue-600 to-indigo-700 border-sky-500',
+      iconGrad: 'from-sky-500 to-indigo-600',
+    },
+    {
+      id: 'packages',
+      label: `Tours & Packages (${packages.length})`,
+      icon: MapIcon,
+      idleBg: 'from-amber-50 via-white to-orange-50 border-amber-200',
+      activeGrad: 'from-amber-600 via-orange-600 to-rose-600 border-amber-500',
+      iconGrad: 'from-amber-500 to-orange-600',
+    },
+    {
+      id: 'promotions',
+      label: `Deals & Coupons (${promotions.length})`,
+      icon: Tag,
+      idleBg: 'from-rose-50 via-white to-pink-50 border-rose-200',
+      activeGrad: 'from-rose-600 via-pink-600 to-fuchsia-600 border-rose-500',
+      iconGrad: 'from-rose-500 to-pink-600',
+    },
+    {
+      id: 'visa',
+      label: `Visa Directory (${visaList.length})`,
+      icon: FileCheck2,
+      idleBg: 'from-violet-50 via-white to-purple-50 border-violet-200',
+      activeGrad: 'from-violet-700 via-purple-600 to-fuchsia-600 border-violet-500',
+      iconGrad: 'from-violet-600 to-purple-600',
+    },
+    {
+      id: 'inquiries',
+      label: `Inquiries (${inquiries.length})`,
+      icon: Inbox,
+      idleBg: 'from-fuchsia-50 via-white to-rose-50 border-fuchsia-200',
+      activeGrad: 'from-fuchsia-700 via-pink-600 to-rose-600 border-fuchsia-500',
+      iconGrad: 'from-fuchsia-600 to-rose-500',
+    },
+    {
+      id: 'reviews',
+      label: `Reviews (${reviews.length})`,
+      icon: Star,
+      idleBg: 'from-yellow-50 via-white to-amber-50 border-yellow-200',
+      activeGrad: 'from-amber-500 via-orange-500 to-yellow-600 border-amber-400',
+      iconGrad: 'from-amber-500 to-yellow-500',
+    },
   ];
 
   const pendingTicketCount = bookings.filter(
     (b) => (b.ticketDeliveryStatus ?? 'pending') === 'pending' && b.status !== 'cancelled',
   ).length;
+  const newLeadsCount = inquiries.filter((i) => i.status === 'new').length;
 
   return (
-    <div className="mti-admin-stage bg-[#F5F7FA] min-h-screen py-6">
+    <div className="mti-admin-stage min-h-screen py-6">
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-5">
-        <div className="mti-drawer-header-colorful rounded-2xl text-white shadow-lg overflow-hidden">
-          <div className="mti-colorful-top-ribbon" />
+        <div className="relative mti-drawer-header-colorful rounded-2xl text-white shadow-lg overflow-hidden">
+          <div className="mti-colorful-top-ribbon w-full" aria-hidden="true" />
           <div className="p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4 relative z-10">
             <div className="flex items-center gap-4">
               <MTILogo light compact brandShortName={settings.brandShortName || 'MTI'} />
-              <div className="border-l border-white/20 pl-4">
+              <div className="border-l border-white/25 pl-4">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-[#FCCD03] block">
                   Operations Manager Portal · {userProfile?.displayName || 'Manager'}
                 </span>
@@ -847,39 +977,77 @@ export function ManagerPortal() {
                 </h1>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadAll()}
-              className="mti-btn-colorful inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-white/20 via-cyan-400/20 to-[#FCCD03]/25 border border-white/30 px-4 py-2 text-xs font-extrabold text-white cursor-pointer whitespace-nowrap shrink-0"
-            >
-              {loading ? <InlineSpinner size="xs" tone="gold" /> : <RefreshCw className="h-3.5 w-3.5 text-[#FCCD03]" />}
-              <span>{loading ? 'Syncing...' : 'Refresh'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('bookings');
+                  setShowNewBooking(true);
+                }}
+                className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-300 to-yellow-400 hover:brightness-105 px-4 py-2.5 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-md"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>New Desk Booking</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadAll()}
+                className="mti-btn-colorful inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 via-blue-500 to-indigo-500 hover:brightness-110 border border-sky-300/40 px-4 py-2.5 text-xs font-extrabold text-white cursor-pointer whitespace-nowrap shrink-0 shadow-md"
+              >
+                {loading ? <InlineSpinner size="xs" tone="gold" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                <span>{loading ? 'Syncing...' : 'Refresh'}</span>
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="mti-fare-list-bg flex flex-wrap items-center gap-1.5 rounded-2xl border border-blue-200/80 p-2 shadow-xs">
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                data-selected={active ? 'true' : 'false'}
-                onClick={() => setTab(t.id)}
-                className={`mti-option-card inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
-                  active
-                    ? 'bg-gradient-to-r from-[#00026E] via-[#1d4ed8] to-[#0891b2] text-white shadow-sm'
-                    : 'bg-white/80 text-slate-700 hover:bg-white hover:text-[#00026E]'
-                }`}
-              >
-                <Icon className={`h-3.5 w-3.5 ${active ? 'text-[#FCCD03]' : 'text-blue-700'}`} />
-                <span>{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Navigation Strip — Colorful Animated Module Buttons matching Admin */}
+        <nav
+          aria-label="Manager operations sections"
+          className="mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-3 shadow-sm"
+        >
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            {tabs.map((t, idx) => {
+              const Icon = t.icon;
+              const active = tab === t.id;
+              return (
+                <motion.button
+                  key={t.id}
+                  type="button"
+                  data-selected={active ? 'true' : 'false'}
+                  onClick={() => setTab(t.id)}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.18, delay: Math.min(idx * 0.02, 0.18) }}
+                  whileHover={{ y: -2, scale: 1.01 }}
+                  whileTap={{ scale: 0.98 }}
+                  className={`group mti-btn-colorful mti-option-card w-full flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                    active
+                      ? `mti-cta-sheen bg-gradient-to-r ${t.activeGrad} text-white shadow-md ring-2 ring-[#FCCD03]/80`
+                      : `bg-gradient-to-br ${t.idleBg} text-[#00026E] hover:shadow-md`
+                  }`}
+                >
+                  <span
+                    className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-110 ${
+                      active
+                        ? 'bg-white/20 text-[#FCCD03] shadow-inner'
+                        : `bg-gradient-to-br ${t.iconGrad} text-white shadow-xs`
+                    }`}
+                  >
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <span
+                    className={`text-[11px] sm:text-xs font-extrabold leading-tight truncate ${
+                      active ? 'text-white' : 'text-[#00026E]'
+                    }`}
+                  >
+                    {t.label}
+                  </span>
+                </motion.button>
+              );
+            })}
+          </div>
+        </nav>
 
         {notice && (
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs text-emerald-900 flex items-center justify-between gap-2">
@@ -910,33 +1078,185 @@ export function ManagerPortal() {
         {tab === 'overview' && (
           <div className="mti-panel-enter space-y-5">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="mti-feature-card mti-stagger-1 rounded-xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-400">Paid Revenue</p>
-                <p className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
-                  {formatPrice(paymentSummary.paidRevenue, 'USD')}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-1">
-                  {paymentSummary.paidCount} settled · {paymentSummary.unpaidCount} due ({formatPrice(paymentSummary.unpaidDue, 'USD')})
-                </p>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => setTab('bookings')}
+                className="mti-option-card mti-stagger-1 text-left rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 via-white to-teal-50 p-5 flex items-start justify-between gap-3 cursor-pointer shadow-xs"
+              >
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase text-emerald-800">Paid Revenue</p>
+                  <p className="text-2xl font-extrabold text-emerald-700 mt-1 tabular-nums">
+                    {formatPrice(paymentSummary.paidRevenue, 'USD')}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    {paymentSummary.paidCount} settled · {paymentSummary.unpaidCount} due ({formatPrice(paymentSummary.unpaidDue, 'USD')})
+                  </p>
+                </div>
+                <span className="h-10 w-10 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shrink-0">
+                  <Wallet className="h-5 w-5" />
+                </span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => {
+                  setBkDelivery('pending');
+                  setBkPage(1);
+                  setTab('bookings');
+                }}
+                className="mti-option-card mti-stagger-2 text-left rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 via-white to-orange-50 p-5 flex items-start justify-between gap-3 cursor-pointer shadow-xs"
+              >
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase text-amber-800">Pending PNR Tickets</p>
+                  <p className="text-2xl font-extrabold text-amber-700 mt-1 tabular-nums">{pendingTicketCount}</p>
+                  <p className="text-[11px] text-slate-500 mt-1">Awaiting PNR issuance &amp; PDF delivery</p>
+                </div>
+                <span className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shrink-0">
+                  <Ticket className="h-5 w-5" />
+                </span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => setTab('flights')}
+                className="mti-option-card mti-stagger-3 text-left rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-white to-indigo-50 p-5 flex items-start justify-between gap-3 cursor-pointer shadow-xs"
+              >
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase text-sky-800">Active Flight Routes</p>
+                  <p className="text-2xl font-extrabold text-[#00026E] mt-1 tabular-nums">
+                    {manualFlights.filter((f) => f.active).length}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">{IATA_AIRLINES.length} Airlines · {airportCount.toLocaleString()} Airports</p>
+                </div>
+                <span className="h-10 w-10 rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white flex items-center justify-center shrink-0">
+                  <Plane className="h-5 w-5" />
+                </span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => setTab('packages')}
+                className="mti-option-card mti-stagger-4 text-left rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 via-white to-fuchsia-50 p-5 flex items-start justify-between gap-3 cursor-pointer shadow-xs"
+              >
+                <div>
+                  <p className="text-[11px] font-extrabold uppercase text-violet-800">Active Tours &amp; Visas</p>
+                  <p className="text-2xl font-extrabold text-[#00026E] mt-1 tabular-nums">
+                    {packages.filter((p) => p.active).length} / {visaList.filter((v) => v.active).length}
+                  </p>
+                  <p className="text-[11px] text-slate-500 mt-1">Promo discounts: {formatPrice(paymentSummary.totalDiscountsSaved, 'USD')}</p>
+                </div>
+                <span className="h-10 w-10 rounded-xl bg-gradient-to-br from-violet-600 to-fuchsia-600 text-white flex items-center justify-center shrink-0">
+                  <MapIcon className="h-5 w-5" />
+                </span>
+              </motion.button>
+            </div>
+
+            <div className="mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 sm:p-6 space-y-4 shadow-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-extrabold text-[#00026E]">
+                    Quick Operations &amp; Catalog Shortcuts
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Jump directly into booking issuance, flight schedules, tours, promotions, or customer service queues.
+                  </p>
+                </div>
+                <span className="rounded-lg bg-gradient-to-r from-[#00026E] to-indigo-700 px-3 py-1.5 text-xs font-extrabold text-[#FCCD03]">
+                  8 Operations Modules
+                </span>
               </div>
-              <div className="mti-feature-card mti-stagger-2 rounded-xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-400">Pending PNR Tickets</p>
-                <p className="text-2xl font-extrabold text-amber-600 mt-1 tabular-nums">{pendingTicketCount}</p>
-                <p className="text-[11px] text-slate-400 mt-1">Awaiting PNR issuance &amp; PDF delivery</p>
-              </div>
-              <div className="mti-feature-card mti-stagger-3 rounded-xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-400">Active Flight Routes</p>
-                <p className="text-2xl font-extrabold text-[#00026E] mt-1 tabular-nums">
-                  {manualFlights.filter((f) => f.active).length}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-1">{IATA_AIRLINES.length} Airlines · {airportCount.toLocaleString()} Airports</p>
-              </div>
-              <div className="mti-feature-card mti-stagger-4 rounded-xl bg-white border border-slate-200 p-4">
-                <p className="text-[11px] font-bold uppercase text-slate-400">Active Tours &amp; Visas</p>
-                <p className="text-2xl font-extrabold text-[#00026E] mt-1 tabular-nums">
-                  {packages.filter((p) => p.active).length} / {visaList.filter((v) => v.active).length}
-                </p>
-                <p className="text-[11px] text-slate-400 mt-1">Promo discounts: {formatPrice(paymentSummary.totalDiscountsSaved, 'USD')}</p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+                {(
+                  [
+                    {
+                      id: 'bookings' as ManagerTab,
+                      title: 'Issue PNR & Tickets',
+                      meta: `${bookings.length} Orders · Desk Edit`,
+                      tone: 'from-indigo-50 via-white to-blue-50 border-indigo-200',
+                      icon: Ticket,
+                      iconColor: 'text-indigo-700 bg-indigo-100',
+                    },
+                    {
+                      id: 'wallet' as ManagerTab,
+                      title: 'Wallet & Deposits',
+                      meta: `${walletTxs.length} Ledger Entries`,
+                      tone: 'from-cyan-50 via-white to-emerald-50 border-cyan-200',
+                      icon: Wallet,
+                      iconColor: 'text-cyan-700 bg-cyan-100',
+                    },
+                    {
+                      id: 'flights' as ManagerTab,
+                      title: 'Flight Inventory',
+                      meta: `${manualFlights.length} Schedules · Add / Edit`,
+                      tone: 'from-sky-50 via-white to-indigo-50 border-sky-200',
+                      icon: Plane,
+                      iconColor: 'text-sky-700 bg-sky-100',
+                    },
+                    {
+                      id: 'packages' as ManagerTab,
+                      title: 'Tours & Packages',
+                      meta: `${packages.length} Packages · Edit Pricing`,
+                      tone: 'from-amber-50 via-white to-rose-50 border-amber-200',
+                      icon: MapIcon,
+                      iconColor: 'text-amber-700 bg-amber-100',
+                    },
+                    {
+                      id: 'promotions' as ManagerTab,
+                      title: 'Deals & Coupons',
+                      meta: `${promotions.length} Active Offers`,
+                      tone: 'from-emerald-50 via-white to-teal-50 border-emerald-200',
+                      icon: Tag,
+                      iconColor: 'text-emerald-700 bg-emerald-100',
+                    },
+                    {
+                      id: 'visa' as ManagerTab,
+                      title: 'Visa Directory',
+                      meta: `${visaList.length} Countries · Edit Fees`,
+                      tone: 'from-violet-50 via-white to-fuchsia-50 border-violet-200',
+                      icon: FileCheck2,
+                      iconColor: 'text-violet-700 bg-violet-100',
+                    },
+                    {
+                      id: 'inquiries' as ManagerTab,
+                      title: 'Leads & Visa Desk',
+                      meta: `${inquiries.length} Leads (${newLeadsCount} New)`,
+                      tone: 'from-rose-50 via-white to-orange-50 border-rose-200',
+                      icon: Inbox,
+                      iconColor: 'text-rose-700 bg-rose-100',
+                    },
+                    {
+                      id: 'reviews' as ManagerTab,
+                      title: 'Reviews Moderation',
+                      meta: `${reviews.length} Customer Reviews`,
+                      tone: 'from-yellow-50 via-white to-amber-50 border-yellow-200',
+                      icon: Star,
+                      iconColor: 'text-amber-700 bg-amber-100',
+                    },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setTab(item.id)}
+                      className={`mti-option-card rounded-2xl border bg-gradient-to-br ${item.tone} p-4 text-left flex items-center gap-3.5 cursor-pointer`}
+                    >
+                      <span className={`h-11 w-11 rounded-xl ${item.iconColor} flex items-center justify-center shrink-0 shadow-xs`}>
+                        <Icon className="h-5 w-5" />
+                      </span>
+                      <div className="min-w-0">
+                        <strong className="block text-sm font-extrabold text-[#00026E] truncate">{item.title}</strong>
+                        <span className="block text-xs font-semibold text-slate-600 truncate mt-0.5">{item.meta}</span>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -1029,6 +1349,89 @@ export function ManagerPortal() {
               </button>
             </motion.div>
 
+            {/* Pending Booking Payment Proof Verification Queue */}
+            {processingProofBookings.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="rounded-2xl border-2 border-amber-300 bg-gradient-to-br from-amber-50/90 via-white to-orange-50/60 p-4 space-y-3 shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-9 w-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shrink-0">
+                      <Clock className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <p className="text-xs font-extrabold text-[#00026E]">
+                        Booking Payment Proof Queue ({processingProofBookings.length} Processing)
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Verify TrxID &amp; uploaded Transaction Slip before confirming booking payment.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBkStatus((prev) => (prev === 'payment_processing' ? 'all' : 'payment_processing'));
+                      setBkPage(1);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-extrabold cursor-pointer transition-colors ${
+                      bkStatus === 'payment_processing'
+                        ? 'bg-[#00026E] text-white'
+                        : 'bg-white border border-amber-300 text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {bkStatus === 'payment_processing'
+                      ? 'Show All Bookings'
+                      : `Filter Payment Proofs (${processingProofBookings.length})`}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {processingProofBookings.slice(0, 6).map((b) => {
+                    const isBusy = verifyingBookingId === b.id;
+                    return (
+                      <div key={`mgr-q-${b.id}`} className="rounded-xl bg-white border border-amber-200 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-extrabold text-[#00026E]">{b.bookingRef}</span>
+                          <span className="font-extrabold text-amber-800 tabular-nums">{formatPrice(b.totalAmount, b.currency)}</span>
+                        </div>
+                        <p className="font-semibold text-slate-800 truncate">{b.customerName} · {b.title}</p>
+                        <p className="font-mono text-[11px] font-bold text-indigo-800 truncate">
+                          {b.paymentMethod || 'Gateway'} · TrxID: {b.paymentTrxId || extractPaymentReference(b.paymentMethod, b.paymentTrxId) || 'Submitted'}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingBookingSlip(b)}
+                            className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" /> View Slip
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                            className="mti-btn-colorful flex-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1 text-[10px] font-extrabold text-white inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                            className="rounded-lg bg-rose-600 hover:bg-rose-700 px-2.5 py-1 text-[10px] font-extrabold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" /> Reject
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
@@ -1054,6 +1457,7 @@ export function ManagerPortal() {
                   }}
                   options={[
                     { value: 'all', label: 'All Statuses' },
+                    { value: 'payment_processing', label: `Processing Payment Proofs (${processingProofBookings.length})` },
                     { value: 'after_sales', label: `Void / Refund / Reissue (${afterSalesStats.totalRequests})` },
                     { value: 'pending', label: 'pending' },
                     { value: 'confirmed', label: 'confirmed' },
@@ -1157,11 +1561,12 @@ export function ManagerPortal() {
                   setSaving(true);
                   try {
                     const cleanEmail = newBk.customerEmail.trim().toLowerCase();
-                    const actorUid = auth.currentUser?.uid ?? firebaseUser?.uid ?? userProfile?.uid ?? 'guest';
+                    const actorUid = getActiveClientUser()?.uid ?? firebaseUser?.uid ?? userProfile?.uid ?? 'guest';
                     const resolvedUid = (await findRegisteredUserUidByEmail(cleanEmail)) || actorUid;
                     const resPnr = newBk.reservationPnr.trim().toUpperCase();
                     const airPnr = newBk.airlinePnr.trim().toUpperCase();
-                    const tktNum = newBk.ticketNumber.trim();
+                    const cleanedPax = sanitizeBookingPassengers(newBk.passengers);
+                    const tktNum = formatCombinedPassengerTickets(cleanedPax, newBk.ticketNumber, 400);
                     const hasTicketInfo = Boolean(resPnr || airPnr || tktNum);
                     const nowIso = new Date().toISOString();
                     const ref = generateBookingRef();
@@ -1187,6 +1592,7 @@ export function ManagerPortal() {
                       ...(resPnr ? { reservationPnr: resPnr } : {}),
                       ...(airPnr ? { airlinePnr: airPnr } : {}),
                       ...(tktNum ? { ticketNumber: tktNum } : {}),
+                      ...(cleanedPax.length > 0 ? { passengers: cleanedPax } : {}),
                       ...(hasTicketInfo
                         ? { ticketDeliveryStatus: 'delivered' as const, ticketDeliveredAt: nowIso }
                         : { ticketDeliveryStatus: 'pending' as const }),
@@ -1224,6 +1630,7 @@ export function ManagerPortal() {
                       reservationPnr: '',
                       airlinePnr: '',
                       ticketNumber: '',
+                      passengers: [],
                       notes: '',
                     });
                     await loadAll();
@@ -1284,7 +1691,22 @@ export function ManagerPortal() {
                 />
                 <input placeholder="Reservation PNR (optional)" value={newBk.reservationPnr} onChange={(e) => setNewBk({ ...newBk, reservationPnr: e.target.value.toUpperCase() })} className="mti-field-box mti-input-colorful rounded-xl px-3 py-2 font-mono uppercase" />
                 <input placeholder="Airline PNR (optional)" value={newBk.airlinePnr} onChange={(e) => setNewBk({ ...newBk, airlinePnr: e.target.value.toUpperCase() })} className="mti-field-box mti-input-colorful rounded-xl px-3 py-2 font-mono uppercase" />
-                <input placeholder="E-Ticket # (optional)" value={newBk.ticketNumber} onChange={(e) => setNewBk({ ...newBk, ticketNumber: e.target.value })} className="mti-field-box mti-input-colorful rounded-xl px-3 py-2 font-mono" />
+                <input
+                  placeholder="E-Ticket #(s) (optional)"
+                  value={newBk.ticketNumber}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewBk((prev) => ({
+                      ...prev,
+                      ticketNumber: val,
+                      passengers:
+                        prev.passengers.length === 1
+                          ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                          : prev.passengers,
+                    }));
+                  }}
+                  className="mti-field-box mti-input-colorful rounded-xl px-3 py-2 font-mono"
+                />
                 <AnimatedSelectField
                   size="sm"
                   ariaLabel="Payment status"
@@ -1295,6 +1717,22 @@ export function ManagerPortal() {
                     { value: 'unpaid', label: 'Payment: Unpaid' },
                   ]}
                 />
+                {(newBk.bookingType === 'flight' || newBk.travelersCount > 1) && (
+                  <div className="sm:col-span-4">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames
+                      travelersCount={newBk.travelersCount}
+                      passengers={newBk.passengers}
+                      customerName={newBk.customerName}
+                      sharedTicketNumber={newBk.ticketNumber}
+                      airlineHint={newBk.title}
+                      onChange={(nextPax, combined) =>
+                        setNewBk((prev) => ({ ...prev, passengers: nextPax, ticketNumber: combined }))
+                      }
+                    />
+                  </div>
+                )}
                 <input placeholder="Notes / TrxID" value={newBk.notes} onChange={(e) => setNewBk({ ...newBk, notes: e.target.value })} className="mti-field-box mti-input-colorful rounded-xl px-3 py-2 sm:col-span-4" />
                 <div className="sm:col-span-4 flex justify-end gap-2 pt-2 border-t border-blue-100">
                   <button type="button" onClick={() => setShowNewBooking(false)} className="mti-option-card rounded-xl border border-slate-300 px-4 py-2 bg-white cursor-pointer font-bold whitespace-nowrap shrink-0">Cancel</button>
@@ -1332,6 +1770,9 @@ export function ManagerPortal() {
                   {pagedBookings.items.map((b) => {
                     const deliveryState = b.ticketDeliveryStatus ?? 'pending';
                     const afterSalesMeta = getTicketServiceSummaryMeta(b);
+                    const verifyMeta = getPaymentVerificationStatusMeta(b);
+                    const trxText = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                    const isBusyVerify = verifyingBookingId === b.id;
                     return (
                       <tr key={b.id}>
                         <td className="p-2.5 align-top">
@@ -1405,6 +1846,11 @@ export function ManagerPortal() {
                           >
                             {b.paymentStatus}
                           </span>
+                          {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                            <span className={`block w-fit px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                              {verifyMeta.label}
+                            </span>
+                          )}
                           <div className="pt-0.5">
                             <PaymentLogo id={resolvePaymentBrandKey(b.paymentMethod)} size="sm" />
                           </div>
@@ -1413,29 +1859,42 @@ export function ManagerPortal() {
                               {b.paymentMethod}
                             </p>
                           )}
-                          {extractPaymentTransactionRef(b.notes) && (
-                            <p className="text-[10px] font-mono font-bold text-emerald-700">
-                              {extractPaymentTransactionRef(b.notes)}
+                          {trxText && (
+                            <p className="text-[10px] font-mono font-bold text-indigo-700">
+                              TrxID: {trxText}
                             </p>
                           )}
                         </td>
                         <td className="p-2.5 text-right whitespace-nowrap align-top space-x-1.5">
-                          <button type="button" onClick={() => openDeliveryModal(b)} className="rounded bg-[#00026E] text-white px-2 py-1 font-bold cursor-pointer inline-flex items-center gap-1">
-                            <Send className="h-3 w-3" /> PNR
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAfterSalesBooking(b)}
-                            className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 ${
-                              afterSalesMeta
-                                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
-                                : 'border border-indigo-200 text-[#00026E] hover:bg-indigo-50'
-                            }`}
-                            title="Analyze & Process Void / Refund / Reissue"
-                          >
-                            <RotateCcw className="h-3 w-3" /> {afterSalesMeta ? 'Review Service' : 'Void / Refund / Reissue'}
-                          </button>
-                          {b.paymentStatus === 'unpaid' && (
+                          {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                            <button
+                              type="button"
+                              onClick={() => setInspectingBookingSlip(b)}
+                              className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <Eye className="h-3 w-3" /> Slip
+                            </button>
+                          )}
+                          {verifyMeta.isProcessing ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusyVerify}
+                                onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                                className="rounded bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusyVerify}
+                                onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                                className="rounded bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                              >
+                                <XCircle className="h-3 w-3" /> Reject
+                              </button>
+                            </>
+                          ) : b.paymentStatus === 'unpaid' && (
                             <button
                               type="button"
                               onClick={() =>
@@ -1454,7 +1913,26 @@ export function ManagerPortal() {
                               Mark Paid
                             </button>
                           )}
-                          <button type="button" onClick={() => setEditingBooking({ ...b })} className="text-blue-700 font-bold hover:underline cursor-pointer inline-flex items-center gap-0.5">
+                          <button type="button" onClick={() => openDeliveryModal(b)} className="rounded bg-[#00026E] text-white px-2 py-1 font-bold cursor-pointer inline-flex items-center gap-1">
+                            <Send className="h-3 w-3" /> PNR
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setAfterSalesBooking(b)}
+                            className={`rounded px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 ${
+                              afterSalesMeta
+                                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300'
+                                : 'border border-indigo-200 text-[#00026E] hover:bg-indigo-50'
+                            }`}
+                            title="Analyze & Process Void / Refund / Reissue"
+                          >
+                            <RotateCcw className="h-3 w-3" /> {afterSalesMeta ? 'Review Service' : 'Void / Refund / Reissue'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingBooking({ ...b, passengers: buildNormalizedPassengerTicketRows(b) })}
+                            className="text-blue-700 font-bold hover:underline cursor-pointer inline-flex items-center gap-0.5"
+                          >
                             <Edit3 className="h-3 w-3" /> Edit
                           </button>
                           <button type="button" onClick={() => setTicketBooking(b)} className="text-slate-700 font-bold hover:underline cursor-pointer inline-flex items-center gap-0.5">
@@ -1485,6 +1963,9 @@ export function ManagerPortal() {
               {pagedBookings.items.map((b, idx) => {
                 const deliveryState = b.ticketDeliveryStatus ?? 'pending';
                 const afterSalesMeta = getTicketServiceSummaryMeta(b);
+                const verifyMeta = getPaymentVerificationStatusMeta(b);
+                const trxText = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                const isBusyVerify = verifyingBookingId === b.id;
                 return (
                   <motion.div
                     key={b.id}
@@ -1509,6 +1990,11 @@ export function ManagerPortal() {
                             >
                               {deliveryState}
                             </span>
+                            {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                              <span className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                {verifyMeta.label}
+                              </span>
+                            )}
                             {isBookingTicketProcessing(b) && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[9px] font-extrabold uppercase">
                                 <span className="mti-processing-dot h-1.5 w-1.5 rounded-full bg-amber-600" />
@@ -1570,15 +2056,44 @@ export function ManagerPortal() {
                           <PaymentLogo id={resolvePaymentBrandKey(b.paymentMethod)} size="sm" />
                           <span className="text-[11px] font-semibold text-slate-600 truncate">{b.paymentMethod || 'Pending'}</span>
                         </div>
-                        {extractPaymentTransactionRef(b.notes) && (
-                          <span className="font-mono text-[10px] font-bold text-emerald-700 shrink-0">
-                            {extractPaymentTransactionRef(b.notes)}
+                        {trxText && (
+                          <span className="font-mono text-[10px] font-bold text-indigo-700 shrink-0">
+                            TrxID: {trxText}
                           </span>
                         )}
                       </div>
                     </div>
 
                     <div className="pt-2.5 border-t border-slate-100 flex flex-wrap gap-1.5">
+                      {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                        <button
+                          type="button"
+                          onClick={() => setInspectingBookingSlip(b)}
+                          className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Eye className="h-3 w-3" /> View Slip
+                        </button>
+                      )}
+                      {verifyMeta.isProcessing && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusyVerify}
+                            onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                            className="rounded bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusyVerify}
+                            onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                            className="rounded bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" /> Reject
+                          </button>
+                        </>
+                      )}
                       <button type="button" onClick={() => openDeliveryModal(b)} className="rounded bg-[#00026E] text-white px-2.5 py-1 font-bold cursor-pointer inline-flex items-center gap-1">
                         <Send className="h-3 w-3" /> PNR
                       </button>
@@ -1593,7 +2108,11 @@ export function ManagerPortal() {
                       >
                         <RotateCcw className="h-3 w-3" /> {afterSalesMeta ? 'Review Service' : 'Void/Refund'}
                       </button>
-                      <button type="button" onClick={() => setEditingBooking({ ...b })} className="rounded border border-slate-200 px-2 py-1 text-blue-700 font-bold hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingBooking({ ...b, passengers: buildNormalizedPassengerTicketRows(b) })}
+                        className="rounded border border-slate-200 px-2 py-1 text-blue-700 font-bold hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1"
+                      >
                         <Edit3 className="h-3 w-3" /> Edit
                       </button>
                       <button type="button" onClick={() => setTicketBooking(b)} className="rounded border border-slate-200 px-2 py-1 text-slate-700 font-bold hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1">
@@ -1929,36 +2448,39 @@ export function ManagerPortal() {
         )}
 
         {tab === 'packages' && (
-          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-blue-200/75 p-5 space-y-4">
+          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <input type="text" value={pkgSearch} onChange={(e) => { setPkgSearch(e.target.value); setPkgPage(1); }} placeholder="Search packages..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
-              <button
-                type="button"
-                onClick={() => {
-                  setPkgForm({
-                    id: '',
-                    code: '',
-                    title: '',
-                    category: 'tour_dayout',
-                    origin: 'DAC',
-                    destination: '',
-                    durationDays: 3,
-                    basePrice: 120,
-                    availableSlots: 20,
-                    featured: true,
-                    active: true,
-                    imageUrl: PRESET_GALLERY_IMAGES[1].url,
-                    description: '',
-                    inclusions: '',
-                    exclusions: '',
-                    timingInfo: '',
-                  });
-                  setShowPkgForm(true);
-                }}
-                className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Tour / Package
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <ViewModeToggle value={pkgViewMode} onChange={setPkgViewMode} layoutId="mgr_pkg_view_mode" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPkgForm({
+                      id: '',
+                      code: '',
+                      title: '',
+                      category: 'tour_dayout',
+                      origin: 'DAC',
+                      destination: '',
+                      durationDays: 3,
+                      basePrice: 120,
+                      availableSlots: 20,
+                      featured: true,
+                      active: true,
+                      imageUrl: PRESET_GALLERY_IMAGES[1].url,
+                      description: '',
+                      inclusions: '',
+                      exclusions: '',
+                      timingInfo: '',
+                    });
+                    setShowPkgForm(true);
+                  }}
+                  className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Tour / Package
+                </button>
+              </div>
             </div>
 
             {showPkgForm &&
@@ -2007,27 +2529,100 @@ export function ManagerPortal() {
               document.body,
             )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F5F7FA] text-slate-500">
-                  <tr>
-                    <th className="p-2.5">Code</th>
-                    <th className="p-2.5">Title</th>
-                    <th className="p-2.5">Destination</th>
-                    <th className="p-2.5">Price</th>
-                    <th className="p-2.5">Active</th>
-                    <th className="p-2.5 text-right">Edit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedPackages.items.map((p) => (
-                    <tr key={p.id}>
-                      <td className="p-2.5 font-mono font-bold">{p.code}</td>
-                      <td className="p-2.5 font-bold text-[#00026E]">{p.title}</td>
-                      <td className="p-2.5">{p.destination} · {p.durationDays}d</td>
-                      <td className="p-2.5 font-extrabold">{formatPrice(p.basePrice, p.currency)}</td>
-                      <td className="p-2.5">{p.active ? 'Active' : 'Paused'}</td>
-                      <td className="p-2.5 text-right">
+            <AnimatePresence mode="wait">
+              {pkgViewMode === 'table' ? (
+                <motion.div
+                  key="mgr-pkg-table"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F5F7FA] text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Code</th>
+                        <th className="p-2.5">Title</th>
+                        <th className="p-2.5">Destination</th>
+                        <th className="p-2.5">Price</th>
+                        <th className="p-2.5">Active</th>
+                        <th className="p-2.5 text-right">Edit</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedPackages.items.map((p) => (
+                        <tr key={p.id}>
+                          <td className="p-2.5 font-mono font-bold">{p.code}</td>
+                          <td className="p-2.5 font-bold text-[#00026E]">{p.title}</td>
+                          <td className="p-2.5">{p.destination} · {p.durationDays}d</td>
+                          <td className="p-2.5 font-extrabold tabular-nums">{formatPrice(p.basePrice, p.currency)}</td>
+                          <td className="p-2.5">{p.active ? 'Active' : 'Paused'}</td>
+                          <td className="p-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPkgForm({
+                                  id: p.id,
+                                  code: p.code,
+                                  title: p.title,
+                                  category: p.category,
+                                  origin: p.origin || 'DAC',
+                                  destination: p.destination,
+                                  durationDays: p.durationDays,
+                                  basePrice: p.basePrice,
+                                  availableSlots: p.availableSlots,
+                                  featured: p.featured,
+                                  active: p.active,
+                                  imageUrl: p.imageUrl || PRESET_GALLERY_IMAGES[1].url,
+                                  description: p.description || '',
+                                  inclusions: p.inclusions || '',
+                                  exclusions: p.exclusions || '',
+                                  timingInfo: p.timingInfo || '',
+                                });
+                                setShowPkgForm(true);
+                              }}
+                              className="text-blue-700 font-bold hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mgr-pkg-grid"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {pagedPackages.items.map((p, idx) => (
+                    <motion.div
+                      key={p.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="mti-card-interactive rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/55 via-white to-orange-50/45 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-mono font-extrabold text-[11px] text-[#00026E] bg-indigo-50 px-2 py-0.5 rounded-lg">{p.code}</span>
+                          <span className={`px-2 py-0.5 rounded-lg font-extrabold uppercase text-[10px] ${p.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                            {p.active ? 'Active' : 'Paused'}
+                          </span>
+                        </div>
+                        <div>
+                          <p className="font-extrabold text-sm text-[#00026E] truncate">{p.title}</p>
+                          <p className="text-[11px] text-slate-600 mt-0.5">{p.destination} · {p.durationDays} Days · {p.availableSlots} slots</p>
+                        </div>
+                      </div>
+                      <div className="pt-2.5 border-t border-amber-100 flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[#00026E] tabular-nums">{formatPrice(p.basePrice, p.currency)}</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -2051,50 +2646,53 @@ export function ManagerPortal() {
                             });
                             setShowPkgForm(true);
                           }}
-                          className="text-blue-700 font-bold hover:underline cursor-pointer"
+                          className="mti-btn-colorful rounded-xl bg-gradient-to-r from-[#00026E] to-blue-700 text-white px-3 py-1.5 font-bold cursor-pointer whitespace-nowrap"
                         >
-                          Edit
+                          Edit Package
                         </button>
-                      </td>
-                    </tr>
+                      </div>
+                    </motion.div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
         {tab === 'promotions' && (
-          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-blue-200/75 p-5 space-y-4">
+          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <input type="text" value={promoSearch} onChange={(e) => { setPromoSearch(e.target.value); setPromoPage(1); }} placeholder="Search coupon code..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
-              <button
-                type="button"
-                onClick={() => {
-                  setPromoForm({
-                    id: '',
-                    code: '',
-                    title: '',
-                    subtitle: '',
-                    badgeText: '10% Discount',
-                    category: 'flight',
-                    section: 'hot_deal',
-                    discountType: 'percent',
-                    discountValue: 10,
-                    minSpend: 20,
-                    maxDiscount: 50,
-                    validUntil: '31 Dec 2026',
-                    imageUrl: PRESET_GALLERY_IMAGES[0].url,
-                    terms: '',
-                    secret: false,
-                    active: true,
-                  });
-                  setShowPromoForm(true);
-                }}
-                className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Deal / Coupon
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <ViewModeToggle value={promoViewMode} onChange={setPromoViewMode} layoutId="mgr_promo_view_mode" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPromoForm({
+                      id: '',
+                      code: '',
+                      title: '',
+                      subtitle: '',
+                      badgeText: '10% Discount',
+                      category: 'flight',
+                      section: 'hot_deal',
+                      discountType: 'percent',
+                      discountValue: 10,
+                      minSpend: 20,
+                      maxDiscount: 50,
+                      validUntil: '31 Dec 2026',
+                      imageUrl: PRESET_GALLERY_IMAGES[0].url,
+                      terms: '',
+                      secret: false,
+                      active: true,
+                    });
+                    setShowPromoForm(true);
+                  }}
+                  className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Deal / Coupon
+                </button>
+              </div>
             </div>
 
             {showPromoForm &&
@@ -2141,25 +2739,98 @@ export function ManagerPortal() {
               document.body,
             )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F5F7FA] text-slate-500">
-                  <tr>
-                    <th className="p-2.5">Code</th>
-                    <th className="p-2.5">Title</th>
-                    <th className="p-2.5">Discount</th>
-                    <th className="p-2.5">Active</th>
-                    <th className="p-2.5 text-right">Edit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedPromotions.items.map((p) => (
-                    <tr key={p.id}>
-                      <td className="p-2.5 font-mono font-bold text-[#00026E]">{p.code}</td>
-                      <td className="p-2.5 font-bold">{p.title}</td>
-                      <td className="p-2.5 font-bold">{p.discountType === 'percent' ? `${p.discountValue}%` : formatPrice(p.discountValue, 'USD')}</td>
-                      <td className="p-2.5">{p.active ? 'Active' : 'Paused'}</td>
-                      <td className="p-2.5 text-right">
+            <AnimatePresence mode="wait">
+              {promoViewMode === 'table' ? (
+                <motion.div
+                  key="mgr-promo-table"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F5F7FA] text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Code</th>
+                        <th className="p-2.5">Title</th>
+                        <th className="p-2.5">Discount</th>
+                        <th className="p-2.5">Active</th>
+                        <th className="p-2.5 text-right">Edit</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedPromotions.items.map((p) => (
+                        <tr key={p.id}>
+                          <td className="p-2.5 font-mono font-bold text-[#00026E]">{p.code}</td>
+                          <td className="p-2.5 font-bold">{p.title}</td>
+                          <td className="p-2.5 font-bold">{p.discountType === 'percent' ? `${p.discountValue}%` : formatPrice(p.discountValue, 'USD')}</td>
+                          <td className="p-2.5">{p.active ? 'Active' : 'Paused'}</td>
+                          <td className="p-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPromoForm({
+                                  id: p.id,
+                                  code: p.code,
+                                  title: p.title,
+                                  subtitle: p.subtitle || '',
+                                  badgeText: p.badgeText || '',
+                                  category: p.category,
+                                  section: p.section,
+                                  discountType: p.discountType,
+                                  discountValue: p.discountValue,
+                                  minSpend: p.minSpend || 0,
+                                  maxDiscount: p.maxDiscount || 0,
+                                  validUntil: p.validUntil || '',
+                                  imageUrl: p.imageUrl || '',
+                                  terms: p.terms || '',
+                                  secret: Boolean(p.secret),
+                                  active: p.active,
+                                });
+                                setShowPromoForm(true);
+                              }}
+                              className="text-blue-700 font-bold hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mgr-promo-grid"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {pagedPromotions.items.map((p, idx) => (
+                    <motion.div
+                      key={p.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="mti-card-interactive rounded-2xl border border-rose-200/80 bg-gradient-to-br from-rose-50/55 via-white to-pink-50/45 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-mono font-extrabold text-[11px] bg-rose-100 text-rose-800 px-2.5 py-0.5 rounded-lg">{p.code}</span>
+                          <span className={`px-2 py-0.5 rounded-lg font-extrabold uppercase text-[10px] ${p.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                            {p.active ? 'Active' : 'Paused'}
+                          </span>
+                        </div>
+                        <p className="font-extrabold text-sm text-[#00026E] truncate">{p.title}</p>
+                        <p className="text-[11px] text-slate-500 uppercase">{p.section.replace('_', ' ')} · {p.category}</p>
+                      </div>
+                      <div className="pt-2.5 border-t border-rose-100 flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-emerald-700 tabular-nums">
+                          {p.discountType === 'percent' ? `${p.discountValue}% OFF` : `${formatPrice(p.discountValue, 'USD')} OFF`}
+                        </span>
                         <button
                           type="button"
                           onClick={() => {
@@ -2183,43 +2854,46 @@ export function ManagerPortal() {
                             });
                             setShowPromoForm(true);
                           }}
-                          className="text-blue-700 font-bold hover:underline cursor-pointer"
+                          className="mti-btn-colorful rounded-xl bg-gradient-to-r from-[#00026E] to-pink-600 text-white px-3 py-1.5 font-bold cursor-pointer whitespace-nowrap"
                         >
-                          Edit
+                          Edit Deal
                         </button>
-                      </td>
-                    </tr>
+                      </div>
+                    </motion.div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
         {tab === 'visa' && (
-          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-blue-200/75 p-5 space-y-4">
+          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <input type="text" value={visaSearch} onChange={(e) => { setVisaSearch(e.target.value); setVisaPage(1); }} placeholder="Search country..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
-              <button
-                type="button"
-                onClick={() => {
-                  setVisaForm({
-                    id: '',
-                    countryCode: '',
-                    countryName: '',
-                    visaType: 'Tourist Visa (E-Visa)',
-                    processingTime: '10 to 12 working days',
-                    processingFee: 45,
-                    requirementsSummary: '',
-                    importantNotes: '',
-                    active: true,
-                  });
-                  setShowVisaForm(true);
-                }}
-                className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
-              >
-                <Plus className="h-3.5 w-3.5" /> Add Visa Country
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <ViewModeToggle value={visaViewMode} onChange={setVisaViewMode} layoutId="mgr_visa_view_mode" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisaForm({
+                      id: '',
+                      countryCode: '',
+                      countryName: '',
+                      visaType: 'Tourist Visa (E-Visa)',
+                      processingTime: '10 to 12 working days',
+                      processingFee: 45,
+                      requirementsSummary: '',
+                      importantNotes: '',
+                      active: true,
+                    });
+                    setShowVisaForm(true);
+                  }}
+                  className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-yellow-300 px-3.5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0 shadow-sm"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Visa Country
+                </button>
+              </div>
             </div>
 
             {showVisaForm &&
@@ -2251,25 +2925,89 @@ export function ManagerPortal() {
               document.body,
             )}
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F5F7FA] text-slate-500">
-                  <tr>
-                    <th className="p-2.5">Code</th>
-                    <th className="p-2.5">Country</th>
-                    <th className="p-2.5">Visa Type</th>
-                    <th className="p-2.5">Fee</th>
-                    <th className="p-2.5 text-right">Edit</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedVisa.items.map((v) => (
-                    <tr key={v.id}>
-                      <td className="p-2.5 font-mono font-bold">{v.countryCode}</td>
-                      <td className="p-2.5 font-bold text-[#00026E]">{v.countryName}</td>
-                      <td className="p-2.5">{v.visaType}</td>
-                      <td className="p-2.5 font-extrabold">{formatPrice(v.processingFee, v.currency)}</td>
-                      <td className="p-2.5 text-right">
+            <AnimatePresence mode="wait">
+              {visaViewMode === 'table' ? (
+                <motion.div
+                  key="mgr-visa-table"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F5F7FA] text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Code</th>
+                        <th className="p-2.5">Country</th>
+                        <th className="p-2.5">Visa Type</th>
+                        <th className="p-2.5">Fee</th>
+                        <th className="p-2.5 text-right">Edit</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedVisa.items.map((v) => (
+                        <tr key={v.id}>
+                          <td className="p-2.5 font-mono font-bold">{v.countryCode}</td>
+                          <td className="p-2.5 font-bold text-[#00026E]">{v.countryName}</td>
+                          <td className="p-2.5">{v.visaType}</td>
+                          <td className="p-2.5 font-extrabold tabular-nums">{formatPrice(v.processingFee, v.currency)}</td>
+                          <td className="p-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setVisaForm({
+                                  id: v.id,
+                                  countryCode: v.countryCode,
+                                  countryName: v.countryName,
+                                  visaType: v.visaType,
+                                  processingTime: v.processingTime,
+                                  processingFee: v.processingFee,
+                                  requirementsSummary: v.requirementsSummary || '',
+                                  importantNotes: v.importantNotes || '',
+                                  active: v.active,
+                                });
+                                setShowVisaForm(true);
+                              }}
+                              className="text-blue-700 font-bold hover:underline cursor-pointer"
+                            >
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mgr-visa-grid"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {pagedVisa.items.map((v, idx) => (
+                    <motion.div
+                      key={v.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="mti-card-interactive rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50/55 via-white to-fuchsia-50/45 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-mono font-extrabold text-[11px] bg-violet-100 text-violet-800 px-2 py-0.5 rounded-lg">{v.countryCode}</span>
+                          <span className={`px-2 py-0.5 rounded-lg font-extrabold uppercase text-[10px] ${v.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}>
+                            {v.active ? 'Active' : 'Paused'}
+                          </span>
+                        </div>
+                        <p className="font-extrabold text-sm text-[#00026E] truncate">{v.countryName}</p>
+                        <p className="text-[11px] text-slate-600">{v.visaType} · {v.processingTime}</p>
+                      </div>
+                      <div className="pt-2.5 border-t border-violet-100 flex items-center justify-between gap-2">
+                        <span className="text-sm font-extrabold text-[#00026E] tabular-nums">{formatPrice(v.processingFee, v.currency)}</span>
                         <button
                           type="button"
                           onClick={() => {
@@ -2286,110 +3024,227 @@ export function ManagerPortal() {
                             });
                             setShowVisaForm(true);
                           }}
-                          className="text-blue-700 font-bold hover:underline cursor-pointer"
+                          className="mti-btn-colorful rounded-xl bg-gradient-to-r from-[#00026E] to-violet-700 text-white px-3 py-1.5 font-bold cursor-pointer whitespace-nowrap"
                         >
-                          Edit
+                          Edit Visa
                         </button>
-                      </td>
-                    </tr>
+                      </div>
+                    </motion.div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
         {tab === 'inquiries' && (
-          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-blue-200/75 p-5 space-y-4">
-            <div className="flex flex-wrap gap-2">
-              <input type="text" value={inqSearch} onChange={(e) => { setInqSearch(e.target.value); setInqPage(1); }} placeholder="Search lead..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
-              <AnimatedSelectField
-                size="sm"
-                ariaLabel="Filter inquiry status"
-                value={inqStatus}
-                onChange={(val) => {
-                  setInqStatus(val);
-                  setInqPage(1);
-                }}
-                options={[
-                  { value: 'all', label: 'All Statuses' },
-                  { value: 'new', label: 'New' },
-                  { value: 'contacted', label: 'Contacted' },
-                  { value: 'in_progress', label: 'In Progress' },
-                  { value: 'resolved', label: 'Resolved' },
-                ]}
-              />
+          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-2">
+                <input type="text" value={inqSearch} onChange={(e) => { setInqSearch(e.target.value); setInqPage(1); }} placeholder="Search lead..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
+                <AnimatedSelectField
+                  size="sm"
+                  ariaLabel="Filter inquiry status"
+                  value={inqStatus}
+                  onChange={(val) => {
+                    setInqStatus(val);
+                    setInqPage(1);
+                  }}
+                  options={[
+                    { value: 'all', label: 'All Statuses' },
+                    { value: 'new', label: 'New' },
+                    { value: 'contacted', label: 'Contacted' },
+                    { value: 'in_progress', label: 'In Progress' },
+                    { value: 'resolved', label: 'Resolved' },
+                  ]}
+                />
+              </div>
+              <ViewModeToggle value={inqViewMode} onChange={setInqViewMode} layoutId="mgr_inq_view_mode" />
             </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F5F7FA] text-slate-500">
-                  <tr>
-                    <th className="p-2.5">Type</th>
-                    <th className="p-2.5">Customer</th>
-                    <th className="p-2.5">Details</th>
-                    <th className="p-2.5">Status</th>
-                    <th className="p-2.5 text-right">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedInquiries.items.map((inq) => (
-                    <tr key={inq.id}>
-                      <td className="p-2.5 font-bold uppercase text-[#00026E]">{inq.inquiryType.replace(/_/g, ' ')}</td>
-                      <td className="p-2.5"><p className="font-bold">{inq.name}</p><p className="text-[11px] text-slate-500">{inq.email}</p></td>
-                      <td className="p-2.5 max-w-md">{inq.countryOrDestination} · {inq.message}</td>
-                      <td className="p-2.5 uppercase font-bold">{inq.status}</td>
-                      <td className="p-2.5 text-right">
-                        <button type="button" onClick={() => { setInspectingInquiry(inq); setInquiryStatusDraft(inq.status); setInquiryNotesDraft(inq.adminNotes || ''); }} className="rounded bg-[#00026E] text-white px-2.5 py-1 font-bold cursor-pointer">Inspect</button>
-                      </td>
-                    </tr>
+
+            <AnimatePresence mode="wait">
+              {inqViewMode === 'table' ? (
+                <motion.div
+                  key="mgr-inq-table"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F5F7FA] text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Type</th>
+                        <th className="p-2.5">Customer</th>
+                        <th className="p-2.5">Details</th>
+                        <th className="p-2.5">Status</th>
+                        <th className="p-2.5 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedInquiries.items.map((inq) => (
+                        <tr key={inq.id}>
+                          <td className="p-2.5 font-bold uppercase text-[#00026E]">{inq.inquiryType.replace(/_/g, ' ')}</td>
+                          <td className="p-2.5"><p className="font-bold">{inq.name}</p><p className="text-[11px] text-slate-500">{inq.email}</p></td>
+                          <td className="p-2.5 max-w-md">{inq.countryOrDestination} · {inq.message}</td>
+                          <td className="p-2.5 uppercase font-bold">{inq.status}</td>
+                          <td className="p-2.5 text-right">
+                            <button type="button" onClick={() => { setInspectingInquiry(inq); setInquiryStatusDraft(inq.status); setInquiryNotesDraft(inq.adminNotes || ''); }} className="mti-btn-colorful rounded-lg bg-[#00026E] text-white px-2.5 py-1 font-bold cursor-pointer">Inspect</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mgr-inq-grid"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {pagedInquiries.items.map((inq, idx) => (
+                    <motion.div
+                      key={inq.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="mti-card-interactive rounded-2xl border border-fuchsia-200/80 bg-gradient-to-br from-fuchsia-50/45 via-white to-rose-50/45 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="px-2 py-0.5 rounded-lg bg-fuchsia-100 text-fuchsia-900 font-extrabold uppercase text-[10px]">
+                            {inq.inquiryType.replace(/_/g, ' ')}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-lg font-extrabold uppercase text-[10px] ${
+                            inq.status === 'resolved' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                          }`}>
+                            {inq.status.replace('_', ' ')}
+                          </span>
+                        </div>
+                        <p className="font-extrabold text-sm text-[#00026E] truncate">{inq.name}</p>
+                        <p className="text-[11px] text-slate-500 truncate">{inq.email}</p>
+                        <p className="text-[11px] text-slate-600 line-clamp-3 rounded-xl bg-white/80 border border-slate-200/70 p-2.5">
+                          <strong className="text-[#00026E] block mb-0.5">{inq.countryOrDestination || 'General Desk Lead'}</strong>
+                          {inq.message}
+                        </p>
+                      </div>
+                      <div className="flex justify-end pt-2 border-t border-fuchsia-100">
+                        <button
+                          type="button"
+                          onClick={() => { setInspectingInquiry(inq); setInquiryStatusDraft(inq.status); setInquiryNotesDraft(inq.adminNotes || ''); }}
+                          className="mti-btn-colorful rounded-xl bg-gradient-to-r from-[#00026E] to-fuchsia-700 text-white px-3.5 py-1.5 font-extrabold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <Eye className="h-3.5 w-3.5 text-[#FCCD03]" /> Inspect Lead
+                        </button>
+                      </div>
+                    </motion.div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
         {tab === 'reviews' && (
-          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-blue-200/75 p-5 space-y-4">
-            <input type="text" value={revSearch} onChange={(e) => { setRevSearch(e.target.value); setRevPage(1); }} placeholder="Search reviews..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs text-left">
-                <thead className="bg-[#F5F7FA] text-slate-500">
-                  <tr>
-                    <th className="p-2.5">Traveler</th>
-                    <th className="p-2.5">Target</th>
-                    <th className="p-2.5">Rating</th>
-                    <th className="p-2.5">Comment</th>
-                    <th className="p-2.5">Visibility</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {pagedReviews.items.map((r) => (
-                    <tr key={r.id}>
-                      <td className="p-2.5 font-bold text-[#00026E]">{r.authorName}</td>
-                      <td className="p-2.5">{r.targetTitle}</td>
-                      <td className="p-2.5 font-bold text-amber-600">{r.rating} / 5 ★</td>
-                      <td className="p-2.5 max-w-md">{r.comment}</td>
-                      <td className="p-2.5">
+          <div className="mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <input type="text" value={revSearch} onChange={(e) => { setRevSearch(e.target.value); setRevPage(1); }} placeholder="Search reviews..." className="mti-search-box mti-input-colorful rounded-xl px-3 py-1.5 text-xs" />
+              <ViewModeToggle value={revViewMode} onChange={setRevViewMode} layoutId="mgr_rev_view_mode" />
+            </div>
+
+            <AnimatePresence mode="wait">
+              {revViewMode === 'table' ? (
+                <motion.div
+                  key="mgr-rev-table"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="overflow-x-auto"
+                >
+                  <table className="w-full text-xs text-left">
+                    <thead className="bg-[#F5F7FA] text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Traveler</th>
+                        <th className="p-2.5">Target</th>
+                        <th className="p-2.5">Rating</th>
+                        <th className="p-2.5">Comment</th>
+                        <th className="p-2.5">Visibility</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pagedReviews.items.map((r) => (
+                        <tr key={r.id}>
+                          <td className="p-2.5 font-bold text-[#00026E]">{r.authorName}</td>
+                          <td className="p-2.5">{r.targetTitle}</td>
+                          <td className="p-2.5 font-bold text-amber-600">{r.rating} / 5 ★</td>
+                          <td className="p-2.5 max-w-md">{r.comment}</td>
+                          <td className="p-2.5">
+                            <button
+                              type="button"
+                              onClick={() => void updateReviewStatusAdmin(r.id, r.status === 'published' ? 'hidden' : 'published').then(loadAll)}
+                              className={`px-2 py-0.5 rounded font-bold cursor-pointer ${r.status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}
+                            >
+                              {r.status}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </motion.div>
+              ) : (
+                <motion.div
+                  key="mgr-rev-grid"
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.16 }}
+                  className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4"
+                >
+                  {pagedReviews.items.map((r, idx) => (
+                    <motion.div
+                      key={r.id}
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                      className="mti-card-interactive rounded-2xl border border-amber-200/80 bg-gradient-to-br from-yellow-50/55 via-white to-amber-50/45 p-4 flex flex-col justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-extrabold text-sm text-[#00026E] truncate">{r.authorName}</span>
+                          <span className="px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 font-extrabold shrink-0">{r.rating} / 5 ★</span>
+                        </div>
+                        <p className="text-[11px] font-bold text-slate-600 truncate">{r.targetTitle}</p>
+                        <p className="text-[11px] text-slate-600 line-clamp-3 rounded-xl bg-white/80 border border-slate-200/70 p-2.5">{r.comment}</p>
+                      </div>
+                      <div className="flex justify-end pt-2 border-t border-amber-100">
                         <button
                           type="button"
                           onClick={() => void updateReviewStatusAdmin(r.id, r.status === 'published' ? 'hidden' : 'published').then(loadAll)}
-                          className={`px-2 py-0.5 rounded font-bold cursor-pointer ${r.status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'}`}
+                          className={`px-3 py-1 rounded-xl font-extrabold cursor-pointer uppercase text-[10px] ${
+                            r.status === 'published' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                          }`}
                         >
-                          {r.status}
+                          {r.status} (Toggle)
                         </button>
-                      </td>
-                    </tr>
+                      </div>
+                    </motion.div>
                   ))}
-                </tbody>
-              </table>
-            </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </div>
         )}
 
         {tab === 'wallet' && (
           <DeskWalletPanel
             roleLabel="MTI Operations Manager"
+            canConfirmDeposits={true}
             users={users}
             bookings={bookings}
             walletTxs={walletTxs}
@@ -2414,7 +3269,57 @@ export function ManagerPortal() {
                   <span className="text-[10px] font-bold uppercase text-slate-400">Manager Operations · Ticket Issuance</span>
                   <h3 className="text-base font-extrabold text-[#00026E]">Deliver Ticket &amp; PNR · {deliveringBooking.bookingRef}</h3>
                 </div>
-                <button type="button" onClick={() => setDeliveringBooking(null)} className="text-slate-400 cursor-pointer"><X className="h-5 w-5" /></button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const randCode = (len: number) =>
+                        Array.from({ length: len }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
+                      const nextAirPnr = deliveryForm.airlinePnr || randCode(6);
+                      const baseRows = buildNormalizedPassengerTicketRows({
+                        ...deliveringBooking,
+                        passengers:
+                          deliveryForm.passengers.length > 0
+                            ? deliveryForm.passengers
+                            : deliveringBooking.passengers,
+                        ticketNumber: deliveryForm.ticketNumber || deliveringBooking.ticketNumber,
+                      });
+                      const firstSeed =
+                        baseRows[0]?.ticketNumber?.trim() ||
+                        deliveryForm.ticketNumber.split(',')[0]?.trim() ||
+                        '';
+                      const generatedList = generateSequentialPassengerTickets(baseRows.length, {
+                        seedTicket: firstSeed,
+                        airlineHint: deliveringBooking.title,
+                      });
+                      const updatedRows = baseRows.map((row, idx) => ({
+                        ...row,
+                        ticketNumber: generatedList[idx] || row.ticketNumber || '',
+                      }));
+                      const nextTicket = formatCombinedPassengerTickets(updatedRows, deliveryForm.ticketNumber, 400);
+                      const resolved = resolveAirlineOfficialLinks({
+                        ...deliveringBooking,
+                        airlinePnr: nextAirPnr,
+                        ticketNumber: nextTicket,
+                      });
+                      setDeliveryForm((prev) => ({
+                        ...prev,
+                        reservationPnr: prev.reservationPnr || randCode(6),
+                        airlinePnr: nextAirPnr,
+                        ticketNumber: nextTicket,
+                        passengers: updatedRows,
+                        ticketDeliveryStatus: 'delivered',
+                        status: 'confirmed',
+                        airlineManageUrl: prev.airlineManageUrl || resolved.manageBookingUrl,
+                        airlineTicketUrl: prev.airlineTicketUrl || resolved.ticketReceiptUrl,
+                      }));
+                    }}
+                    className="rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-[#00026E] cursor-pointer"
+                  >
+                    Auto-Generate Sample PNR &amp; Ticket #
+                  </button>
+                  <button type="button" onClick={() => setDeliveringBooking(null)} className="text-slate-400 cursor-pointer"><X className="h-5 w-5" /></button>
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
@@ -2426,9 +3331,47 @@ export function ManagerPortal() {
                   <input required placeholder="e.g. EK4B8P" value={deliveryForm.airlinePnr} onChange={(e) => setDeliveryForm({ ...deliveryForm, airlinePnr: e.target.value.toUpperCase() })} className="mti-field-box w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono font-bold uppercase" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">E-Ticket Number</label>
-                  <input required placeholder="e.g. 176-2489103452" value={deliveryForm.ticketNumber} onChange={(e) => setDeliveryForm({ ...deliveryForm, ticketNumber: e.target.value })} className="mti-field-box w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono font-bold text-emerald-700" />
+                  <label className="block font-semibold text-slate-600 mb-1">Combined E-Ticket #(s)</label>
+                  <input
+                    required
+                    placeholder="e.g. 176-2489103452"
+                    value={deliveryForm.ticketNumber}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDeliveryForm((prev) => ({
+                        ...prev,
+                        ticketNumber: val,
+                        passengers:
+                          prev.passengers.length === 1
+                            ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                            : prev.passengers,
+                      }));
+                    }}
+                    className="mti-field-box w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono font-bold text-emerald-700"
+                  />
                 </div>
+                {(deliveringBooking.bookingType === 'flight' ||
+                  deliveringBooking.travelersCount > 1 ||
+                  deliveryForm.passengers.length > 1) && (
+                  <div className="sm:col-span-3">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames={!deliveringBooking.passengers || deliveringBooking.passengers.length === 0}
+                      travelersCount={deliveringBooking.travelersCount}
+                      passengers={deliveryForm.passengers}
+                      customerName={deliveringBooking.customerName}
+                      sharedTicketNumber={deliveryForm.ticketNumber}
+                      airlineHint={deliveringBooking.title}
+                      onChange={(nextPax, combined) =>
+                        setDeliveryForm((prev) => ({
+                          ...prev,
+                          passengers: nextPax,
+                          ticketNumber: combined,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">Ticket Delivery</label>
                   <AnimatedSelectField
@@ -2596,9 +3539,48 @@ export function ManagerPortal() {
                   <input value={editingBooking.airlinePnr || ''} onChange={(e) => setEditingBooking({ ...editingBooking, airlinePnr: e.target.value.toUpperCase() })} placeholder="EK4B8P" className="w-full rounded border border-slate-200 px-3 py-2 font-mono uppercase" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">E-Ticket #</label>
-                  <input value={editingBooking.ticketNumber || ''} onChange={(e) => setEditingBooking({ ...editingBooking, ticketNumber: e.target.value })} placeholder="176-2489103452" className="w-full rounded border border-slate-200 px-3 py-2 font-mono" />
+                  <label className="block font-semibold text-slate-600 mb-1">Combined E-Ticket #(s)</label>
+                  <input
+                    value={editingBooking.ticketNumber || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditingBooking((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              ticketNumber: val,
+                              passengers:
+                                prev.passengers && prev.passengers.length === 1
+                                  ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                                  : prev.passengers,
+                            }
+                          : prev,
+                      );
+                    }}
+                    placeholder="176-2489103452"
+                    className="w-full rounded border border-slate-200 px-3 py-2 font-mono"
+                  />
                 </div>
+                {(editingBooking.bookingType === 'flight' ||
+                  editingBooking.travelersCount > 1 ||
+                  (editingBooking.passengers?.length ?? 0) > 1) && (
+                  <div className="sm:col-span-3">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames
+                      travelersCount={editingBooking.travelersCount}
+                      passengers={editingBooking.passengers}
+                      customerName={editingBooking.customerName}
+                      sharedTicketNumber={editingBooking.ticketNumber}
+                      airlineHint={editingBooking.title}
+                      onChange={(nextPax, combined) =>
+                        setEditingBooking((prev) =>
+                          prev ? { ...prev, passengers: nextPax, ticketNumber: combined } : prev,
+                        )
+                      }
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">Travel / Check-In Date</label>
                   <FieldDatePicker
@@ -2726,11 +3708,44 @@ export function ManagerPortal() {
                 <MTILogo brandShortName={settings.brandShortName || 'MTI'} />
                 <span className="font-mono font-extrabold text-[#00026E]">{ticketBooking.bookingRef}</span>
               </div>
-              <div className="rounded-xl bg-[#F5F7FA] p-4 grid grid-cols-3 gap-2">
+              <div className="rounded-xl bg-[#F5F7FA] p-4 grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div><span className="text-[10px] text-slate-400 block">Reservation PNR</span><strong className="font-mono text-[#00026E]">{ticketBooking.reservationPnr || 'Pending'}</strong></div>
                 <div><span className="text-[10px] text-slate-400 block">Airline PNR</span><strong className="font-mono text-blue-700">{ticketBooking.airlinePnr || 'Pending'}</strong></div>
-                <div><span className="text-[10px] text-slate-400 block">E-Ticket #</span><strong className="font-mono text-emerald-700">{ticketBooking.ticketNumber || 'Pending'}</strong></div>
+                <div className="sm:col-span-2"><span className="text-[10px] text-slate-400 block">E-Ticket #(s)</span><strong className="font-mono text-emerald-700 break-all">{formatCombinedPassengerTickets(ticketBooking.passengers, ticketBooking.ticketNumber || '', 400) || 'Pending'}</strong></div>
               </div>
+              {ticketBooking.passengers && ticketBooking.passengers.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                  <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
+                    Per-Passenger Ticket Manifest (Shared PNR)
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-slate-50/60 text-slate-500">
+                        <tr>
+                          <th className="py-1.5 px-3">Traveler</th>
+                          <th className="py-1.5 px-3">Type</th>
+                          <th className="py-1.5 px-3">Passport</th>
+                          <th className="py-1.5 px-3">E-Ticket #</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ticketBooking.passengers.map((p, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 px-3 font-bold text-[#00026E]">
+                              {[p.title, p.firstName, p.lastName].filter(Boolean).join(' ')}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-600 font-semibold">{p.paxType}</td>
+                            <td className="py-1.5 px-3 font-mono text-slate-600">{p.passportNumber || 'N/A'}</td>
+                            <td className="py-1.5 px-3 font-mono font-extrabold text-emerald-700">
+                              {resolvePassengerTicketNumber(ticketBooking, idx, { forceShowUnmasked: true, fallback: 'Pending' })}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
               <AirlineVerificationPanel booking={ticketBooking} forceShowUnmasked compact />
               <div className="flex flex-wrap justify-end gap-2">
                 <button type="button" onClick={() => setTicketBooking(null)} className="rounded-lg border border-slate-300 px-4 py-2 font-bold cursor-pointer">Close</button>
@@ -2796,6 +3811,45 @@ export function ManagerPortal() {
             );
             void loadAll();
           }}
+        />
+
+        <PaymentSlipViewerModal
+          slip={
+            inspectingBookingSlip
+              ? ({
+                  title: `Booking Payment Slip (${inspectingBookingSlip.bookingRef})`,
+                  subtitle: `${inspectingBookingSlip.customerName} · ${inspectingBookingSlip.title}`,
+                  referenceCode: inspectingBookingSlip.bookingRef,
+                  paymentMethod: inspectingBookingSlip.paymentMethod,
+                  paymentTrxId:
+                    inspectingBookingSlip.paymentTrxId ||
+                    extractPaymentTransactionRef(inspectingBookingSlip.notes),
+                  slipDataUrl: inspectingBookingSlip.paymentSlipDataUrl,
+                  slipName: inspectingBookingSlip.paymentSlipName,
+                  amountLabel: formatPrice(inspectingBookingSlip.totalAmount, inspectingBookingSlip.currency),
+                  verificationStatus: getPaymentVerificationStatusMeta(inspectingBookingSlip).status,
+                  submittedBy: `${inspectingBookingSlip.customerName} (${inspectingBookingSlip.customerEmail})`,
+                  submittedAt: inspectingBookingSlip.paymentSubmittedAt,
+                  verifiedByEmail: inspectingBookingSlip.paymentVerifiedByEmail,
+                  verifiedAt: inspectingBookingSlip.paymentVerifiedAt,
+                  verificationNote: inspectingBookingSlip.paymentVerificationNote,
+                } satisfies PaymentSlipModalData)
+              : null
+          }
+          onClose={() => setInspectingBookingSlip(null)}
+          actionLoading={verifyingBookingId === inspectingBookingSlip?.id}
+          confirmLabel="Confirm Booking Payment"
+          rejectLabel="Reject Proof"
+          onConfirm={
+            inspectingBookingSlip && getPaymentVerificationStatusMeta(inspectingBookingSlip).isProcessing
+              ? () => void handleVerifyBookingProof(inspectingBookingSlip, 'confirm')
+              : undefined
+          }
+          onReject={
+            inspectingBookingSlip && getPaymentVerificationStatusMeta(inspectingBookingSlip).isProcessing
+              ? () => void handleVerifyBookingProof(inspectingBookingSlip, 'reject')
+              : undefined
+          }
         />
       </div>
     </div>

@@ -39,6 +39,25 @@ function pickDeliveryStatus(
   return r;
 }
 
+function pickVerificationStatus(
+  remoteStatus: Booking['paymentVerificationStatus'],
+  localStatus: Booking['paymentVerificationStatus'],
+  remotePaymentStatus: Booking['paymentStatus'],
+  preferLocal: boolean,
+): NonNullable<Booking['paymentVerificationStatus']> {
+  if (remotePaymentStatus === 'paid' && remoteStatus !== 'processing' && remoteStatus !== 'rejected') {
+    return 'confirmed';
+  }
+  const r = remoteStatus ?? 'none';
+  const l = localStatus ?? 'none';
+  if (r === 'confirmed' || r === 'rejected') {
+    return preferLocal && l === 'processing' ? l : r;
+  }
+  if (preferLocal && l !== 'none') return l;
+  if (r !== 'none') return r;
+  return l;
+}
+
 export function mergeRemoteAndLocalBookings(
   remote: Booking[],
   local: Booking[],
@@ -90,10 +109,35 @@ export function mergeRemoteAndLocalBookings(
         (!existing.ticketServiceStatus || existing.ticketServiceStatus === 'none')),
     );
 
+    const preferLocalProof = Boolean(
+      localNewerThanRemote ||
+      (toTimestampMs(l.paymentSubmittedAt) > toTimestampMs(existing.paymentVerifiedAt) &&
+        l.paymentVerificationStatus === 'processing' &&
+        existing.paymentStatus !== 'paid'),
+    );
+
+    const mergedPassengers = (() => {
+      const rPax = Array.isArray(existing.passengers) ? existing.passengers : [];
+      const lPax = Array.isArray(l.passengers) ? l.passengers : [];
+      if (rPax.length === 0 && lPax.length === 0) return undefined;
+      const base = localNewerThanRemote && lPax.length > 0 ? lPax : rPax.length > 0 ? rPax : lPax;
+      const other = localNewerThanRemote && lPax.length > 0 ? rPax : lPax;
+      return base.map((p, idx) => {
+        const alt = other[idx];
+        const tkt = pickDeskString(existing.passengers?.[idx]?.ticketNumber, l.passengers?.[idx]?.ticketNumber, localNewerThanRemote);
+        return {
+          ...alt,
+          ...p,
+          ...(tkt ? { ticketNumber: tkt } : {}),
+        };
+      });
+    })();
+
     const mergedPnrFields: Partial<Booking> = {
       reservationPnr: pickDeskString(existing.reservationPnr, l.reservationPnr, localNewerThanRemote),
       airlinePnr: pickDeskString(existing.airlinePnr, l.airlinePnr, localNewerThanRemote),
       ticketNumber: pickDeskString(existing.ticketNumber, l.ticketNumber, localNewerThanRemote),
+      ...(mergedPassengers ? { passengers: mergedPassengers } : {}),
       externalRef: pickDeskString(existing.externalRef, l.externalRef, localNewerThanRemote),
       airlineManageUrl: pickDeskString(existing.airlineManageUrl, l.airlineManageUrl, localNewerThanRemote),
       airlineTicketUrl: pickDeskString(existing.airlineTicketUrl, l.airlineTicketUrl, localNewerThanRemote),
@@ -103,6 +147,20 @@ export function mergeRemoteAndLocalBookings(
         l.ticketDeliveryStatus,
         localNewerThanRemote,
       ),
+      paymentTrxId: pickDeskString(existing.paymentTrxId, l.paymentTrxId, preferLocalProof),
+      paymentSlipDataUrl: pickDeskString(existing.paymentSlipDataUrl, l.paymentSlipDataUrl, preferLocalProof),
+      paymentSlipName: pickDeskString(existing.paymentSlipName, l.paymentSlipName, preferLocalProof),
+      paymentSubmittedAt: pickDeskString(existing.paymentSubmittedAt, l.paymentSubmittedAt, preferLocalProof),
+      paymentVerificationStatus: pickVerificationStatus(
+        existing.paymentVerificationStatus,
+        l.paymentVerificationStatus,
+        existing.paymentStatus,
+        preferLocalProof,
+      ),
+      paymentVerifiedAt: pickDeskString(existing.paymentVerifiedAt, l.paymentVerifiedAt, false),
+      paymentVerifiedByUid: pickDeskString(existing.paymentVerifiedByUid, l.paymentVerifiedByUid, false),
+      paymentVerifiedByEmail: pickDeskString(existing.paymentVerifiedByEmail, l.paymentVerifiedByEmail, false),
+      paymentVerificationNote: pickDeskString(existing.paymentVerificationNote, l.paymentVerificationNote, false),
       checkInDate: pickDeskString(existing.checkInDate, l.checkInDate, localNewerThanRemote || preferLocalSvc) || existing.checkInDate,
       checkOutDate: pickDeskString(existing.checkOutDate, l.checkOutDate, localNewerThanRemote || preferLocalSvc),
       ticketServiceType: preferLocalSvc
@@ -171,11 +229,20 @@ export function mergeRemoteAndLocalBookings(
       });
       continue;
     }
+    if (existing.paymentVerificationStatus === 'rejected') {
+      byKey.set(existingKey, {
+        ...existing,
+        ...mergedPnrFields,
+        paymentStatus: 'unpaid',
+      });
+      continue;
+    }
     if (l.paymentStatus === 'paid') {
       byKey.set(existingKey, {
         ...existing,
         ...mergedPnrFields,
         paymentStatus: 'paid',
+        paymentVerificationStatus: 'confirmed',
         status: existing.status === 'pending' ? 'confirmed' : existing.status,
         paymentMethod: existing.paymentMethod || l.paymentMethod,
         notes: existing.notes || l.notes,
@@ -190,6 +257,7 @@ export function mergeRemoteAndLocalBookings(
     byKey.set(existingKey, {
       ...existing,
       ...mergedPnrFields,
+      paymentMethod: preferLocalProof ? (l.paymentMethod || existing.paymentMethod) : (existing.paymentMethod || l.paymentMethod),
     });
   }
 

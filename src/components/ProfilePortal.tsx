@@ -9,10 +9,12 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  Clock,
   Compass,
   Crown,
   Download,
   Edit3,
+  Eye,
   FileCheck2,
   FileText,
   Gift,
@@ -43,16 +45,21 @@ import { useAuth } from '../context/AuthContext.tsx';
 import {
   canCancelBooking,
   canRequestTicketService,
+  extractPaymentReference,
+  extractPaymentTransactionRef,
   filterWalletTransactionsForAccount,
   formatUserFacingError,
   getCustomerTicketDisplay,
+  getPaymentVerificationStatusMeta,
   getTicketServiceSummaryMeta,
+  resolvePassengerTicketNumber,
   sanitizeSavedTravelerPayload,
 } from '../lib/businessLogic.ts';
 import { downloadETicketPdf } from '../lib/eticketPdf.ts';
 import { triggerSmartPrint } from '../lib/pdfDelivery.ts';
 import { downloadPaymentReceiptPdf } from '../lib/receiptPdf.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveAuthToken, getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
+import { loadLocalBookingsForUser, mergeRemoteAndLocalBookings, upsertLocalBooking } from '../lib/localBookings.ts';
 import {
   createReviewDoc,
   deleteReviewDoc,
@@ -67,7 +74,6 @@ import {
   saveTravelerDoc,
   updateOwnProfile,
 } from '../lib/firestoreService.ts';
-import { loadLocalBookingsForUser, mergeRemoteAndLocalBookings, upsertLocalBooking } from '../lib/localBookings.ts';
 import {
   CUSTOM_PROFILE_THEMES,
   loadActiveCustomProfileId,
@@ -98,6 +104,7 @@ import { AirlineVerificationPanel } from './AirlineVerificationPanel.tsx';
 import { applyMotionMode, getMotionMode, InlineSpinner, type MotionMode } from './BrandEmblems.tsx';
 import { PaymentLogo, type PaymentBrandId } from './PaymentLogos.tsx';
 import { PaymentReceiptModal } from './PaymentReceiptModal.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 import { CancelPendingBookingModal, TicketAfterSalesModal } from './TicketAfterSalesModal.tsx';
 import type { ProfileSection } from './TopNav.tsx';
 
@@ -181,8 +188,12 @@ export function ProfilePortal({
     resendVerification,
     signOut,
   } = useAuth();
+  const activeAuthUser = getActiveClientUser();
   const isActuallyVerified = Boolean(
-    emailVerified || auth.currentUser?.emailVerified || firebaseUser?.emailVerified,
+    emailVerified ||
+      activeAuthUser?.emailVerified ||
+      firebaseUser?.emailVerified ||
+      isServerAuthUid(firebaseUser?.uid),
   );
 
   const [section, setSection] = useState<ProfileSection>(initialSection);
@@ -297,6 +308,7 @@ export function ProfilePortal({
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
   const [afterSalesTarget, setAfterSalesTarget] = useState<Booking | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<Booking | null>(null);
+  const [slipViewerData, setSlipViewerData] = useState<PaymentSlipModalData | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
@@ -505,7 +517,9 @@ export function ProfilePortal({
     try {
       const dataUrl = await resizeImageFileToSquareDataUrl(file, 256);
       if (firebaseUser && !isLocalSession) {
-        const token = await (auth.currentUser ?? firebaseUser).getIdToken(true);
+        const token =
+          (await getActiveAuthToken(true)) ||
+          (await (getActiveClientUser() ?? firebaseUser).getIdToken(true));
         const res = await fetch('/api/profile/avatar', {
           method: 'POST',
           headers: {
@@ -620,8 +634,11 @@ export function ProfilePortal({
     }
     setSavingTraveler(true);
     try {
+      const currentActive = getActiveClientUser();
       const canCloudWrite = Boolean(
-        !isLocalSession && firebaseUser && (isActuallyVerified || auth.currentUser?.emailVerified),
+        !isLocalSession &&
+          firebaseUser &&
+          (isActuallyVerified || currentActive?.emailVerified || isServerAuthUid(firebaseUser.uid)),
       );
       const cleanId = editingTravelerId || makeSafeId('trv');
       const resolvedLabel =
@@ -639,7 +656,7 @@ export function ProfilePortal({
       };
 
       if (canCloudWrite && firebaseUser) {
-        await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+        await (currentActive ?? firebaseUser).getIdToken(true).catch(() => undefined);
         const savedId = await saveTravelerDoc(firebaseUser.uid, {
           ...payloadInput,
           id: editingTravelerId || undefined,
@@ -741,7 +758,7 @@ export function ProfilePortal({
       if (editingTravelerId === profileId) {
         resetCustomProfileForm();
       }
-      if (firebaseUser && (isActuallyVerified || auth.currentUser?.emailVerified)) {
+      if (firebaseUser && (isActuallyVerified || getActiveClientUser()?.emailVerified || isServerAuthUid(firebaseUser.uid))) {
         await deleteTravelerDoc(firebaseUser.uid, profileId).catch(() => undefined);
       }
       setTravelers((prev) => prev.filter((item) => item.id !== profileId));
@@ -796,14 +813,15 @@ export function ProfilePortal({
       onOpenAuth();
       return;
     }
-    if (!isActuallyVerified || !auth.currentUser?.emailVerified) {
+    const currentActive = getActiveClientUser() ?? firebaseUser;
+    if (!isActuallyVerified && !currentActive?.emailVerified && !isServerAuthUid(currentActive?.uid)) {
       const ok = await refreshProfile().catch(() => false);
-      if (!ok && !auth.currentUser?.emailVerified) {
+      if (!ok && !getActiveClientUser()?.emailVerified) {
         setActionError('Please verify your email address before publishing a review.');
         return;
       }
     }
-    await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+    await currentActive.getIdToken(true).catch(() => undefined);
     if (revTarget.trim().length < 2 || revComment.trim().length < 2) {
       setActionError('Please enter a property/airline name and a short comment.');
       return;
@@ -965,13 +983,20 @@ export function ProfilePortal({
                       {filteredBookings.map((b) => {
                         const ticketInfo = getCustomerTicketDisplay(b);
                         const afterSales = getTicketServiceSummaryMeta(b);
+                        const verifyMeta = getPaymentVerificationStatusMeta(b);
+                        const rowTrx = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
                         return (
                           <tr key={b.id} className="hover:bg-slate-50/70">
                             <td className="py-3.5 px-4 font-mono whitespace-nowrap">
                               <div className="font-extrabold text-[#00026E]">{b.bookingRef}</div>
                               {ticketInfo.isReady && (
-                                <div className="text-[11px] text-emerald-700 font-semibold">
+                                <div className="text-[11px] text-emerald-700 font-semibold max-w-[230px] whitespace-normal break-all">
                                   {ticketInfo.airlinePnr} · {ticketInfo.ticketNumber}
+                                </div>
+                              )}
+                              {rowTrx && (
+                                <div className="text-[10px] text-indigo-700 font-semibold">
+                                  TrxID: {rowTrx}
                                 </div>
                               )}
                             </td>
@@ -994,6 +1019,11 @@ export function ProfilePortal({
                               }`}>
                                 {b.status} · {b.paymentStatus}
                               </span>
+                              {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                                <div className={`mt-1 inline-block ml-1 px-2 py-0.5 rounded border text-[10px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                  {verifyMeta.label}
+                                </div>
+                              )}
                               {afterSales && (
                                 <div className={`mt-1 inline-block px-2 py-0.5 rounded border text-[10px] font-extrabold ${afterSales.badgeClass}`}>
                                   {afterSales.shortTypeLabel}: {afterSales.statusLabel}
@@ -1005,6 +1035,32 @@ export function ProfilePortal({
                             </td>
                             <td className="py-3.5 px-4 text-right whitespace-nowrap">
                               <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSlipViewerData({
+                                        title: `Payment Proof · ${b.bookingRef}`,
+                                        subtitle: b.title,
+                                        referenceCode: b.bookingRef,
+                                        paymentMethod: b.paymentMethod,
+                                        paymentTrxId: rowTrx || extractPaymentReference(b.paymentMethod, b.paymentTrxId),
+                                        slipDataUrl: b.paymentSlipDataUrl,
+                                        slipName: b.paymentSlipName,
+                                        amountLabel: formatPrice(b.totalAmount, b.currency),
+                                        verificationStatus: verifyMeta.status,
+                                        submittedBy: b.customerEmail,
+                                        submittedAt: b.paymentSubmittedAt,
+                                        verifiedByEmail: b.paymentVerifiedByEmail,
+                                        verifiedAt: b.paymentVerifiedAt,
+                                        verificationNote: b.paymentVerificationNote,
+                                      })
+                                    }
+                                    className="px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 text-[#00026E] font-bold cursor-pointer inline-flex items-center gap-1"
+                                  >
+                                    <Eye className="h-3 w-3" /> Slip
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => setReceiptTarget(b)}
@@ -1037,7 +1093,7 @@ export function ProfilePortal({
                                       onClick={() => onPayBooking(b)}
                                       className="mti-btn-colorful px-3 py-1.5 rounded-md font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
                                     >
-                                      Pay
+                                      {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update Proof' : 'Pay'}
                                     </button>
                                   </>
                                 )}
@@ -1163,8 +1219,10 @@ export function ProfilePortal({
                                 <span className="font-mono font-extrabold text-[#00026E]">{ticketInfo.airlinePnr}</span>
                               </span>
                               <span className="border-l border-slate-200 pl-2">
-                                <span className="text-slate-400 font-semibold">E-Ticket #:</span>{' '}
-                                <span className="font-mono font-extrabold text-emerald-700">{ticketInfo.ticketNumber}</span>
+                                <span className="text-slate-400 font-semibold">
+                                  {b.passengers && b.passengers.length > 1 ? `E-Tickets (${b.passengers.length}):` : 'E-Ticket #:'}
+                                </span>{' '}
+                                <span className="font-mono font-extrabold text-emerald-700 break-all">{ticketInfo.ticketNumber}</span>
                               </span>
                             </div>
                           ) : (
@@ -1184,12 +1242,42 @@ export function ProfilePortal({
                           {b.notes && (
                             <p className="mt-1.5 text-[11px] text-slate-500 line-clamp-1">{b.notes}</p>
                           )}
-                          {b.paymentMethod && (
-                            <div className="mt-2 flex items-center gap-2">
-                              <PaymentLogo id={resolvePaymentBrand(b.paymentMethod)} size="sm" />
-                              <span className="text-[11px] font-semibold text-slate-600">{b.paymentMethod}</span>
-                            </div>
-                          )}
+                          {(() => {
+                            const verifyMeta = getPaymentVerificationStatusMeta(b);
+                            const cardTrx = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                            return (
+                              <>
+                                {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                                  <div
+                                    className={`mt-2 rounded-lg border px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${
+                                      verifyMeta.isRejected
+                                        ? 'border-rose-300 bg-rose-50 text-rose-900'
+                                        : 'mti-processing-banner border-amber-300 text-amber-950'
+                                    }`}
+                                  >
+                                    <span>
+                                      <strong>{verifyMeta.label}:</strong>{' '}
+                                      {verifyMeta.isRejected
+                                        ? b.paymentVerificationNote || 'Please verify TrxID & slip and resubmit.'
+                                        : 'Submitted for Admin / Manager / Staff confirmation.'}
+                                    </span>
+                                    {cardTrx && (
+                                      <span className="font-mono font-extrabold text-[#00026E]">TrxID: {cardTrx}</span>
+                                    )}
+                                  </div>
+                                )}
+                                {b.paymentMethod && (
+                                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                                    <PaymentLogo id={resolvePaymentBrand(b.paymentMethod)} size="sm" />
+                                    <span className="text-[11px] font-semibold text-slate-600">{b.paymentMethod}</span>
+                                    {cardTrx && !verifyMeta.isProcessing && !verifyMeta.isRejected && (
+                                      <span className="font-mono text-[10px] font-bold text-indigo-700">· TrxID: {cardTrx}</span>
+                                    )}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
 
@@ -1202,6 +1290,34 @@ export function ProfilePortal({
                             {formatPrice(b.totalAmount, b.currency)}
                           </span>
                         </div>
+                        {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const verifyMeta = getPaymentVerificationStatusMeta(b);
+                              const cardTrx = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                              setSlipViewerData({
+                                title: `Payment Proof · ${b.bookingRef}`,
+                                subtitle: b.title,
+                                referenceCode: b.bookingRef,
+                                paymentMethod: b.paymentMethod,
+                                paymentTrxId: cardTrx || extractPaymentReference(b.paymentMethod, b.paymentTrxId),
+                                slipDataUrl: b.paymentSlipDataUrl,
+                                slipName: b.paymentSlipName,
+                                amountLabel: formatPrice(b.totalAmount, b.currency),
+                                verificationStatus: verifyMeta.status,
+                                submittedBy: b.customerEmail,
+                                submittedAt: b.paymentSubmittedAt,
+                                verifiedByEmail: b.paymentVerifiedByEmail,
+                                verifiedAt: b.paymentVerifiedAt,
+                                verificationNote: b.paymentVerificationNote,
+                              });
+                            }}
+                            className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 text-xs font-bold text-[#00026E] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Eye className="h-3.5 w-3.5" /> View Slip
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
@@ -1254,28 +1370,31 @@ export function ProfilePortal({
                         >
                           <Printer className="h-3.5 w-3.5" /> Details
                         </button>
-                        {b.paymentStatus === 'unpaid' && b.status === 'pending' && (
-                          <>
-                            {firebaseUser && walletBalance + 0.02 >= b.totalAmount && (
+                        {b.paymentStatus === 'unpaid' && b.status === 'pending' && (() => {
+                          const verifyMeta = getPaymentVerificationStatusMeta(b);
+                          return (
+                            <>
+                              {firebaseUser && walletBalance + 0.02 >= b.totalAmount && (
+                                <button
+                                  type="button"
+                                  disabled={payingWalletId === b.id}
+                                  onClick={() => void handlePayBookingWithMainBalance(b)}
+                                  className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-extrabold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                                >
+                                  <Wallet className="h-3.5 w-3.5" />
+                                  {payingWalletId === b.id ? 'Issuing...' : 'Pay with Main Balance'}
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                disabled={payingWalletId === b.id}
-                                onClick={() => void handlePayBookingWithMainBalance(b)}
-                                className="rounded-lg bg-emerald-600 hover:bg-emerald-700 px-3 py-1.5 text-xs font-extrabold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                                onClick={() => onPayBooking(b)}
+                                className="mti-btn-colorful rounded-lg px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
                               >
-                                <Wallet className="h-3.5 w-3.5" />
-                                {payingWalletId === b.id ? 'Issuing...' : 'Pay with Main Balance'}
+                                {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update Proof' : 'Pay Now'}
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onPayBooking(b)}
-                              className="mti-btn-colorful rounded-lg px-3.5 py-1.5 text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
-                            >
-                              Pay Now
-                            </button>
-                          </>
-                        )}
+                            </>
+                          );
+                        })()}
                         {canCancelBooking(b) && (
                           <button
                             type="button"
@@ -1722,6 +1841,20 @@ export function ProfilePortal({
                           </div>
                         )}
 
+                        {walletTxs.some((tx) => tx.type === 'deposit' && tx.status === 'pending') && (
+                          <div className="mti-processing-banner rounded-xl border border-amber-300 p-4 space-y-2">
+                            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-950">
+                              <Clock className="h-4 w-4 text-amber-700 shrink-0" />
+                              <span>
+                                Advance Deposit(s) in Processing — Balance credits only after Admin or Manager verification
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-amber-900/90">
+                              Your submitted TrxID &amp; payment slip are queued for review. Once confirmed, the deposit is automatically credited to your Main Balance above.
+                            </p>
+                          </div>
+                        )}
+
                         {bookings.filter((b) => b.status === 'pending' && b.paymentStatus === 'unpaid').length > 0 && (
                           <div className="rounded-xl bg-amber-50/80 border border-amber-200 p-4 space-y-2.5">
                             <p className="text-xs font-extrabold text-[#00026E]">
@@ -1807,13 +1940,16 @@ export function ProfilePortal({
                                 <tr className="border-b border-slate-200 text-slate-500 font-bold">
                                   <th className="py-2.5 px-3">Date &amp; Ref</th>
                                   <th className="py-2.5 px-3">Type</th>
-                                  <th className="py-2.5 px-3">Channel / Note</th>
+                                  <th className="py-2.5 px-3">Channel / Proof</th>
                                   <th className="py-2.5 px-3 text-right">Amount</th>
                                   <th className="py-2.5 px-3 text-right">Balance</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
                                 {walletTxs.map((tx) => {
+                                  const txStatus = tx.status ?? 'completed';
+                                  const isPendingTx = txStatus === 'pending';
+                                  const isRejectedTx = txStatus === 'rejected';
                                   const isCredit =
                                     tx.type === 'deposit' ||
                                     tx.type === 'refund_credit' ||
@@ -1841,36 +1977,93 @@ export function ProfilePortal({
                                         </span>
                                       </td>
                                       <td className="py-3 px-3 whitespace-nowrap">
-                                        <span
-                                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
-                                            tx.type === 'refund_credit'
-                                              ? 'bg-emerald-100 text-emerald-800'
-                                              : tx.type === 'deposit'
-                                                ? 'bg-blue-100 text-blue-800'
-                                                : tx.type === 'booking_payment'
-                                                  ? 'bg-amber-100 text-amber-800'
-                                                  : 'bg-indigo-100 text-indigo-800'
-                                          }`}
-                                        >
-                                          {typeLabel}
-                                        </span>
+                                        <div className="flex flex-col items-start gap-1">
+                                          <span
+                                            className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-extrabold uppercase ${
+                                              tx.type === 'refund_credit'
+                                                ? 'bg-emerald-100 text-emerald-800'
+                                                : tx.type === 'deposit'
+                                                  ? 'bg-blue-100 text-blue-800'
+                                                  : tx.type === 'booking_payment'
+                                                    ? 'bg-amber-100 text-amber-800'
+                                                    : 'bg-indigo-100 text-indigo-800'
+                                            }`}
+                                          >
+                                            {typeLabel}
+                                          </span>
+                                          {tx.type === 'deposit' && (
+                                            <span
+                                              className={`inline-block rounded px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${
+                                                isPendingTx
+                                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                                  : isRejectedTx
+                                                    ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                                                    : 'bg-emerald-100 text-emerald-800'
+                                              }`}
+                                            >
+                                              {isPendingTx ? 'Processing Review' : isRejectedTx ? 'Rejected' : 'Confirmed'}
+                                            </span>
+                                          )}
+                                        </div>
                                       </td>
                                       <td className="py-3 px-3">
                                         <p className="font-semibold text-slate-800">{tx.note || tx.paymentMethod || '-'}</p>
+                                        {tx.paymentTrxId && (
+                                          <p className="text-[10px] font-mono font-bold text-indigo-700">TrxID: {tx.paymentTrxId}</p>
+                                        )}
                                         {tx.bookingRef && (
                                           <p className="text-[10px] font-mono text-indigo-700">Ref: {tx.bookingRef}</p>
+                                        )}
+                                        {tx.reviewNote && (
+                                          <p className="text-[10px] text-slate-600 mt-0.5">Desk: {tx.reviewNote}</p>
+                                        )}
+                                        {(tx.paymentSlipDataUrl || tx.paymentTrxId) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSlipViewerData({
+                                                title: `Deposit Proof · ${tx.id.toUpperCase()}`,
+                                                subtitle: tx.paymentMethod || 'Advance Deposit',
+                                                referenceCode: tx.id.toUpperCase(),
+                                                paymentMethod: tx.paymentMethod,
+                                                paymentTrxId: tx.paymentTrxId || tx.paymentRef,
+                                                slipDataUrl: tx.paymentSlipDataUrl,
+                                                slipName: tx.paymentSlipName,
+                                                amountLabel: formatPrice(tx.amount),
+                                                verificationStatus: txStatus,
+                                                submittedBy: tx.userEmail,
+                                                submittedAt: typeof tx.createdAt === 'string' ? tx.createdAt : undefined,
+                                                verifiedByEmail: tx.reviewedByEmail,
+                                                verifiedAt: tx.reviewedAt,
+                                                verificationNote: tx.reviewNote,
+                                              })
+                                            }
+                                            className="mt-1 inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-[#00026E] cursor-pointer"
+                                          >
+                                            <Eye className="h-3 w-3" /> View Slip
+                                          </button>
                                         )}
                                       </td>
                                       <td
                                         className={`py-3 px-3 text-right font-mono font-extrabold whitespace-nowrap ${
-                                          isCredit ? 'text-emerald-700' : 'text-rose-700'
+                                          isPendingTx
+                                            ? 'text-amber-700'
+                                            : isRejectedTx
+                                              ? 'text-slate-400 line-through'
+                                              : isCredit
+                                                ? 'text-emerald-700'
+                                                : 'text-rose-700'
                                         }`}
                                       >
                                         {isCredit ? '+' : '-'}
                                         {formatPrice(tx.amount)}
                                       </td>
                                       <td className="py-3 px-3 text-right font-mono font-bold text-[#00026E] whitespace-nowrap">
-                                        {formatPrice(tx.balanceAfter)}
+                                        {isPendingTx ? (
+                                          <span className="text-[11px] font-bold text-amber-800">Held / Pending</span>
+                                        ) : (
+                                          formatPrice(tx.balanceAfter)
+                                        )}
                                       </td>
                                     </tr>
                                   );
@@ -3165,6 +3358,47 @@ export function ProfilePortal({
                   />
                 )}
 
+                {invoiceBooking.passengers && invoiceBooking.passengers.length > 0 && (
+                  <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                    <div className="bg-slate-50 px-3.5 py-2 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
+                      Passenger Manifest &amp; E-Ticket Assignment ({invoiceBooking.passengers.length})
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-[11px] text-left">
+                        <thead className="bg-slate-50/70 text-slate-500">
+                          <tr>
+                            <th className="py-2 px-3">Traveler</th>
+                            <th className="py-2 px-3">Type</th>
+                            <th className="py-2 px-3">Passport / ID</th>
+                            <th className="py-2 px-3">E-Ticket #</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {invoiceBooking.passengers.map((p, idx) => {
+                            const paxTkt = resolvePassengerTicketNumber(invoiceBooking, idx, { fallback: '' });
+                            return (
+                              <tr key={idx}>
+                                <td className="py-2 px-3 font-bold text-[#00026E]">
+                                  {[p.title, p.firstName, p.lastName].filter(Boolean).join(' ')}
+                                </td>
+                                <td className="py-2 px-3 text-slate-600 font-semibold">{p.paxType}</td>
+                                <td className="py-2 px-3 font-mono text-slate-600">{p.passportNumber || 'N/A'}</td>
+                                <td className="py-2 px-3 font-mono">
+                                  {modalTicket.isReady && paxTkt ? (
+                                    <span className="font-extrabold text-emerald-700">{paxTkt}</span>
+                                  ) : (
+                                    <span className="font-semibold text-amber-700">Pending Issuance</span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="rounded-xl bg-[#F5F7FA] border border-slate-200 p-4 space-y-1.5">
                     <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Itinerary &amp; Schedule</p>
@@ -3311,6 +3545,11 @@ export function ProfilePortal({
         formatPrice={formatPrice}
         onClose={() => setReceiptTarget(null)}
         onPayNow={(bk) => onPayBooking(bk)}
+      />
+
+      <PaymentSlipViewerModal
+        slip={slipViewerData}
+        onClose={() => setSlipViewerData(null)}
       />
     </div>
   );

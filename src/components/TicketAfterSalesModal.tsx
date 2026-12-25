@@ -23,7 +23,7 @@ import {
 import { resolveAirlineCodeForBooking } from '../lib/iataDirectory.ts';
 import { cancelBookingCustomer, submitTicketServiceRequestCustomer } from '../lib/firestoreService.ts';
 import { updateLocalBooking } from '../lib/localBookings.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import type { Booking, TicketServiceType } from '../lib/types.ts';
 import { AirlineLogo } from './AirlineLogo.tsx';
 import { FieldDatePicker } from './AnimatedFormControls.tsx';
@@ -559,7 +559,12 @@ export function CancelPendingBookingModal({
         notes: mergedCancelNotes,
       }, booking.bookingRef);
 
-      if (auth.currentUser?.emailVerified && !booking.id.startsWith('bk_local_')) {
+      const activeUser = getActiveClientUser();
+      if (
+        activeUser &&
+        (activeUser.emailVerified || isServerAuthUid(activeUser.uid)) &&
+        !booking.id.startsWith('bk_local_')
+      ) {
         await cancelBookingCustomer(booking.id, reasonText).catch(() => undefined);
       }
       onCancelled(updated);

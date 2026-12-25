@@ -26,21 +26,36 @@ export function buildInitialPassengerList(params: {
   count: number;
   adults?: number;
   children?: number;
+  infants?: number;
   userProfile?: UserProfile | null;
   fallbackEmailName?: string;
 }): BookingPassenger[] {
-  const total = Math.max(1, Math.min(20, params.count || 1));
-  const adults = Math.max(1, params.adults ?? total);
+  const adults = Math.max(1, Math.min(20, Math.floor(params.adults ?? params.count ?? 1)));
+  const children = Math.max(0, Math.min(20, Math.floor(params.children ?? 0)));
+  const infants = Math.max(0, Math.min(adults, Math.floor(params.infants ?? 0)));
+  const explicitSum =
+    params.adults !== undefined || params.children !== undefined || params.infants !== undefined
+      ? adults + children + infants
+      : 0;
+  const total = Math.max(1, Math.min(20, explicitSum > 0 ? Math.max(params.count || 0, explicitSum) : params.count || 1));
   const nameParts = (params.userProfile?.displayName || params.fallbackEmailName || '')
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  const firstDefault = params.userProfile?.firstName || nameParts[0] || '';
-  const lastDefault = params.userProfile?.lastName || nameParts.slice(1).join(' ') || '';
+  const firstDefault = (params.userProfile?.firstName || nameParts[0] || '').toUpperCase();
+  const lastDefault = (params.userProfile?.lastName || nameParts.slice(1).join(' ') || '').toUpperCase();
 
   return Array.from({ length: total }, (_, idx): BookingPassenger => {
-    const paxType: BookingPassenger['paxType'] = idx < adults ? 'ADULT' : 'CHILD';
-    const defaultTitle: BookingPassenger['title'] = paxType === 'CHILD' ? 'MSTR.' : 'MR.';
+    const paxType: BookingPassenger['paxType'] =
+      idx < adults
+        ? 'ADULT'
+        : idx < adults + children
+          ? 'CHILD'
+          : idx < adults + children + infants
+            ? 'INFANT'
+            : 'CHILD';
+    const defaultTitle: BookingPassenger['title'] =
+      paxType === 'INFANT' || paxType === 'CHILD' ? 'MSTR.' : 'MR.';
     if (idx === 0) {
       return {
         title: defaultTitle,
@@ -50,7 +65,7 @@ export function buildInitialPassengerList(params: {
         dob: params.userProfile?.dob || '',
         gender: params.userProfile?.gender || 'Male',
         nationality: params.userProfile?.nationality || 'Bangladesh',
-        passportNumber: params.userProfile?.passportNumber || '',
+        passportNumber: (params.userProfile?.passportNumber || '').toUpperCase(),
         passportExpiry: params.userProfile?.passportExpiry || '',
         passportCountry: params.userProfile?.passportCountry || params.userProfile?.nationality || 'Bangladesh',
         frequentFlyer: params.userProfile?.frequentFlyer || '',
@@ -80,16 +95,27 @@ export function resizePassengerList(
   current: BookingPassenger[],
   targetCount: number,
   adultsCount?: number,
+  childrenCount?: number,
+  infantsCount?: number,
 ): BookingPassenger[] {
-  const total = Math.max(1, Math.min(20, targetCount || 1));
-  const adults = Math.max(1, adultsCount ?? total);
+  const adults = Math.max(1, Math.min(20, adultsCount ?? targetCount));
+  const children = Math.max(0, Math.min(20, childrenCount ?? 0));
+  const infants = Math.max(0, Math.min(adults, infantsCount ?? 0));
+  const total = Math.max(1, Math.min(20, targetCount || adults + children + infants || 1));
   if (current.length === total) return current;
   if (current.length > total) return current.slice(0, total);
   const next = current.slice();
   for (let i = current.length; i < total; i++) {
-    const paxType: BookingPassenger['paxType'] = i < adults ? 'ADULT' : 'CHILD';
+    const paxType: BookingPassenger['paxType'] =
+      i < adults
+        ? 'ADULT'
+        : i < adults + children
+          ? 'CHILD'
+          : i < adults + children + infants
+            ? 'INFANT'
+            : 'CHILD';
     next.push({
-      title: paxType === 'CHILD' ? 'MSTR.' : 'MR.',
+      title: paxType === 'INFANT' || paxType === 'CHILD' ? 'MSTR.' : 'MR.',
       paxType,
       firstName: '',
       lastName: '',
@@ -217,26 +243,61 @@ export function PassengerManifestForm({
     <div className="space-y-4">
       {passengers.map((p, idx) => {
         const nearExpiry = isPassportNearExpiry(p.passportExpiry, travelDate);
+        const isInfant = p.paxType === 'INFANT';
+        const isChild = p.paxType === 'CHILD';
         return (
           <div
             key={`pax_${idx}`}
             style={{ animationDelay: `${Math.min(idx, 5) * 45}ms` }}
-            className={`mti-panel-enter mti-fare-list-bg rounded-2xl border border-indigo-200/80 ${
-              compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'
-            } space-y-4 shadow-2xs`}
+            className={`mti-panel-enter mti-fare-list-bg rounded-2xl border ${
+              isInfant
+                ? 'border-sky-300 ring-1 ring-sky-200/70'
+                : isChild
+                  ? 'border-teal-300/90'
+                  : 'border-indigo-200/80'
+            } ${compact ? 'p-3.5 sm:p-4' : 'p-4 sm:p-5'} space-y-4 shadow-2xs`}
           >
             {/* Card Header with Animated Pax Type & Saved Traveler Selectors */}
             <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 border-b border-indigo-200/70">
               <div className="flex items-center gap-2.5">
-                <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-gradient-to-br from-[#00026E] to-blue-700 text-xs font-extrabold text-[#FCCD03] shadow-xs">
-                  {idx + 1}
+                <span
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-xs font-extrabold shadow-xs ${
+                    isInfant
+                      ? 'bg-gradient-to-br from-sky-500 to-cyan-600 text-white'
+                      : isChild
+                        ? 'bg-gradient-to-br from-teal-500 to-emerald-600 text-white'
+                        : 'bg-gradient-to-br from-[#00026E] to-blue-700 text-[#FCCD03]'
+                  }`}
+                >
+                  {isInfant ? <Baby className="h-4 w-4" /> : idx + 1}
                 </span>
                 <div>
-                  <p className="text-xs font-extrabold text-[#00026E]">
-                    {idx === 0 ? 'Primary Traveler / Lead Passenger' : `Co-Traveler ${idx + 1}`}
+                  <p className="text-xs font-extrabold text-[#00026E] flex items-center gap-1.5 flex-wrap">
+                    <span>
+                      {idx === 0
+                        ? 'Primary Traveler / Lead Passenger'
+                        : isInfant
+                          ? `Infant ${idx + 1} (On Lap)`
+                          : isChild
+                            ? `Child Traveler ${idx + 1}`
+                            : `Adult Traveler ${idx + 1}`}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold tracking-wide ${
+                        isInfant
+                          ? 'bg-sky-100 text-sky-800 border border-sky-200'
+                          : isChild
+                            ? 'bg-teal-100 text-teal-800 border border-teal-200'
+                            : 'bg-blue-100 text-[#00026E] border border-blue-200'
+                      }`}
+                    >
+                      {isInfant ? 'INF · <2 YRS' : isChild ? 'CHD · 2–11 YRS' : 'ADT · 12+ YRS'}
+                    </span>
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    Enter exact name and ID details matching passport or NID
+                    {isInfant
+                      ? 'Travels on an accompanying adult’s lap (names auto-format in CAPITAL LETTERS)'
+                      : 'Enter exact name matching passport or NID (auto-formats in CAPITAL LETTERS)'}
                   </p>
                 </div>
               </div>
@@ -268,11 +329,11 @@ export function PassengerManifestForm({
                         if (chosen) {
                           updateAt(idx, {
                             title: chosen.title,
-                            firstName: chosen.firstName,
-                            lastName: chosen.lastName,
+                            firstName: (chosen.firstName || '').toUpperCase(),
+                            lastName: (chosen.lastName || '').toUpperCase(),
                             dob: chosen.dob || p.dob || '',
                             nationality: chosen.nationality || p.nationality || 'Bangladesh',
-                            passportNumber: chosen.passportNumber || '',
+                            passportNumber: (chosen.passportNumber || '').toUpperCase(),
                             passportExpiry: chosen.passportExpiry || '',
                             passportCountry: chosen.nationality || p.passportCountry || 'Bangladesh',
                             frequentFlyer: chosen.frequentFlyer || '',
@@ -312,9 +373,11 @@ export function PassengerManifestForm({
                     type="text"
                     required
                     value={p.firstName}
-                    onChange={(e) => updateAt(idx, { firstName: e.target.value })}
-                    placeholder="As on Passport / NID"
-                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                    onChange={(e) => updateAt(idx, { firstName: e.target.value.toUpperCase() })}
+                    placeholder="E.G. MOHAMMAD RAHIM"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-bold uppercase tracking-wide text-[#00026E] placeholder:font-normal placeholder:tracking-normal focus:outline-none"
                   />
                 </div>
               </div>
@@ -329,9 +392,11 @@ export function PassengerManifestForm({
                     type="text"
                     required
                     value={p.lastName}
-                    onChange={(e) => updateAt(idx, { lastName: e.target.value })}
-                    placeholder="As on Passport / NID"
-                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                    onChange={(e) => updateAt(idx, { lastName: e.target.value.toUpperCase() })}
+                    placeholder="E.G. UDDIN"
+                    autoCapitalize="characters"
+                    spellCheck={false}
+                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-bold uppercase tracking-wide text-[#00026E] placeholder:font-normal placeholder:tracking-normal focus:outline-none"
                   />
                 </div>
               </div>

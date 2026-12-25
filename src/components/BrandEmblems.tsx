@@ -246,6 +246,54 @@ export function MTIAirlineLogo({
   );
 }
 
+/**
+ * Official Maliha Travels International (MTI) PDF voucher brand logo image.
+ */
+export function MTIVoucherNavyLogo({
+  showCaption = true,
+  compact = false,
+}: {
+  showCaption?: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <div className="inline-flex flex-col items-end select-none shrink-0">
+      <div
+        className={`relative overflow-hidden rounded-xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-center px-1.5 py-0.5 ${
+          compact ? 'w-20 h-12' : 'w-28 h-16'
+        }`}
+      >
+        <img
+          src="/assets/aistudio/file_0000000061f08208baf928e3d3de02f1_0a1a4fb9.png"
+          alt="Maliha Travels International (MTI)"
+          className="h-full w-full object-contain"
+        />
+      </div>
+      {showCaption && (
+        <span className="mt-1 text-[9.5px] font-extrabold text-[#0284C7] tracking-tight">
+          Maliha Travels International (MTI)
+        </span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * MTI Club Limitless Rewards split dark-navy + crimson emblem from Page 1 of the voucher.
+ */
+export function MTIRewardsSplitBadge() {
+  return (
+    <div className="inline-flex items-center gap-2 rounded-lg bg-[#00026E] px-2.5 py-2 shadow-sm shrink-0">
+      <span className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-[#DC2626] text-[10px] font-black text-white shadow-2xs">
+        MTI
+      </span>
+      <span className="text-xs font-extrabold text-[#60A5FA] tracking-tight pr-0.5">
+        rewards
+      </span>
+    </div>
+  );
+}
+
 interface ServiceEmblemProps {
   id: ServiceEmblemId;
   active?: boolean;
@@ -534,20 +582,27 @@ export function AviationLoader({
   return (
     <div className="space-y-4">
       <div
-        className={`rounded-2xl bg-white border border-slate-200 shadow-xs text-center ${
+        className={`relative overflow-hidden rounded-3xl bg-gradient-to-br from-white via-[#f3f8ff] to-[#fffbeb] border border-blue-200/80 shadow-[0_18px_40px_-20px_rgba(0,2,110,0.28)] text-center ${
           compact ? 'p-6' : 'p-7 sm:p-9'
         }`}
         aria-busy="true"
         aria-live="polite"
       >
+        <div className="mti-colorful-top-ribbon -mx-7 sm:-mx-9 -mt-7 sm:-mt-9 mb-6" aria-hidden="true" />
+        <div className="mb-4 flex justify-center">
+          <div className="inline-flex items-center rounded-2xl border border-blue-200/75 bg-white/90 px-4 py-1.5 shadow-2xs">
+            <MTIAirlineLogo compact />
+          </div>
+        </div>
+
         {/* Radar Ring & Orbiting Icon */}
         <div className="relative mx-auto flex h-20 w-20 items-center justify-center">
           <span
-            className="absolute inset-0 rounded-full border-2 border-[#FCCD03]/55 mti-radar-ping"
+            className="absolute inset-0 rounded-full border-2 border-[#FCCD03]/60 mti-radar-ping"
             aria-hidden="true"
           />
           <span
-            className="absolute inset-1 rounded-full border border-[#00026E]/25 mti-radar-ping-delay"
+            className="absolute inset-1 rounded-full border border-cyan-500/35 mti-radar-ping-delay"
             aria-hidden="true"
           />
           <svg
@@ -560,34 +615,36 @@ export function AviationLoader({
               cx="40"
               cy="40"
               r="34"
-              stroke="rgba(0, 2, 110, 0.14)"
+              stroke="rgba(37, 99, 235, 0.16)"
               strokeWidth="2"
               strokeDasharray="6 6"
             />
             <path
               d="M40 6A34 34 0 0 1 74 40"
-              stroke="#00026E"
+              stroke="#06B6D4"
               strokeWidth="2.8"
               strokeLinecap="round"
             />
             <circle cx="74" cy="40" r="3.5" fill="#FCCD03" stroke="#00026E" strokeWidth="1.2" />
           </svg>
-          <div className="relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#00026E] to-[#1E3A8A] text-[#FCCD03] shadow-md">
+          <div className="relative z-10 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#00026E] via-blue-700 to-cyan-600 text-[#FCCD03] shadow-md">
             <Icon className="h-6 w-6 mti-jet-cruise" />
           </div>
         </div>
 
-        <p className="mt-4 text-sm sm:text-base font-extrabold text-[#00026E]">{title}</p>
-        {subtitle && <p className="mt-1 text-xs text-slate-500 max-w-lg mx-auto">{subtitle}</p>}
+        <p className="mt-4 text-sm sm:text-base font-extrabold bg-gradient-to-r from-[#00026E] via-blue-700 to-cyan-700 bg-clip-text text-transparent">
+          {title}
+        </p>
+        {subtitle && <p className="mt-1 text-xs text-slate-600 max-w-lg mx-auto">{subtitle}</p>}
         {engineLabel && (
-          <p className="mt-1 text-[11px] font-mono font-semibold text-[#00026E]/80">
+          <p className="mt-1 text-[11px] font-mono font-semibold text-indigo-700/90">
             {engineLabel}
           </p>
         )}
 
         {/* Smooth Indeterminate Aviation Runway Track */}
-        <div className="mt-4 mx-auto max-w-md h-1.5 rounded-full bg-slate-100 mti-progress-track">
-          <div className="h-full rounded-full bg-gradient-to-r from-[#00026E] via-[#2563EB] to-[#FCCD03] mti-progress-bar" />
+        <div className="mt-4 mx-auto max-w-md h-2 rounded-full bg-white/90 border border-blue-200/70 p-0.5 mti-progress-track">
+          <div className="h-full rounded-full bg-gradient-to-r from-[#00026E] via-[#06B6D4] via-[#10B981] via-[#FCCD03] to-[#F43F5E] mti-progress-bar" />
         </div>
 
         {/* Multi-Stage Live Execution Telemetry Strip */}

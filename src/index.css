@@ -483,7 +483,16 @@
   border-color: rgba(0, 2, 110, 0.28);
 }
 
-/* Primary CTA Sheen Animation */
+/* Primary CTA Sheen & Button Spectrum Animation */
+@keyframes mtiButtonSpectrum {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
 .mti-cta-sheen {
   position: relative;
   overflow: hidden;
@@ -493,21 +502,27 @@
 .mti-cta-sheen::after {
   content: "";
   position: absolute;
-  inset: 0;
-  width: 48%;
+  inset: -10%;
+  width: 52%;
   background: linear-gradient(
-    90deg,
+    102deg,
     rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.42) 50%,
+    rgba(56, 189, 248, 0.24) 28%,
+    rgba(255, 255, 255, 0.54) 50%,
+    rgba(252, 205, 3, 0.34) 70%,
+    rgba(16, 185, 129, 0.2) 86%,
     rgba(255, 255, 255, 0) 100%
   );
   pointer-events: none;
-  animation: mtiSheenSweep 4.6s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: mtiSheenSweep 4.2s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
 
-.mti-cta-sheen:hover {
-  transform: translate3d(0, -1px, 0);
-  box-shadow: 0 10px 22px -8px rgba(0, 2, 110, 0.32);
+.mti-cta-sheen:hover:not(:disabled) {
+  transform: translate3d(0, -1.5px, 0) scale(1.012);
+  box-shadow:
+    0 12px 26px -10px rgba(37, 99, 235, 0.4),
+    0 6px 16px -8px rgba(252, 205, 3, 0.45),
+    0 0 0 2px rgba(56, 189, 248, 0.28);
 }
 
 /* Swap Button Spin */
@@ -1512,44 +1527,149 @@ html[data-motion="balanced"] .mti-flag-badge {
   transform: translate3d(0, -1px, 0);
 }
 
-.mti-btn-colorful {
-  position: relative;
-  overflow: hidden;
-  transition:
-    transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1),
-    box-shadow 200ms ease,
-    filter 180ms ease;
-}
+@layer components {
+  :where(.mti-btn-colorful) {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background: linear-gradient(118deg, #fccd03 0%, #fbbf24 34%, #fde047 68%, #f59e0b 100%);
+    background-size: 200% 200%;
+    color: #00026e;
+    animation: mtiButtonSpectrum 5.4s ease-in-out infinite;
+    transition:
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 210ms ease,
+      filter 180ms ease,
+      border-color 180ms ease;
+  }
 
-.mti-btn-colorful:hover:not(:disabled) {
-  transform: translate3d(0, -1px, 0);
-  box-shadow: 0 12px 24px -10px rgba(37, 99, 235, 0.38);
-  filter: saturate(1.08);
-}
+  .mti-btn-colorful {
+    position: relative;
+    overflow: hidden;
+    isolation: isolate;
+    background-size: 200% 200%;
+    transition:
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 210ms ease,
+      filter 180ms ease,
+      border-color 180ms ease;
+  }
 
-.mti-btn-colorful:active:not(:disabled) {
-  transform: translate3d(0, 0, 0) scale(0.985);
-}
+  .mti-btn-colorful:hover:not(:disabled) {
+    transform: translate3d(0, -1.5px, 0) scale(1.014);
+    box-shadow:
+      0 14px 28px -10px rgba(37, 99, 235, 0.42),
+      0 6px 16px -8px rgba(252, 205, 3, 0.46),
+      0 0 0 2px rgba(56, 189, 248, 0.32);
+    filter: saturate(1.14) brightness(1.03);
+  }
 
-.mti-btn-colorful::after {
-  content: "";
-  position: absolute;
-  inset: -20%;
-  width: 46%;
-  background: linear-gradient(
-    108deg,
-    rgba(255, 255, 255, 0) 0%,
-    rgba(255, 255, 255, 0.32) 48%,
-    rgba(252, 205, 3, 0.22) 55%,
-    rgba(255, 255, 255, 0) 100%
-  );
-  transform: translate3d(-175%, 0, 0) skewX(-18deg);
-  pointer-events: none;
-  transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
-}
+  .mti-btn-colorful:active:not(:disabled) {
+    transform: translate3d(0, 0, 0) scale(0.97);
+  }
 
-.mti-btn-colorful:hover:not(:disabled)::after {
-  transform: translate3d(260%, 0, 0) skewX(-18deg);
+  .mti-btn-colorful::after {
+    content: "";
+    position: absolute;
+    inset: -20%;
+    width: 48%;
+    background: linear-gradient(
+      106deg,
+      rgba(255, 255, 255, 0) 0%,
+      rgba(56, 189, 248, 0.24) 30%,
+      rgba(255, 255, 255, 0.48) 50%,
+      rgba(252, 205, 3, 0.34) 70%,
+      rgba(16, 185, 129, 0.2) 86%,
+      rgba(255, 255, 255, 0) 100%
+    );
+    transform: translate3d(-175%, 0, 0) skewX(-18deg);
+    pointer-events: none;
+    transition: transform 620ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .mti-btn-colorful:hover:not(:disabled)::after {
+    transform: translate3d(265%, 0, 0) skewX(-18deg);
+  }
+
+  /* Universal Site-Wide Action Button Colorful Motion System */
+  :where(
+    button:not(:disabled)[class*="rounded"][class*="px-"],
+    button:not(:disabled)[class*="rounded"][class*="py-"],
+    button:not(:disabled)[type="submit"],
+    a[class*="rounded"][class*="px-"][class*="bg-"]
+  ):not(.no-mti-btn) {
+    transition:
+      transform 170ms cubic-bezier(0.16, 1, 0.3, 1),
+      box-shadow 210ms ease,
+      border-color 180ms ease,
+      background-position 260ms ease,
+      filter 180ms ease,
+      color 160ms ease;
+  }
+
+  :where(
+    button:not(:disabled)[class*="rounded"][class*="px-"],
+    button:not(:disabled)[class*="rounded"][class*="py-"],
+    button:not(:disabled)[type="submit"],
+    a[class*="rounded"][class*="px-"][class*="bg-"]
+  ):not(.no-mti-btn):hover {
+    transform: translate3d(0, -1.5px, 0) scale(1.012);
+    box-shadow:
+      0 10px 22px -10px rgba(37, 99, 235, 0.34),
+      0 0 0 2px rgba(252, 205, 3, 0.34),
+      0 0 14px -4px rgba(6, 182, 212, 0.26);
+    filter: saturate(1.1);
+  }
+
+  :where(
+    button:not(:disabled)[class*="rounded"][class*="px-"],
+    button:not(:disabled)[class*="rounded"][class*="py-"],
+    button:not(:disabled)[type="submit"],
+    a[class*="rounded"][class*="px-"][class*="bg-"]
+  ):not(.no-mti-btn):active {
+    transform: translate3d(0, 0, 0) scale(0.968);
+  }
+
+  :where(button:not(:disabled)[class*="bg-gradient"]:not(.no-mti-btn)) {
+    background-size: 190% 190%;
+    animation: mtiButtonSpectrum 6.2s ease-in-out infinite;
+  }
+
+  :where(button.bg-\[\#FCCD03\]:not(:disabled):not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #fccd03 0%, #fbbf24 36%, #fde047 68%, #f59e0b 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5s ease-in-out infinite;
+  }
+
+  :where(button.bg-\[\#00026E\]:not(:disabled):not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #00026e 0%, #1d4ed8 48%, #0284c7 84%, #00026e 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5.8s ease-in-out infinite;
+  }
+
+  :where(button:not(:disabled)[class*="bg-emerald-600"]:not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #059669 0%, #10b981 48%, #0d9488 85%, #059669 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5.8s ease-in-out infinite;
+  }
+
+  :where(button:not(:disabled)[class*="bg-blue-600"]:not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #2563eb 0%, #0284c7 48%, #4f46e5 85%, #2563eb 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5.8s ease-in-out infinite;
+  }
+
+  :where(button:not(:disabled)[class*="bg-indigo-600"]:not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #4f46e5 0%, #7c3aed 48%, #2563eb 85%, #4f46e5 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5.8s ease-in-out infinite;
+  }
+
+  :where(button:not(:disabled)[class*="bg-rose-600"]:not([class*="bg-gradient"]):not(.no-mti-btn)) {
+    background-image: linear-gradient(120deg, #e11d48 0%, #f43f5e 48%, #db2777 85%, #e11d48 100%);
+    background-size: 200% 200%;
+    animation: mtiButtonSpectrum 5.8s ease-in-out infinite;
+  }
 }
 
 .mti-topbar-colorful {
@@ -1703,6 +1823,96 @@ html[data-motion="balanced"] .mti-flag-badge {
   animation: mtiHeroShimmer 7.5s ease-in-out infinite;
 }
 
+@keyframes mtiHotelStarPop {
+  0%, 100% {
+    transform: scale(1) rotate(0deg);
+  }
+  50% {
+    transform: scale(1.16) rotate(6deg);
+  }
+}
+
+.mti-hotel-voucher-stage {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ecfdf5 0%, #eff6ff 48%, #fefce8 100%);
+}
+
+.mti-hotel-voucher-stage::before {
+  content: "";
+  position: absolute;
+  inset: -40%;
+  background: radial-gradient(
+    circle at 82% 18%,
+    rgba(16, 185, 129, 0.16) 0%,
+    rgba(37, 99, 235, 0.12) 40%,
+    rgba(252, 205, 3, 0.14) 68%,
+    rgba(255, 255, 255, 0) 80%
+  );
+  pointer-events: none;
+  animation: mtiColorfulOrbA 11s ease-in-out infinite;
+}
+
+.mti-hotel-timeline-glow {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 8px 20px -14px rgba(0, 2, 110, 0.32);
+}
+
+.mti-hotel-timeline-glow::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 36%;
+  background: linear-gradient(105deg, transparent 0%, rgba(252, 205, 3, 0.18) 50%, transparent 100%);
+  transform: translate3d(-150%, 0, 0) skewX(-18deg);
+  pointer-events: none;
+  animation: mtiSheenSweep 5.5s ease-in-out infinite;
+}
+
+.mti-hotel-star-pop {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: mtiHotelStarPop 2.8s ease-in-out infinite;
+}
+
+.mti-hotel-coupon-shimmer {
+  background: linear-gradient(95deg, #fef9c3 0%, #fde68a 50%, #fef08a 100%);
+  background-size: 200% 100%;
+  animation: mtiHeroShimmer 5s ease-in-out infinite;
+}
+
+@keyframes mtiSplashHaloFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(0, -4px, 0) scale(1.02);
+    opacity: 1;
+  }
+}
+
+.mti-splash-orb-a {
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbA 9s ease-in-out infinite;
+}
+
+.mti-splash-orb-b {
+  will-change: transform, opacity;
+  animation: mtiColorfulOrbB 11s ease-in-out infinite;
+}
+
+.mti-splash-halo-float {
+  will-change: transform, opacity;
+  animation: mtiSplashHaloFloat 4.2s ease-in-out infinite;
+}
+
+.mti-splash-card-glow {
+  will-change: transform;
+  animation: mtiSplashHaloFloat 3.6s ease-in-out infinite;
+}
+
 html[data-motion="calm"] .mti-orbit-spin,
 html[data-motion="calm"] .mti-orbit-reverse,
 html[data-motion="calm"] .mti-jet-cruise,
@@ -1758,8 +1968,413 @@ html[data-motion="calm"] .mti-hero-copy-stage::before,
 html[data-motion="calm"] .mti-hero-copy-stage::after,
 html[data-motion="calm"] .mti-hero-gradient-text,
 html[data-motion="calm"] .mti-showcase-card-blue::before,
-html[data-motion="calm"] .mti-showcase-card-emerald::before {
+html[data-motion="calm"] .mti-showcase-card-emerald::before,
+html[data-motion="calm"] .mti-hotel-voucher-stage::before,
+html[data-motion="calm"] .mti-hotel-timeline-glow::after,
+html[data-motion="calm"] .mti-hotel-star-pop,
+html[data-motion="calm"] .mti-hotel-coupon-shimmer,
+html[data-motion="calm"] .mti-splash-orb-a,
+html[data-motion="calm"] .mti-splash-orb-b,
+html[data-motion="calm"] .mti-splash-halo-float,
+html[data-motion="calm"] .mti-splash-card-glow,
+html[data-motion="calm"] .mti-btn-colorful,
+html[data-motion="calm"] .mti-agent-prism-border::before,
+html[data-motion="calm"] .mti-agent-aurora::after,
+html[data-motion="calm"] .mti-agent-track-on::after,
+html[data-motion="calm"] .mti-agent-beacon,
+html[data-motion="calm"] .mti-agent-bar-shimmer::after,
+html[data-motion="calm"] .mti-flex-strip-stage::before,
+html[data-motion="calm"] .mti-flex-card-active::after,
+html[data-motion="calm"] .mti-flex-lowest-pulse,
+html[data-motion="calm"] .mti-flex-nav-prev,
+html[data-motion="calm"] .mti-flex-nav-next,
+html[data-motion="calm"] .mti-flex-nav-prev::after,
+html[data-motion="calm"] .mti-flex-nav-next::after,
+html[data-motion="calm"] .mti-flex-explore-btn,
+html[data-motion="calm"] .mti-flex-explore-btn::after,
+html[data-motion="calm"] .mti-explore-bar-glow,
+html[data-motion="calm"] button {
   animation: none !important;
+}
+
+/* =========================================================
+   Agent Price View — Prism Orbit & Tactile Switch Animations
+   ========================================================= */
+@keyframes mtiAgentPrismRotate {
+  0% {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  100% {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+@keyframes mtiAgentAuroraSweep {
+  0% {
+    transform: translate3d(-120%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.48;
+  }
+  60%, 100% {
+    transform: translate3d(160%, 0, 0) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes mtiAgentTrackFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes mtiAgentBeacon {
+  0%, 100% {
+    transform: scale(0.9);
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
+  }
+  50% {
+    transform: scale(1.15);
+    box-shadow: 0 0 0 5px rgba(16, 185, 129, 0);
+  }
+}
+
+.mti-agent-prism-border {
+  position: relative;
+  border-radius: 1rem;
+  padding: 2px;
+  overflow: hidden;
+  isolation: isolate;
+  box-shadow:
+    0 8px 24px -10px rgba(5, 150, 105, 0.42),
+    0 2px 10px -4px rgba(0, 2, 110, 0.2);
+  transition: box-shadow 260ms ease, transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.mti-agent-prism-border:hover {
+  transform: translateY(-1px);
+  box-shadow:
+    0 12px 28px -10px rgba(5, 150, 105, 0.55),
+    0 4px 14px -4px rgba(0, 2, 110, 0.26);
+}
+
+.mti-agent-prism-border::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 220%;
+  aspect-ratio: 1 / 1;
+  height: auto;
+  z-index: -1;
+  background: conic-gradient(
+    from 0deg,
+    #10b981 0deg,
+    #06b6d4 75deg,
+    #2563eb 150deg,
+    #fccd03 225deg,
+    #14b8a6 300deg,
+    #10b981 360deg
+  );
+  animation: mtiAgentPrismRotate 5.5s linear infinite;
+}
+
+.mti-agent-prism-border[data-active="false"] {
+  box-shadow: 0 4px 14px -8px rgba(15, 23, 42, 0.22);
+}
+
+.mti-agent-prism-border[data-active="false"]::before {
+  background: linear-gradient(135deg, #cbd5e1, #94a3b8, #cbd5e1);
+  animation: none;
+}
+
+.mti-agent-aurora {
+  position: relative;
+  overflow: hidden;
+  border-radius: calc(1rem - 2px);
+}
+
+.mti-agent-aurora::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    115deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.52) 45%,
+    rgba(252, 205, 3, 0.22) 60%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: mtiAgentAuroraSweep 4.8s ease-in-out infinite;
+}
+
+.mti-agent-aurora[data-active="false"]::after {
+  display: none;
+}
+
+.mti-agent-track-on {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(120deg, #00026e 0%, #059669 36%, #0d9488 68%, #0284c7 100%);
+  background-size: 260% 260%;
+  animation: mtiAgentTrackFlow 4.2s ease infinite;
+  box-shadow:
+    inset 0 1px 2px rgba(255, 255, 255, 0.25),
+    0 4px 14px -3px rgba(5, 150, 105, 0.55);
+}
+
+.mti-agent-track-on::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.45) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: mtiAgentAuroraSweep 3.4s ease-in-out infinite;
+}
+
+.mti-agent-beacon {
+  animation: mtiAgentBeacon 1.9s ease-in-out infinite;
+}
+
+.mti-agent-bar-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.mti-agent-bar-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.6) 50%,
+    transparent 100%
+  );
+  animation: mtiAgentAuroraSweep 2.8s ease-in-out infinite;
+}
+
+/* =========================================================
+   Flexible Date Strip — Animated Fare Ribbon & Date Tiles
+   ========================================================= */
+@keyframes mtiFlexRibbonFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes mtiFlexLowestPulse {
+  0%, 100% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 2px 8px -2px rgba(5, 150, 105, 0.45);
+  }
+  50% {
+    transform: translateY(-1px) scale(1.03);
+    box-shadow: 0 4px 14px -2px rgba(5, 150, 105, 0.65);
+  }
+}
+
+.mti-flex-strip-stage {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #ffffff 0%, #f8fbff 52%, #fffdf5 100%);
+}
+
+.mti-flex-strip-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 3px;
+  background: linear-gradient(90deg, #00026e, #0284c7, #10b981, #fccd03, #2563eb, #00026e);
+  background-size: 260% 100%;
+  animation: mtiFlexRibbonFlow 6.5s linear infinite;
+}
+
+.mti-flex-card-active {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: linear-gradient(145deg, #00026e 0%, #0d2b9e 58%, #1d4ed8 100%);
+  box-shadow:
+    0 12px 24px -10px rgba(0, 2, 110, 0.52),
+    0 0 0 1px rgba(252, 205, 3, 0.45) inset;
+}
+
+.mti-flex-card-active::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 55%;
+  background: linear-gradient(
+    112deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.28) 48%,
+    rgba(252, 205, 3, 0.16) 62%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: mtiAgentAuroraSweep 3.9s ease-in-out infinite;
+}
+
+.mti-flex-lowest-pulse {
+  animation: mtiFlexLowestPulse 2.4s ease-in-out infinite;
+}
+
+/* =========================================================
+   Flexible Dates — Colorful Animated Previous / Next / Explore
+   ========================================================= */
+@keyframes mtiFlexBtnGradient {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes mtiArrowNudgeLeft {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(-2.5px);
+  }
+}
+
+@keyframes mtiArrowNudgeRight {
+  0%, 100% {
+    transform: translateX(0);
+  }
+  50% {
+    transform: translateX(2.5px);
+  }
+}
+
+.mti-flex-nav-prev,
+.mti-flex-nav-next,
+.mti-flex-explore-btn {
+  position: relative;
+  overflow: hidden;
+  background-size: 220% 100%;
+  transition: transform 0.18s ease, box-shadow 0.22s ease, filter 0.22s ease;
+}
+
+.mti-flex-nav-prev {
+  background-image: linear-gradient(120deg, #6d28d9 0%, #4f46e5 48%, #0284c7 100%);
+  box-shadow: 0 6px 16px -6px rgba(79, 70, 229, 0.62);
+  animation: mtiFlexBtnGradient 5.5s ease infinite;
+}
+
+.mti-flex-nav-next {
+  background-image: linear-gradient(120deg, #059669 0%, #0d9488 48%, #0284c7 100%);
+  box-shadow: 0 6px 16px -6px rgba(5, 150, 105, 0.62);
+  animation: mtiFlexBtnGradient 5.5s ease infinite;
+}
+
+.mti-flex-explore-btn {
+  background-image: linear-gradient(115deg, #00026e 0%, #1d4ed8 42%, #0891b2 76%, #f59e0b 120%);
+  box-shadow: 0 8px 20px -7px rgba(0, 2, 110, 0.62);
+  animation: mtiFlexBtnGradient 6.5s ease infinite;
+}
+
+.mti-flex-nav-prev::after,
+.mti-flex-nav-next::after,
+.mti-flex-explore-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.34) 50%,
+    transparent 100%
+  );
+  transform: translateX(-140%) skewX(-18deg);
+  pointer-events: none;
+  transition: transform 0.55s ease;
+}
+
+.mti-flex-nav-prev:hover::after,
+.mti-flex-nav-next:hover::after,
+.mti-flex-explore-btn:hover::after {
+  transform: translateX(280%) skewX(-18deg);
+}
+
+.mti-flex-nav-prev:hover,
+.mti-flex-nav-next:hover,
+.mti-flex-explore-btn:hover {
+  transform: translateY(-1.5px) scale(1.02);
+  filter: brightness(1.06);
+}
+
+.mti-flex-nav-prev:active,
+.mti-flex-nav-next:active,
+.mti-flex-explore-btn:active {
+  transform: translateY(0) scale(0.97);
+}
+
+.mti-flex-nav-prev:hover .mti-flex-arrow-left {
+  animation: mtiArrowNudgeLeft 0.7s ease-in-out infinite;
+}
+
+.mti-flex-nav-next:hover .mti-flex-arrow-right {
+  animation: mtiArrowNudgeRight 0.7s ease-in-out infinite;
+}
+
+.mti-explore-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #2563eb #e2e8f0;
+  scroll-behavior: smooth;
+}
+
+.mti-explore-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.mti-explore-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+  border-radius: 999px;
+}
+
+.mti-explore-scroll::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, #00026e, #0284c7, #10b981);
+  border-radius: 999px;
+}
+
+.mti-explore-scroll::-webkit-scrollbar-thumb:horizontal {
+  background: linear-gradient(90deg, #00026e, #0284c7, #10b981);
+}
+
+.mti-explore-bar-glow {
+  box-shadow: 0 8px 18px -6px rgba(16, 185, 129, 0.65);
+  animation: mtiFlexLowestPulse 2.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1821,7 +2436,33 @@ html[data-motion="calm"] .mti-showcase-card-emerald::before {
   .mti-hero-copy-stage::after,
   .mti-hero-gradient-text,
   .mti-showcase-card-blue::before,
-  .mti-showcase-card-emerald::before {
+  .mti-showcase-card-emerald::before,
+  .mti-hotel-voucher-stage::before,
+  .mti-hotel-timeline-glow::after,
+  .mti-hotel-star-pop,
+  .mti-hotel-coupon-shimmer,
+  .mti-splash-orb-a,
+  .mti-splash-orb-b,
+  .mti-splash-halo-float,
+  .mti-splash-card-glow,
+  .mti-btn-colorful,
+  .mti-agent-prism-border::before,
+  .mti-agent-aurora::after,
+  .mti-agent-track-on,
+  .mti-agent-track-on::after,
+  .mti-agent-beacon,
+  .mti-agent-bar-shimmer::after,
+  .mti-flex-strip-stage::before,
+  .mti-flex-card-active::after,
+  .mti-flex-lowest-pulse,
+  .mti-flex-nav-prev,
+  .mti-flex-nav-next,
+  .mti-flex-nav-prev::after,
+  .mti-flex-nav-next::after,
+  .mti-flex-explore-btn,
+  .mti-flex-explore-btn::after,
+  .mti-explore-bar-glow,
+  button {
     animation: none !important;
     transform: none !important;
   }

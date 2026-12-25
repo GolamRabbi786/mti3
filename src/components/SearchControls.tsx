@@ -481,7 +481,7 @@ export function FlightLocationCombobox({
             </div>
             <div className="px-3.5 py-2 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[10px] font-semibold text-slate-500">
               <span className="inline-flex items-center gap-1.5">
-                {liveSource === 'apihiver' && (
+                {(liveSource === 'duffel' || liveSource === 'apihiver') && (
                   <span className="inline-flex items-center gap-1 rounded bg-emerald-100 text-emerald-800 px-1.5 py-0.5 font-extrabold">
                     <Radio className="h-2.5 w-2.5" /> Live API
                   </span>

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Building2,
   Check,
@@ -10,6 +11,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileText,
   Landmark,
   Lock,
   Plus,
@@ -19,31 +21,39 @@ import {
   Smartphone,
   Sparkles,
   Tag,
+  Trash2,
+  Upload,
   Wallet,
   Wifi,
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { calculatePromoDiscount, isSyntheticGuestOrDeskUserId } from '../lib/businessLogic.ts';
+import {
+  calculatePromoDiscount,
+  isMerchantPromptBlocked,
+  isMfsPaymentMethodId,
+  isSyntheticGuestOrDeskUserId,
+  requiresPaymentSlipForMethod,
+} from '../lib/businessLogic.ts';
 import { downloadETicketPdf } from '../lib/eticketPdf.ts';
 import { triggerSmartPrint } from '../lib/pdfDelivery.ts';
+import { readAndCompressPaymentSlip } from '../lib/paymentSlipUpload.ts';
 import { downloadDepositReceiptPdf, downloadPaymentReceiptPdf } from '../lib/receiptPdf.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser } from '../lib/serverAuthSession.ts';
 import {
   createBookingDoc,
   payBookingWithMainBalance,
   submitAdvanceDeposit,
   submitBookingPaymentCustomer,
-  updateBookingAdmin,
 } from '../lib/firestoreService.ts';
 import { upsertLocalBooking } from '../lib/localBookings.ts';
 import type { Booking } from '../lib/types.ts';
-import { AirlineVerificationPanel } from './AirlineVerificationPanel.tsx';
 import { AnimatedSelectField, FieldDatePicker } from './AnimatedFormControls.tsx';
 import { InlineSpinner } from './BrandEmblems.tsx';
 import { PaymentLogo, type PaymentBrandId } from './PaymentLogos.tsx';
 import { PaymentReceiptModal, PaymentReceiptSlipBody } from './PaymentReceiptModal.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 
 interface PaymentGatewayViewProps {
   /** 'booking' settles a booking/draft; 'deposit' loads funds into Main Balance */
@@ -309,7 +319,6 @@ export function PaymentGatewayView({
     firebaseUser,
     userProfile,
     walletBalance,
-    isStaffOrAdmin,
     currency,
     formatPrice,
     refreshProfile,
@@ -318,6 +327,7 @@ export function PaymentGatewayView({
   } = useAuth();
   const isDepositMode = mode === 'deposit';
   const [receiptModalOpen, setReceiptModalOpen] = useState(false);
+  const [slipViewerData, setSlipViewerData] = useState<PaymentSlipModalData | null>(null);
   const target = booking ?? draftBooking;
 
   const availableMethods = useMemo(() => {
@@ -327,8 +337,8 @@ export function PaymentGatewayView({
         ? PAYMENT_METHODS
         : PAYMENT_METHODS.filter((m) => m.id === 'wallet' || enabled.includes(m.id));
     if (isDepositMode) {
-      const nonWallet = base.filter((m) => m.id !== 'wallet' && m.id !== 'emi');
-      return nonWallet.length > 0 ? nonWallet : PAYMENT_METHODS.filter((m) => m.id !== 'wallet' && m.id !== 'emi');
+      const nonWallet = base.filter((m) => m.id !== 'wallet');
+      return nonWallet.length > 0 ? nonWallet : PAYMENT_METHODS.filter((m) => m.id !== 'wallet');
     }
     return base.length > 0 ? base : PAYMENT_METHODS;
   }, [settings.enabledPaymentMethods, isDepositMode]);
@@ -392,6 +402,10 @@ export function PaymentGatewayView({
     balanceAfter: number;
     methodLabel: string;
     paymentRef: string;
+    paymentTrxId: string;
+    paymentSlipDataUrl?: string;
+    paymentSlipName?: string;
+    pendingVerification: boolean;
     createdAtLabel: string;
   } | null>(null);
 
@@ -409,9 +423,10 @@ export function PaymentGatewayView({
   const [cardCvv, setCardCvv] = useState('');
   const [showCvv, setShowCvv] = useState(false);
   const [cardHolder, setCardHolder] = useState(target?.customerName || userProfile?.displayName || '');
+  const [cardOrEmiTrxId, setCardOrEmiTrxId] = useState('');
 
   const [walletPhone, setWalletPhone] = useState(target?.customerPhone || userProfile?.phone || '');
-  const [mfsMode, setMfsMode] = useState<'prompt' | 'trxid'>('prompt');
+  const [mfsMode, setMfsMode] = useState<'prompt' | 'trxid'>('trxid');
   const [mfsTrxId, setMfsTrxId] = useState('');
 
   const [bankTrxRef, setBankTrxRef] = useState('');
@@ -419,6 +434,11 @@ export function PaymentGatewayView({
   const [selectedBankCode, setSelectedBankCode] = useState<'brac' | 'ebl'>('brac');
   const [copiedKey, setCopiedKey] = useState('');
   const [emiMonths, setEmiMonths] = useState('6');
+
+  const [paymentSlipDataUrl, setPaymentSlipDataUrl] = useState('');
+  const [paymentSlipName, setPaymentSlipName] = useState('');
+  const [slipUploading, setSlipUploading] = useState(false);
+  const slipInputRef = useRef<HTMLInputElement | null>(null);
 
   const [promoInput, setPromoInput] = useState(target?.promoCode || '');
   const [appliedPromoCode, setAppliedPromoCode] = useState(target?.promoCode || '');
@@ -430,6 +450,12 @@ export function PaymentGatewayView({
   const [statusScreen, setStatusScreen] = useState<'none' | 'submitted' | 'cancelled'>('none');
   const [savedBooking, setSavedBooking] = useState<Booking | null>(booking ?? null);
   const [walletSettledAfter, setWalletSettledAfter] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (statusScreen === 'submitted' && typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [statusScreen]);
 
   useEffect(() => {
     setCardHolder(target?.customerName || userProfile?.displayName || '');
@@ -584,11 +610,34 @@ export function PaymentGatewayView({
     setPromoStatus(`${found.secret ? 'VIP code' : 'Promo'} ${found.code} applied!`);
   };
 
+  const handleSlipFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setSlipUploading(true);
+    try {
+      const processed = await readAndCompressPaymentSlip(file);
+      setPaymentSlipDataUrl(processed.dataUrl);
+      setPaymentSlipName(processed.fileName);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to attach payment slip.');
+    } finally {
+      setSlipUploading(false);
+      if (slipInputRef.current) slipInputRef.current.value = '';
+    }
+  };
+
+  const handleClearSlip = () => {
+    setPaymentSlipDataUrl('');
+    setPaymentSlipName('');
+    if (slipInputRef.current) slipInputRef.current.value = '';
+  };
+
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
 
-    const activeUser = auth.currentUser ?? firebaseUser;
+    const activeUser = getActiveClientUser() ?? firebaseUser;
 
     if (isDepositMode) {
       if (!activeUser) {
@@ -600,6 +649,13 @@ export function PaymentGatewayView({
         setError('Please enter a valid Advance Deposit amount (minimum $1 / equivalent).');
         return;
       }
+    }
+
+    if (isMerchantPromptBlocked(selectedMethod, mfsMode)) {
+      setError(
+        'Merchant Prompt is Coming Soon. Please select "Enter Paid TrxID" right beside Merchant Prompt and submit your TrxID & Transaction Slip.',
+      );
+      return;
     }
 
     if (selectedMethod === 'wallet') {
@@ -648,6 +704,14 @@ export function PaymentGatewayView({
         );
         return;
       }
+      if (selectedMethod === 'emi' && cardOrEmiTrxId.trim().length < 4) {
+        setError('Please enter your 0% EMI Bank Authorization / Transaction TrxID (min 4 characters).');
+        return;
+      }
+      if (isDepositMode && selectedMethod === 'card' && cardOrEmiTrxId.trim().length < 4) {
+        setError('Please enter your Card Bank Authorization / TrxID reference (min 4 characters) for deposit verification.');
+        return;
+      }
     } else if (selectedMethod === 'npsb' || selectedMethod === 'netbanking') {
       if (bankTrxRef.trim().length < 4) {
         setError('Please enter your bank transfer slip, UTR, or transaction reference ID (min 4 characters).');
@@ -659,10 +723,15 @@ export function PaymentGatewayView({
         setError('Please enter a valid registered mobile wallet number (e.g. +880 17XXXXXXXX).');
         return;
       }
-      if (mfsMode === 'trxid' && mfsTrxId.trim().length < 6) {
-        setError('Please enter your MFS Transaction ID (minimum 6 characters).');
+      if (mfsTrxId.trim().length < 4) {
+        setError('Please enter your paid MFS Transaction ID (TrxID, minimum 4 characters).');
         return;
       }
+    }
+
+    if (requiresPaymentSlipForMethod(selectedMethod, mfsMode) && !paymentSlipDataUrl) {
+      setError('Please upload your Payment Transaction Slip (image screenshot or PDF) so the MTI Desk can verify and confirm.');
+      return;
     }
 
     const methodObj = PAYMENT_METHODS.find((m) => m.id === selectedMethod);
@@ -682,25 +751,32 @@ export function PaymentGatewayView({
             : selectedMethod === 'npsb' || selectedMethod === 'netbanking'
               ? `${methodObj?.label} (${selectedBank?.bankName || 'Bank'})`
               : methodObj?.label || selectedMethod
-    ).slice(0, 60);
+    ).slice(0, 120);
 
     const last4 = cardDigits.slice(-4) || 'XXXX';
+    const resolvedTrxId =
+      selectedMethod === 'npsb' || selectedMethod === 'netbanking'
+        ? bankTrxRef.trim().toUpperCase()
+        : isMfsPaymentMethodId(selectedMethod)
+          ? mfsTrxId.trim().toUpperCase()
+          : selectedMethod === 'card' || selectedMethod === 'emi'
+            ? (cardOrEmiTrxId.trim().toUpperCase() || `CARD-${last4}-${Date.now().toString().slice(-6)}`)
+            : `WAL-${Date.now().toString().slice(-8)}`;
+
     const paymentNote =
       selectedMethod === 'wallet'
         ? 'Settled immediately via Main Balance'
         : selectedMethod === 'npsb' || selectedMethod === 'netbanking'
-          ? `${selectedBank?.bankName} Ref: ${bankTrxRef.trim()} (${bankTransferDate})`
+          ? `${selectedBank?.bankName} Ref: ${resolvedTrxId} (${bankTransferDate})`
           : selectedMethod === 'card' || selectedMethod === 'emi'
             ? `${effectiveCardLabel} ending ${last4}${
                 selectedMethod === 'emi' ? ` · ${emiMonths}m 0% EMI` : ''
-              }`
-            : `Wallet ${walletPhone.trim()}${
-                mfsMode === 'trxid' && mfsTrxId.trim() ? ` · TrxID ${mfsTrxId.trim().toUpperCase()}` : ' · Merchant Prompt'
-              }`;
+              } · TrxID: ${resolvedTrxId}`
+            : `Wallet ${walletPhone.trim()} · TrxID: ${resolvedTrxId}`;
 
     setSubmitting(true);
     try {
-      await new Promise((r) => setTimeout(r, 550));
+      await new Promise((r) => setTimeout(r, 450));
       if (activeUser) {
         await activeUser.reload().catch(() => undefined);
       }
@@ -715,7 +791,10 @@ export function PaymentGatewayView({
           displayAmount: depositParsedAmount,
           paymentMethod: methodLabel,
           paymentRef: paymentNote,
-          note: `Customer Advance Deposit (${formatPrice(depositAmountUsd)}) via ${methodLabel}`,
+          paymentTrxId: resolvedTrxId,
+          paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+          paymentSlipName: paymentSlipName || undefined,
+          note: `Pending verification · Advance Deposit (${formatPrice(depositAmountUsd)}) via ${methodLabel} (TrxID: ${resolvedTrxId})`,
         });
         await refreshProfile().catch(() => false);
         setDepositReceipt({
@@ -727,6 +806,10 @@ export function PaymentGatewayView({
           balanceAfter: res.balanceAfter,
           methodLabel,
           paymentRef: paymentNote,
+          paymentTrxId: resolvedTrxId,
+          paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+          paymentSlipName: paymentSlipName || undefined,
+          pendingVerification: true,
           createdAtLabel: new Date().toLocaleString('en-GB', {
             day: '2-digit',
             month: 'short',
@@ -783,6 +866,7 @@ export function PaymentGatewayView({
               userId: resolvedOwnerUid,
               customerEmail: cleanEmail,
               paymentMethod: 'Main Balance (Advance Deposit)',
+              paymentVerificationStatus: 'confirmed',
               walletTxId: res.walletTxId,
               notes: mergedNotes,
               status: 'confirmed',
@@ -798,6 +882,7 @@ export function PaymentGatewayView({
               discountAmount: computedDiscount,
               totalAmount: computedPayable,
               paymentMethod: 'Main Balance (Advance Deposit)',
+              paymentVerificationStatus: 'confirmed',
               walletTxId: res.walletTxId,
               notes: mergedNotes,
               ticketDeliveryStatus: draftBooking?.ticketDeliveryStatus || 'pending',
@@ -812,17 +897,21 @@ export function PaymentGatewayView({
         return;
       }
 
+      // All non-wallet payment channels hold the booking in Processing Review until Desk confirms TrxID & slip.
       const tokenResult = activeUser
         ? await activeUser.getIdTokenResult(true).catch(() => null)
         : null;
       const canSyncFirestore = Boolean(
-        activeUser && activeUser.emailVerified && tokenResult?.claims?.email_verified === true,
+        activeUser && (activeUser.emailVerified || tokenResult?.claims?.email_verified === true),
       );
       const nowIso = new Date().toISOString();
       let persisted: Booking;
 
       if (booking) {
-        const mergedNotes = [booking.notes?.trim(), `${methodLabel}: ${paymentNote}`]
+        const mergedNotes = [
+          booking.notes?.trim(),
+          `${methodLabel}: ${paymentNote} [PENDING VERIFICATION]`,
+        ]
           .filter(Boolean)
           .join(' | ');
         const isLocalOnlyId = booking.id.startsWith('bk_local_');
@@ -830,69 +919,54 @@ export function PaymentGatewayView({
         if (canSyncFirestore && activeUser) {
           if (isLocalOnlyId) {
             try {
-              if (isStaffOrAdmin) {
-                const { id: _oldId, createdAt: _c, updatedAt: _u, ...rest } = booking;
-                resolvedBookingId = await createBookingDoc({
-                  ...rest,
-                  userId: activeUser.uid,
-                  customerEmail: booking.customerEmail.trim().toLowerCase(),
-                  paymentMethod: methodLabel,
-                  notes: mergedNotes,
-                  status: 'confirmed',
-                  paymentStatus: 'paid',
-                  ticketDeliveryStatus: booking.ticketDeliveryStatus || 'pending',
-                });
-              } else {
-                const {
-                  id: _oldId,
-                  createdAt: _c,
-                  updatedAt: _u,
-                  reservationPnr: _rp,
-                  airlinePnr: _ap,
-                  ticketNumber: _tn,
-                  airlineManageUrl: _mu,
-                  airlineTicketUrl: _tu,
-                  ticketDeliveredAt: _td,
-                  ticketServiceType: _tst,
-                  ticketServiceStatus: _tss,
-                  ticketServiceReason: _tsr,
-                  ticketServiceReissueDate: _tsrd,
-                  ticketServiceReissueReturnDate: _tsrrd,
-                  ticketServiceFee: _tsf,
-                  ticketServiceDeskNote: _tsdn,
-                  ticketServiceRequestedAt: _tsra,
-                  ticketServiceUpdatedAt: _tsua,
-                  ...rest
-                } = booking;
-                resolvedBookingId = await createBookingDoc({
-                  ...rest,
-                  userId: activeUser.uid,
-                  customerEmail: booking.customerEmail.trim().toLowerCase(),
-                  paymentMethod: methodLabel,
-                  notes: mergedNotes,
-                  status: 'pending',
-                  paymentStatus: 'unpaid',
-                  ticketDeliveryStatus: 'pending',
-                });
-              }
+              const {
+                id: _oldId,
+                createdAt: _c,
+                updatedAt: _u,
+                reservationPnr: _rp,
+                airlinePnr: _ap,
+                ticketNumber: _tn,
+                airlineManageUrl: _mu,
+                airlineTicketUrl: _tu,
+                ticketDeliveredAt: _td,
+                ticketServiceType: _tst,
+                ticketServiceStatus: _tss,
+                ticketServiceReason: _tsr,
+                ticketServiceReissueDate: _tsrd,
+                ticketServiceReissueReturnDate: _tsrrd,
+                ticketServiceFee: _tsf,
+                ticketServiceDeskNote: _tsdn,
+                ticketServiceRequestedAt: _tsra,
+                ticketServiceUpdatedAt: _tsua,
+                ...rest
+              } = booking;
+              resolvedBookingId = await createBookingDoc({
+                ...rest,
+                userId: activeUser.uid,
+                customerEmail: booking.customerEmail.trim().toLowerCase(),
+                paymentMethod: methodLabel,
+                paymentTrxId: resolvedTrxId,
+                paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+                paymentSlipName: paymentSlipName || undefined,
+                paymentVerificationStatus: 'processing',
+                paymentSubmittedAt: nowIso,
+                notes: mergedNotes,
+                status: 'pending',
+                paymentStatus: 'unpaid',
+                ticketDeliveryStatus: 'pending',
+              });
             } catch {
-              // Keep local id if Firestore rejects
+              // Keep local id if Firestore/server rejects
             }
-          } else if (isStaffOrAdmin) {
-            await updateBookingAdmin(booking.id, {
-              paymentMethod: methodLabel,
-              status: 'confirmed',
-              paymentStatus: 'paid',
-              notes: mergedNotes,
-            }).catch(() => undefined);
-          } else if (
-            booking.userId === activeUser.uid &&
-            booking.status === 'pending' &&
-            booking.paymentStatus === 'unpaid'
-          ) {
+          } else if (booking.status === 'pending' && booking.paymentStatus === 'unpaid') {
             await submitBookingPaymentCustomer(booking.id, {
               paymentMethod: methodLabel,
               notes: mergedNotes,
+              paymentTrxId: resolvedTrxId,
+              paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+              paymentSlipName: paymentSlipName || undefined,
+              paymentVerificationStatus: 'processing',
+              paymentSubmittedAt: nowIso,
             }).catch(() => undefined);
           }
         }
@@ -905,13 +979,21 @@ export function PaymentGatewayView({
           userId: resolvedOwnerUid,
           customerEmail: booking.customerEmail.trim().toLowerCase(),
           paymentMethod: methodLabel,
+          paymentTrxId: resolvedTrxId,
+          paymentSlipDataUrl: paymentSlipDataUrl || booking.paymentSlipDataUrl,
+          paymentSlipName: paymentSlipName || booking.paymentSlipName,
+          paymentVerificationStatus: 'processing',
+          paymentSubmittedAt: nowIso,
           notes: mergedNotes,
-          status: booking.status === 'pending' ? 'confirmed' : booking.status,
-          paymentStatus: 'paid',
+          status: 'pending',
+          paymentStatus: 'unpaid',
           updatedAt: nowIso,
         };
       } else if (draftBooking) {
-        const mergedNotes = [draftBooking.notes?.trim(), `${methodLabel} (${paymentNote})`]
+        const mergedNotes = [
+          draftBooking.notes?.trim(),
+          `${methodLabel} (${paymentNote}) [PENDING VERIFICATION]`,
+        ]
           .filter(Boolean)
           .join(' | ');
         const cleanEmail = draftBooking.customerEmail.trim().toLowerCase();
@@ -927,25 +1009,20 @@ export function PaymentGatewayView({
             discountAmount: computedDiscount,
             totalAmount: computedPayable,
             paymentMethod: methodLabel,
+            paymentTrxId: resolvedTrxId,
+            paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+            paymentSlipName: paymentSlipName || undefined,
+            paymentVerificationStatus: 'processing',
+            paymentSubmittedAt: nowIso,
             notes: mergedNotes,
             ticketDeliveryStatus: 'pending',
-            status: isStaffOrAdmin ? 'confirmed' : 'pending',
-            paymentStatus: isStaffOrAdmin ? 'paid' : 'unpaid',
+            status: 'pending',
+            paymentStatus: 'unpaid',
           };
           try {
             savedId = await createBookingDoc(remotePayload);
           } catch {
-            if (isStaffOrAdmin) {
-              try {
-                savedId = await createBookingDoc({
-                  ...remotePayload,
-                  status: 'pending',
-                  paymentStatus: 'unpaid',
-                });
-              } catch {
-                // Keep local completed record if remote rules reject
-              }
-            }
+            // Keep local pending verification record if remote creation fails
           }
         }
 
@@ -958,10 +1035,15 @@ export function PaymentGatewayView({
           discountAmount: computedDiscount,
           totalAmount: computedPayable,
           paymentMethod: methodLabel,
+          paymentTrxId: resolvedTrxId,
+          paymentSlipDataUrl: paymentSlipDataUrl || undefined,
+          paymentSlipName: paymentSlipName || undefined,
+          paymentVerificationStatus: 'processing',
+          paymentSubmittedAt: nowIso,
           notes: mergedNotes,
           ticketDeliveryStatus: draftBooking.ticketDeliveryStatus || 'pending',
-          status: 'confirmed',
-          paymentStatus: 'paid',
+          status: 'pending',
+          paymentStatus: 'unpaid',
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -1035,52 +1117,83 @@ export function PaymentGatewayView({
           initial={{ opacity: 0, scale: 0.94, y: 16 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           transition={{ type: 'spring', stiffness: 300, damping: 24 }}
-          className="mti-modal-colorful max-w-xl w-full p-6 sm:p-8 text-center shadow-xl space-y-5"
+          className="mti-modal-colorful max-w-2xl w-full p-6 sm:p-8 text-center shadow-xl space-y-5"
         >
           <div className="mti-colorful-top-ribbon -mx-6 sm:-mx-8 -mt-6 sm:-mt-8 mb-2" aria-hidden="true" />
-          <div className="mti-pay-pulse h-16 w-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto border border-emerald-200">
-            <Wallet className="h-8 w-8" />
+          <div className="mti-pay-pulse h-16 w-16 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center mx-auto border border-amber-200">
+            <Clock className="h-8 w-8" />
           </div>
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold text-emerald-700">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-3 py-1 text-[11px] font-extrabold text-amber-800">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Advance Deposit Credited
+              Processing Verification · Admin / Manager Review
             </span>
             <h2 className="text-2xl font-extrabold text-[#00026E] mt-2">
-              {formatPrice(depositReceipt.amountUsd)} Added to Main Balance!
+              {formatPrice(depositReceipt.amountUsd)} Deposit Submitted!
             </h2>
-            <p className="text-xs text-slate-600 mt-1">
-              Transaction <strong className="font-mono text-[#00026E]">{depositReceipt.txId.toUpperCase()}</strong> via{' '}
-              <strong>{depositReceipt.methodLabel}</strong> · {depositReceipt.createdAtLabel}
+            <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+              Transaction <strong className="font-mono text-[#00026E]">{depositReceipt.txId.toUpperCase()}</strong> · TrxID{' '}
+              <strong className="font-mono text-indigo-800">{depositReceipt.paymentTrxId}</strong> via{' '}
+              <strong>{depositReceipt.methodLabel}</strong>. Your funds are held in <strong>Processing</strong> and will be credited to your Main Balance as soon as Admin or Operations Manager confirms your TrxID &amp; Transaction Slip.
             </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5">
-              <span className="block text-[10px] font-bold uppercase text-slate-400">Previous Balance</span>
-              <span className="text-sm font-extrabold text-slate-700 tabular-nums mt-0.5 block">
+              <span className="block text-[10px] font-bold uppercase text-slate-400">Current Main Balance</span>
+              <span className="text-sm font-extrabold text-slate-800 tabular-nums mt-0.5 block">
                 {formatPrice(depositReceipt.balanceBefore)}
               </span>
             </div>
-            <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3.5">
-              <span className="block text-[10px] font-bold uppercase text-emerald-700">Credited Deposit</span>
-              <span className="text-sm font-extrabold text-emerald-800 tabular-nums mt-0.5 block">
-                +{formatPrice(depositReceipt.amountUsd)}
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5">
+              <span className="block text-[10px] font-bold uppercase text-amber-800">Pending Deposit</span>
+              <span className="text-sm font-extrabold text-amber-900 tabular-nums mt-0.5 block">
+                {formatPrice(depositReceipt.amountUsd)} (Processing)
               </span>
             </div>
             <div className="rounded-xl bg-gradient-to-br from-[#00026E] to-indigo-800 text-white p-3.5">
-              <span className="block text-[10px] font-bold uppercase text-[#FCCD03]">New Main Balance</span>
+              <span className="block text-[10px] font-bold uppercase text-[#FCCD03]">Balance After Approval</span>
               <span className="text-base font-extrabold tabular-nums mt-0.5 block">
-                {formatPrice(depositReceipt.balanceAfter)}
+                {formatPrice(depositReceipt.balanceBefore + depositReceipt.amountUsd)}
               </span>
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2.5 pt-2">
+          {depositReceipt.paymentSlipDataUrl && (
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-left">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="h-4 w-4 text-indigo-700 shrink-0" />
+                <span className="text-xs font-bold text-[#00026E] truncate">
+                  Slip Attached: {depositReceipt.paymentSlipName || 'Transaction Proof'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setSlipViewerData({
+                    title: `Deposit Slip (${depositReceipt.txId.toUpperCase()})`,
+                    subtitle: depositReceipt.methodLabel,
+                    referenceCode: depositReceipt.txId.toUpperCase(),
+                    paymentMethod: depositReceipt.methodLabel,
+                    paymentTrxId: depositReceipt.paymentTrxId,
+                    slipDataUrl: depositReceipt.paymentSlipDataUrl,
+                    slipName: depositReceipt.paymentSlipName,
+                    amountLabel: formatPrice(depositReceipt.amountUsd),
+                    verificationStatus: 'pending',
+                  })
+                }
+                className="rounded-lg bg-white border border-indigo-300 px-3 py-1 text-xs font-extrabold text-[#00026E] hover:bg-indigo-600 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                View Slip
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
             <button
               type="button"
               onClick={onCancel}
-              className="mti-option-card rounded-xl border border-indigo-200 bg-white px-4 py-3 text-xs font-extrabold text-[#00026E] cursor-pointer"
+              className="mti-option-card rounded-xl border border-indigo-200 bg-white px-4 py-3 text-xs font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0"
             >
               Back
             </button>
@@ -1092,7 +1205,7 @@ export function PaymentGatewayView({
                   email: userProfile?.email || firebaseUser?.email || '',
                 })
               }
-              className="mti-btn-colorful mti-cta-sheen rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-3 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+              className="mti-btn-colorful mti-cta-sheen rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-3 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
             >
               <Download className="h-4 w-4" /> Download E-Receipt PDF
             </button>
@@ -1105,7 +1218,7 @@ export function PaymentGatewayView({
                   preferPrint: true,
                 })
               }
-              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:border-[#00026E] px-4 py-3 text-xs font-extrabold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:border-[#00026E] px-4 py-3 text-xs font-extrabold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Printer className="h-4 w-4" /> Print E-Receipt
             </button>
@@ -1116,23 +1229,29 @@ export function PaymentGatewayView({
                   onDepositDone({
                     txId: depositReceipt.txId,
                     amountUsd: depositReceipt.amountUsd,
-                    balanceAfter: depositReceipt.balanceAfter,
+                    balanceAfter: depositReceipt.balanceBefore,
                   });
                 } else {
                   onCancel();
                 }
               }}
-              className="mti-btn-colorful mti-cta-sheen flex-1 rounded-xl py-3 px-4 text-sm font-extrabold text-[#00026E] cursor-pointer"
+              className="mti-btn-colorful mti-cta-sheen rounded-xl py-3 px-5 text-sm font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0"
             >
-              Continue to Account / Booking
+              Continue to Account / Wallet
             </button>
           </div>
         </motion.div>
+
+        <PaymentSlipViewerModal
+          slip={slipViewerData}
+          onClose={() => setSlipViewerData(null)}
+        />
       </div>
     );
   }
 
   if (statusScreen === 'submitted' && savedBooking) {
+    const isPaidInstant = savedBooking.paymentStatus === 'paid';
     return (
       <div className="mti-stage-animated min-h-screen py-8 sm:py-10 px-4 flex items-center justify-center">
         <motion.div
@@ -1143,17 +1262,29 @@ export function PaymentGatewayView({
           className="mti-modal-colorful max-w-2xl w-full p-5 sm:p-7 text-center shadow-xl space-y-5"
         >
           <div className="mti-colorful-top-ribbon -mx-5 sm:-mx-7 -mt-5 sm:-mt-7 mb-2" aria-hidden="true" />
-          <div className="mti-pay-pulse h-14 w-14 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="h-8 w-8" />
+          <div
+            className={`mti-pay-pulse h-14 w-14 rounded-full flex items-center justify-center mx-auto ${
+              isPaidInstant ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600 border border-amber-200'
+            }`}
+          >
+            {isPaidInstant ? <CheckCircle2 className="h-8 w-8" /> : <Clock className="h-8 w-8" />}
           </div>
 
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-[11px] font-extrabold text-emerald-700">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-extrabold ${
+                isPaidInstant
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
               <ShieldCheck className="h-3.5 w-3.5" />
-              Payment Completed &amp; Confirmed
+              {isPaidInstant
+                ? 'Payment Completed & Confirmed'
+                : 'Processing Review · Pending Desk Confirmation'}
             </span>
             <h2 className="text-2xl font-extrabold text-[#00026E] mt-2">
-              Booking Confirmed!
+              {isPaidInstant ? 'Booking Confirmed!' : 'Payment Proof Submitted!'}
             </h2>
             <p className="text-xs text-slate-600 leading-relaxed mt-1">
               Reference{' '}
@@ -1170,10 +1301,51 @@ export function PaymentGatewayView({
                   <Copy className="h-3 w-3 text-slate-400" />
                 )}
               </button>{' '}
-              has been confirmed and saved to your {settings.brandShortName || 'MTI'} account via{' '}
-              <strong>{savedBooking.paymentMethod || 'Online Payment'}</strong>.
+              {isPaidInstant ? (
+                <>
+                  has been confirmed and saved to your {settings.brandShortName || 'MTI'} account via{' '}
+                  <strong>{savedBooking.paymentMethod || 'Main Balance'}</strong>.
+                </>
+              ) : (
+                <>
+                  has been recorded with TrxID{' '}
+                  <strong className="font-mono text-indigo-800">{savedBooking.paymentTrxId || 'SUBMITTED'}</strong> via{' '}
+                  <strong>{savedBooking.paymentMethod || 'Online Payment'}</strong>. Your booking stays in{' '}
+                  <strong>Processing</strong> until Admin / Manager / Staff verifies your TrxID &amp; Transaction Slip and confirms payment.
+                </>
+              )}
             </p>
           </div>
+
+          {!isPaidInstant && savedBooking.paymentSlipDataUrl && (
+            <div className="flex items-center justify-between gap-3 rounded-xl bg-indigo-50/70 border border-indigo-200 px-4 py-2.5 text-left">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="h-4 w-4 text-indigo-700 shrink-0" />
+                <span className="text-xs font-bold text-[#00026E] truncate">
+                  Uploaded Slip: {savedBooking.paymentSlipName || 'Transaction Proof'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setSlipViewerData({
+                    title: `Booking Payment Slip (${savedBooking.bookingRef})`,
+                    subtitle: savedBooking.title,
+                    referenceCode: savedBooking.bookingRef,
+                    paymentMethod: savedBooking.paymentMethod,
+                    paymentTrxId: savedBooking.paymentTrxId,
+                    slipDataUrl: savedBooking.paymentSlipDataUrl,
+                    slipName: savedBooking.paymentSlipName,
+                    amountLabel: formatPrice(savedBooking.totalAmount, savedBooking.currency),
+                    verificationStatus: savedBooking.paymentVerificationStatus || 'processing',
+                  })
+                }
+                className="rounded-lg bg-white border border-indigo-300 px-3 py-1 text-xs font-extrabold text-[#00026E] hover:bg-indigo-600 hover:text-white transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                View Slip
+              </button>
+            </div>
+          )}
 
           <PaymentReceiptSlipBody
             booking={savedBooking}
@@ -1183,7 +1355,7 @@ export function PaymentGatewayView({
             compact
           />
 
-          <div className="flex flex-wrap gap-2.5 pt-1 print:hidden">
+          <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1 print:hidden">
             <button
               type="button"
               onClick={() =>
@@ -1193,7 +1365,7 @@ export function PaymentGatewayView({
                   walletBalanceAfter: walletSettledAfter ?? undefined,
                 })
               }
-              className="mti-btn-colorful mti-cta-sheen rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 px-4 py-3 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+              className="mti-btn-colorful mti-cta-sheen rounded-xl bg-gradient-to-r from-emerald-600 via-teal-600 to-cyan-600 px-4 py-3 text-xs font-extrabold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" /> Download E-Receipt PDF
             </button>
@@ -1206,14 +1378,14 @@ export function PaymentGatewayView({
                   exchangeRateBdt: settings.exchangeRateBdt || 120,
                 })
               }
-              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:bg-blue-50 px-4 py-3 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:bg-blue-50 px-4 py-3 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Download className="h-3.5 w-3.5" /> Booking / E-Ticket PDF
             </button>
             <button
               type="button"
               onClick={() => setReceiptModalOpen(true)}
-              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:bg-blue-50 px-4 py-3 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:bg-blue-50 px-4 py-3 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Receipt className="h-3.5 w-3.5" /> Interactive E-Receipt
             </button>
@@ -1228,14 +1400,14 @@ export function PaymentGatewayView({
                   mode: 'receipt',
                 })
               }
-              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:border-[#00026E] px-4 py-3 text-xs font-extrabold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="mti-option-card rounded-xl border border-indigo-200 bg-white hover:border-[#00026E] px-4 py-3 text-xs font-extrabold text-slate-700 inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Printer className="h-3.5 w-3.5" /> Print Slip
             </button>
             <button
               type="button"
               onClick={() => onDone(savedBooking)}
-              className="mti-btn-colorful mti-cta-sheen flex-1 rounded-xl py-3 px-4 text-sm font-extrabold text-[#00026E] cursor-pointer"
+              className="mti-btn-colorful mti-cta-sheen rounded-xl py-3 px-5 text-sm font-extrabold text-[#00026E] cursor-pointer whitespace-nowrap shrink-0"
             >
               View Booking &amp; E-Ticket
             </button>
@@ -1249,6 +1421,10 @@ export function PaymentGatewayView({
           formatPrice={formatPrice}
           onClose={() => setReceiptModalOpen(false)}
         />
+        <PaymentSlipViewerModal
+          slip={slipViewerData}
+          onClose={() => setSlipViewerData(null)}
+        />
       </div>
     );
   }
@@ -1257,12 +1433,15 @@ export function PaymentGatewayView({
     availableMethods.find((m) => m.id === selectedMethod) ?? availableMethods[0] ?? PAYMENT_METHODS[0];
   const isCardMethod = selectedMethod === 'card' || selectedMethod === 'emi';
   const isBankTransferMethod = selectedMethod === 'npsb' || selectedMethod === 'netbanking';
+  const isMfsMethod = isMfsPaymentMethodId(selectedMethod);
+  const promptBlocked = isMerchantPromptBlocked(selectedMethod, mfsMode);
+  const slipRequiredNow = requiresPaymentSlipForMethod(selectedMethod, mfsMode);
   const mfsTheme = MFS_THEMES[selectedMethod] ?? MFS_THEMES.bkash;
   const authStages = isDepositMode
-    ? ['Verifying Payment Channel...', 'Crediting MTI Main Balance...', 'Issuing Deposit Ledger Receipt...']
+    ? ['Validating TrxID & Slip...', 'Recording Pending Deposit...', 'Preparing Deposit Verification Slip...']
     : selectedMethod === 'wallet'
       ? ['Checking Main Balance...', 'Debiting Wallet & Issuing Confirm...', 'Generating MTI Receipt...']
-      : ['Connecting SSLCommerz TLS 1.3...', 'Authorizing Payment Token...', 'Confirming MTI Booking...'];
+      : ['Uploading Payment Proof...', 'Holding Booking for Verification...', 'Generating E-Receipt Copy...'];
   const paddedCardDigits = cardDigits.padEnd(selectedCardNetwork === 'amex' ? 15 : 16, '•');
   const cardPreviewNumber =
     selectedCardNetwork === 'amex'
@@ -2008,6 +2187,27 @@ export function PaymentGatewayView({
                     </div>
                   </div>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                    {selectedMethod === 'emi'
+                      ? 'EMI Bank Authorization / TrxID *'
+                      : isDepositMode
+                        ? 'Card Bank Authorization / TrxID *'
+                        : 'Bank Authorization / TrxID (Optional)'}
+                  </label>
+                  <div className="mti-field-box mti-input-colorful min-h-[48px] rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                    <input
+                      type="text"
+                      required={selectedMethod === 'emi' || isDepositMode}
+                      value={cardOrEmiTrxId}
+                      onChange={(e) => setCardOrEmiTrxId(e.target.value.toUpperCase())}
+                      placeholder={selectedMethod === 'emi' ? 'e.g. EMI-BRAC-882190' : 'e.g. AUTH-993102'}
+                      className="w-full text-sm font-mono font-bold uppercase text-[#00026E] bg-transparent outline-none focus:shadow-none"
+                    />
+                  </div>
+                </div>
               </div>
             )}
 
@@ -2184,26 +2384,45 @@ export function PaymentGatewayView({
                 </div>
 
                 {/* Guided Mode Toggle */}
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   {[
-                    { id: 'prompt' as const, title: 'Merchant Prompt', sub: 'Authorize via phone alert' },
-                    { id: 'trxid' as const, title: 'Enter Paid TrxID', sub: 'Already sent via app' },
+                    { id: 'prompt' as const, title: 'Merchant Prompt', sub: 'Coming Soon · Automated Push' },
+                    { id: 'trxid' as const, title: 'Enter Paid TrxID', sub: 'Submit TrxID & Payment Slip' },
                   ].map((modeOpt) => {
                     const active = mfsMode === modeOpt.id;
+                    const isPrompt = modeOpt.id === 'prompt';
                     return (
                       <button
                         key={modeOpt.id}
                         type="button"
                         data-selected={active ? 'true' : 'false'}
-                        onClick={() => setMfsMode(modeOpt.id)}
-                        className={`mti-option-card rounded-xl border px-3 py-2.5 text-left cursor-pointer ${
+                        onClick={() => {
+                          setMfsMode(modeOpt.id);
+                          setError('');
+                        }}
+                        className={`mti-option-card rounded-xl border px-2.5 py-2.5 text-left cursor-pointer ${
                           active
-                            ? 'bg-gradient-to-r from-[#00026E] via-[#1338B8] to-[#0891B2] text-white border-[#00026E]'
+                            ? isPrompt
+                              ? 'bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white border-amber-600 shadow-sm'
+                              : 'bg-gradient-to-r from-[#00026E] via-[#1338B8] to-[#0891B2] text-white border-[#00026E] shadow-sm'
                             : 'bg-white/90 text-slate-700 border-indigo-200/70'
                         }`}
                       >
-                        <span className="block text-xs font-extrabold">{modeOpt.title}</span>
-                        <span className={`block text-[10px] ${active ? 'text-blue-200' : 'text-slate-500'}`}>
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <span className="text-xs font-extrabold leading-tight">{modeOpt.title}</span>
+                          {isPrompt && (
+                            <span
+                              className={`rounded-md px-1.5 py-0.5 text-[8.5px] font-extrabold uppercase tracking-tight whitespace-nowrap shrink-0 ${
+                                active
+                                  ? 'bg-white text-amber-700'
+                                  : 'bg-amber-100 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              COMING SOON
+                            </span>
+                          )}
+                        </div>
+                        <span className={`block text-[10px] mt-1 ${active ? 'text-white/90' : 'text-slate-500'}`}>
                           {modeOpt.sub}
                         </span>
                       </button>
@@ -2211,41 +2430,189 @@ export function PaymentGatewayView({
                   })}
                 </div>
 
-                <div>
-                  <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
-                    Registered {activeMethodObj?.label} Mobile Number *
-                  </label>
-                  <div className="mti-field-box mti-input-colorful min-h-[48px] rounded-xl px-3.5 py-2.5 flex items-center gap-2">
-                    <Smartphone
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: mfsTheme.accent }}
-                    />
-                    <input
-                      type="tel"
-                      required
-                      value={walletPhone}
-                      onChange={(e) => setWalletPhone(e.target.value)}
-                      placeholder="+880 17XX-XXXXXX"
-                      className="w-full text-sm font-mono font-bold text-[#00026E] bg-transparent outline-none focus:shadow-none"
-                    />
+                {promptBlocked ? (
+                  <div className="mti-panel-enter rounded-2xl border-2 border-amber-300 bg-gradient-to-br from-amber-50 via-orange-50 to-rose-50 p-4 space-y-3 shadow-xs">
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                      <div className="space-y-1">
+                        <p className="text-xs font-extrabold text-amber-950">
+                          {activeMethodObj?.label} Merchant Prompt is Coming Soon!
+                        </p>
+                        <p className="text-[11px] text-amber-900 leading-relaxed">
+                          Direct Merchant Prompt is not enabled right now. Please select{' '}
+                          <strong>Enter Paid TrxID</strong> beside Merchant Prompt, send your payment to Merchant Wallet{' '}
+                          <strong className="font-mono">{mfsTheme.merchantCode}</strong>, and submit your{' '}
+                          <strong>TrxID</strong> along with your <strong>Transaction Slip</strong> for verification.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMfsMode('trxid');
+                        setError('');
+                      }}
+                      className="mti-btn-colorful mti-cta-sheen w-full rounded-xl py-2.5 px-4 text-xs font-extrabold text-[#00026E] cursor-pointer"
+                    >
+                      Switch to Enter Paid TrxID →
+                    </button>
                   </div>
-                </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                        Registered {activeMethodObj?.label} Mobile Number *
+                      </label>
+                      <div className="mti-field-box mti-input-colorful min-h-[48px] rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                        <Smartphone
+                          className="h-4 w-4 shrink-0"
+                          style={{ color: mfsTheme.accent }}
+                        />
+                        <input
+                          type="tel"
+                          required
+                          value={walletPhone}
+                          onChange={(e) => setWalletPhone(e.target.value)}
+                          placeholder="+880 17XX-XXXXXX"
+                          className="w-full text-sm font-mono font-bold text-[#00026E] bg-transparent outline-none focus:shadow-none"
+                        />
+                      </div>
+                    </div>
 
-                {mfsMode === 'trxid' && (
-                  <div className="mti-panel-enter">
-                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
-                      {activeMethodObj?.label} Transaction ID (TrxID) *
-                    </label>
-                    <div className="mti-field-box mti-input-colorful min-h-[48px] rounded-xl px-3.5 py-2.5 flex items-center gap-2">
-                      <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
-                      <input
-                        type="text"
-                        required
-                        value={mfsTrxId}
-                        onChange={(e) => setMfsTrxId(e.target.value.toUpperCase())}
-                        placeholder="e.g. BGH7X92KL0"
-                        className="w-full text-sm font-mono font-bold uppercase text-[#00026E] bg-transparent outline-none focus:shadow-none"
-                      />
+                    <div className="mti-panel-enter">
+                      <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                        {activeMethodObj?.label} Paid Transaction ID (TrxID) *
+                      </label>
+                      <div className="mti-field-box mti-input-colorful min-h-[48px] rounded-xl px-3.5 py-2.5 flex items-center gap-2">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                        <input
+                          type="text"
+                          required
+                          value={mfsTrxId}
+                          onChange={(e) => setMfsTrxId(e.target.value.toUpperCase())}
+                          placeholder="e.g. BGH7X92KL0"
+                          className="w-full text-sm font-mono font-bold uppercase text-[#00026E] bg-transparent outline-none focus:shadow-none"
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* Shared Payment Transaction Slip Uploader (MFS TrxID, NPSB, Net Banking, 0% EMI, Card) */}
+            {selectedMethod !== 'wallet' && !promptBlocked && (
+              <div className="mti-panel-enter rounded-2xl border border-indigo-200/80 bg-gradient-to-br from-indigo-50/70 via-white to-cyan-50/60 p-4 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-extrabold text-[#00026E] inline-flex items-center gap-1.5">
+                    <Upload className="h-4 w-4 text-indigo-600" />
+                    Payment Transaction Slip (Screenshot / PDF){slipRequiredNow ? ' *' : ' (Optional)'}
+                  </label>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold uppercase whitespace-nowrap shrink-0 ${
+                      paymentSlipDataUrl
+                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                        : slipRequiredNow
+                          ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                          : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {paymentSlipDataUrl ? 'Slip Ready' : slipRequiredNow ? 'Required Proof' : 'Optional'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  {isDepositMode
+                    ? 'Upload your payment receipt or screenshot. Admin or Operations Manager will confirm your slip before crediting your Main Balance.'
+                    : 'Upload your payment receipt or screenshot. Your booking stays in Processing until MTI Desk confirms the TrxID & slip.'}
+                </p>
+
+                <input
+                  ref={slipInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,application/pdf"
+                  onChange={handleSlipFileChange}
+                  className="hidden"
+                  aria-label="Upload Payment Transaction Slip"
+                />
+
+                {!paymentSlipDataUrl ? (
+                  <button
+                    type="button"
+                    disabled={slipUploading}
+                    onClick={() => slipInputRef.current?.click()}
+                    className="w-full rounded-xl border-2 border-dashed border-indigo-300 bg-white hover:border-[#00026E] hover:bg-indigo-50/50 py-3.5 px-4 flex items-center justify-center gap-2 text-xs font-extrabold text-[#00026E] transition-colors cursor-pointer"
+                  >
+                    {slipUploading ? (
+                      <>
+                        <InlineSpinner size="sm" tone="navy" />
+                        <span>Optimizing Slip Proof...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Upload className="h-4 w-4 text-indigo-600" />
+                        <span>Choose Transaction Slip Image or PDF</span>
+                      </>
+                    )}
+                  </button>
+                ) : (
+                  <div className="rounded-xl bg-white border border-emerald-200 p-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      {paymentSlipDataUrl.startsWith('data:application/pdf') ? (
+                        <div className="h-11 w-11 rounded-lg bg-rose-50 border border-rose-200 flex items-center justify-center text-rose-600 shrink-0">
+                          <FileText className="h-5 w-5" />
+                        </div>
+                      ) : (
+                        <img
+                          src={paymentSlipDataUrl}
+                          alt={paymentSlipName || 'Payment Slip Preview'}
+                          className="h-11 w-11 rounded-lg object-cover border border-slate-200 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#00026E] truncate">
+                          {paymentSlipName || 'transaction-slip'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSlipViewerData({
+                              title: 'Attached Payment Slip Preview',
+                              paymentMethod: activeMethodObj?.label,
+                              paymentTrxId:
+                                selectedMethod === 'npsb' || selectedMethod === 'netbanking'
+                                  ? bankTrxRef
+                                  : isMfsMethod
+                                    ? mfsTrxId
+                                    : cardOrEmiTrxId,
+                              slipDataUrl: paymentSlipDataUrl,
+                              slipName: paymentSlipName,
+                              amountLabel: formatPrice(computedPayable, target?.currency),
+                              verificationStatus: 'processing',
+                            })
+                          }
+                          className="text-[11px] font-bold text-indigo-700 hover:underline cursor-pointer"
+                        >
+                          Preview Full Slip
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => slipInputRef.current?.click()}
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-[11px] font-bold text-[#00026E] cursor-pointer"
+                      >
+                        Replace
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleClearSlip}
+                        title="Remove slip"
+                        aria-label="Remove uploaded slip"
+                        className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
                 )}
@@ -2263,20 +2630,24 @@ export function PaymentGatewayView({
               </button>
               <button
                 type="submit"
-                disabled={submitting}
-                className="mti-btn-colorful mti-cta-sheen flex-1 rounded-xl py-3.5 text-sm font-extrabold text-[#00026E] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0 shadow-md"
+                disabled={submitting || promptBlocked}
+                className="mti-btn-colorful mti-cta-sheen flex-1 rounded-xl py-3.5 text-sm font-extrabold text-[#00026E] inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-55 whitespace-nowrap shrink-0 shadow-md"
               >
                 {submitting ? <InlineSpinner size="sm" tone="navy" /> : <ShieldCheck className="h-4 w-4" />}
                 <span>
-                  {submitting
-                    ? isDepositMode
-                      ? 'Crediting Main Balance...'
-                      : 'Authorizing Payment...'
-                    : isDepositMode
-                      ? `Deposit ${formatPrice(depositAmountUsd)} Now`
-                      : selectedMethod === 'wallet'
-                        ? `Confirm & Issue (${formatPrice(computedPayable, target?.currency)})`
-                        : `Pay ${formatPrice(computedPayable, target?.currency)}`}
+                  {promptBlocked
+                    ? 'Select Enter Paid TrxID to Continue'
+                    : submitting
+                      ? isDepositMode
+                        ? 'Submitting Deposit Proof...'
+                        : selectedMethod === 'wallet'
+                          ? 'Authorizing Main Balance...'
+                          : 'Submitting Payment Proof...'
+                      : isDepositMode
+                        ? `Submit ${formatPrice(depositAmountUsd)} Deposit Proof`
+                        : selectedMethod === 'wallet'
+                          ? `Confirm & Issue (${formatPrice(computedPayable, target?.currency)})`
+                          : `Submit Payment Proof (${formatPrice(computedPayable, target?.currency)})`}
                 </span>
               </button>
             </div>
@@ -2288,8 +2659,8 @@ export function PaymentGatewayView({
               <div className="mti-fare-list-bg rounded-2xl border border-indigo-200/80 p-5 space-y-4 shadow-xs">
                 <div className="flex items-center justify-between border-b border-indigo-200/60 pb-2.5">
                   <h3 className="text-sm font-extrabold text-[#00026E]">Deposit Summary</h3>
-                  <span className="rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold uppercase text-emerald-800">
-                    Wallet Credit
+                  <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold uppercase text-amber-800 whitespace-nowrap shrink-0">
+                    Desk Verified
                   </span>
                 </div>
                 <div className="space-y-2 text-xs">
@@ -2297,19 +2668,19 @@ export function PaymentGatewayView({
                     <span className="text-slate-500">Current Main Balance</span>
                     <span className="font-bold tabular-nums text-slate-800">{formatPrice(walletBalance)}</span>
                   </div>
-                  <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>Advance Deposit Credit</span>
+                  <div className="flex justify-between text-amber-700 font-bold">
+                    <span>Deposit Request</span>
                     <span className="tabular-nums">+{formatPrice(depositAmountUsd)}</span>
                   </div>
                   <div className="pt-2.5 border-t border-indigo-200 flex justify-between items-center font-extrabold text-[#00026E] text-sm">
-                    <span>Projected Balance</span>
+                    <span>After Approval</span>
                     <span className="mti-price-box-animated tabular-nums rounded-lg px-2.5 py-1">
                       {formatPrice(walletBalance + depositAmountUsd)}
                     </span>
                   </div>
                 </div>
                 <p className="text-[11px] text-slate-500 leading-relaxed">
-                  Deposited funds sit directly in your MTI Main Balance and can be used anytime to issue &amp; confirm flights, hotels, and packages instantly.
+                  Submitted deposits enter <strong>Processing</strong> and are added to your Main Balance as soon as Admin or Operations Manager confirms your TrxID &amp; Transaction Slip.
                 </p>
               </div>
             ) : target ? (

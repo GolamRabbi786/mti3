@@ -10,8 +10,17 @@ import {
   buildMultiCityFallbackFlights,
   computeNightsBetween,
   normalizeBookingHotels,
-  normalizePricelineFlights,
 } from './src/lib/travelNormalizers.ts';
+import {
+  buildDuffelHeaders,
+  buildDuffelOfferRequestBody,
+  DUFFEL_API_BASE,
+  DUFFEL_OFFER_ID_REGEX,
+  normalizeDuffelOffers,
+  normalizeDuffelPlaceSuggestions,
+  parseDuffelErrors,
+} from './src/lib/duffel.ts';
+import { excludeDuffelAirwaysFlights } from './src/lib/businessLogic.ts';
 import type {
   AirportLocation,
   ApiHiverAirlineSummary,
@@ -54,11 +63,19 @@ import {
   toPublicSlotSnapshot,
 } from './src/lib/apiPool.ts';
 
+import {
+  resolveEffectiveRoleFromStore,
+  resolveServerSessionFromRequest,
+  registerAuthAndAppRoutes,
+  syncProfileAvatarToStore,
+  verifySessionToken,
+  ensureNeonHydrated,
+} from './server/authStore.ts';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
 const BOOKING_HOST = 'booking-com15.p.rapidapi.com';
 const BOOKING_LEGACY_HOST = 'booking-com.p.rapidapi.com';
-const PRICELINE_HOST = 'priceline-com-provider.p.rapidapi.com';
 
 const FIREBASE_CONFIG = (() => {
   try {
@@ -68,9 +85,9 @@ const FIREBASE_CONFIG = (() => {
     return {};
   }
 })();
-const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId || 'gen-lang-client-0014455723';
+const FIREBASE_PROJECT_ID = FIREBASE_CONFIG.projectId || 'ai-studio-applet-webapp-ba4d3';
 const FIREBASE_DB_ID =
-  FIREBASE_CONFIG.firestoreDatabaseId || 'ai-studio-remixmtimalihatr-8cbd89b3-0a31-4196-bc42-1284577c3e3a';
+  FIREBASE_CONFIG.firestoreDatabaseId || 'ai-studio-remixmtimalihatr-dfd9cc42-e046-4fb2-ad89-f7555c471c10';
 
 const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'abubokkor3.1416@gmail.com',
@@ -80,6 +97,7 @@ const BOOTSTRAP_ADMIN_EMAILS = new Set([
   'husnayara0@gmail.com',
   'g.rabbiofficials@gmail.com',
   'golamrabbi25042000@gmail.com',
+  'admin786@gmail.com',
 ]);
 
 let cachedGoogleCerts: { expiresAtMs: number; certs: Record<string, string> } = {
@@ -179,6 +197,18 @@ async function verifyFirebaseToken(
 async function verifyAdminBearerToken(
   token: string,
 ): Promise<{ ok: true; uid: string; email: string } | { ok: false; status: number; error: string }> {
+  if (token.startsWith('mtisrv.')) {
+    const srv = verifySessionToken(token);
+    if (!srv) {
+      return { ok: false, status: 401, error: 'Invalid or expired server session token.' };
+    }
+    const role = resolveEffectiveRoleFromStore(srv.uid, srv.email, true, BOOTSTRAP_ADMIN_EMAILS);
+    if (role !== 'admin') {
+      return { ok: false, status: 403, error: 'Super Administrator clearance required.' };
+    }
+    return { ok: true, uid: srv.uid, email: srv.email };
+  }
+
   const verified = await verifyFirebaseToken(token);
   if (!verified.ok) return verified;
 
@@ -186,7 +216,13 @@ async function verifyAdminBearerToken(
     return { ok: false, status: 403, error: 'Verified email required for administrator access.' };
   }
 
-  if (BOOTSTRAP_ADMIN_EMAILS.has(verified.email)) {
+  const storedRole = resolveEffectiveRoleFromStore(
+    verified.uid,
+    verified.email,
+    verified.emailVerified,
+    BOOTSTRAP_ADMIN_EMAILS,
+  );
+  if (storedRole === 'admin') {
     return { ok: true, uid: verified.uid, email: verified.email };
   }
 
@@ -205,38 +241,85 @@ async function verifyAdminBearerToken(
 }
 
 async function requireSignedInAuth(req: Request, res: Response, next: NextFunction) {
+  await ensureNeonHydrated();
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-  if (!match?.[1]) {
-    return res.status(401).json({ error: 'Authentication required.' });
+  const token = match?.[1]?.trim() || '';
+
+  if (token.startsWith('mtisrv.')) {
+    const srv = verifySessionToken(token);
+    if (!srv) {
+      return res.status(401).json({ error: 'Invalid or expired session.' });
+    }
+    (req as Request & { authUser?: { uid: string; email: string; emailVerified: boolean } }).authUser = {
+      uid: srv.uid,
+      email: srv.email,
+      emailVerified: true,
+    };
+    return next();
   }
-  const result = await verifyFirebaseToken(match[1].trim());
-  if (!result.ok) {
-    return res.status(result.status).json({ error: result.error });
+
+  if (token && token !== 'local-session-token') {
+    const result = await verifyFirebaseToken(token);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    (req as Request & { authUser?: { uid: string; email: string; emailVerified: boolean } }).authUser = {
+      uid: result.uid,
+      email: result.email,
+      emailVerified: result.emailVerified,
+    };
+    return next();
   }
-  (req as Request & { authUser?: { uid: string; email: string; emailVerified: boolean } }).authUser = {
-    uid: result.uid,
-    email: result.email,
-    emailVerified: result.emailVerified,
-  };
-  next();
+
+  const cookieSession = resolveServerSessionFromRequest(req);
+  if (cookieSession) {
+    (req as Request & { authUser?: { uid: string; email: string; emailVerified: boolean } }).authUser = {
+      uid: cookieSession.uid,
+      email: cookieSession.email,
+      emailVerified: true,
+    };
+    return next();
+  }
+
+  return res.status(401).json({ error: 'Authentication required.' });
 }
 
 async function requireAdminAuth(req: Request, res: Response, next: NextFunction) {
+  await ensureNeonHydrated();
   const authHeader = req.headers.authorization || '';
   const match = /^Bearer\s+(.+)$/i.exec(authHeader);
-  if (!match?.[1]) {
-    return res.status(401).json({ error: 'Administrator authentication required.' });
+  const token = match?.[1]?.trim() || '';
+  if (token) {
+    const result = await verifyAdminBearerToken(token);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    (req as Request & { adminUser?: { uid: string; email: string } }).adminUser = {
+      uid: result.uid,
+      email: result.email,
+    };
+    return next();
   }
-  const result = await verifyAdminBearerToken(match[1].trim());
-  if (!result.ok) {
-    return res.status(result.status).json({ error: result.error });
+
+  const cookieSession = resolveServerSessionFromRequest(req);
+  if (cookieSession) {
+    const role = resolveEffectiveRoleFromStore(
+      cookieSession.uid,
+      cookieSession.email,
+      true,
+      BOOTSTRAP_ADMIN_EMAILS,
+    );
+    if (role === 'admin') {
+      (req as Request & { adminUser?: { uid: string; email: string } }).adminUser = {
+        uid: cookieSession.uid,
+        email: cookieSession.email,
+      };
+      return next();
+    }
   }
-  (req as Request & { adminUser?: { uid: string; email: string } }).adminUser = {
-    uid: result.uid,
-    email: result.email,
-  };
-  next();
+
+  return res.status(401).json({ error: 'Administrator authentication required.' });
 }
 
 const APIHIVER_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
@@ -251,15 +334,15 @@ let poolPreferProvider: ApiPreferProvider = 'auto';
 let totalPoolFailovers = 0;
 
 const activeSlotByProvider: Record<ApiProviderId, string | null> = {
+  duffel: poolSlots.find((s) => s.provider === 'duffel' && s.configured)?.slotId ?? null,
   apihiver: poolSlots.find((s) => s.provider === 'apihiver' && s.configured)?.slotId ?? null,
   booking: poolSlots.find((s) => s.provider === 'booking' && s.configured)?.slotId ?? null,
-  priceline: poolSlots.find((s) => s.provider === 'priceline' && s.configured)?.slotId ?? null,
 };
 
 const roundRobinCursors: Record<ApiProviderId, number> = {
+  duffel: 0,
   apihiver: 0,
   booking: 0,
-  priceline: 0,
 };
 
 const slotRateQueueTail = new Map<string, Promise<void>>();
@@ -288,11 +371,30 @@ function paceSlotRequest<T>(slotId: string, minDelayMs: number, task: () => Prom
 
 function captureSlotRateHeaders(slot: InternalCredentialSlot, headers?: Headers) {
   if (!headers) return;
-  const qLimit = Number(headers.get('x-ratelimit-quota-limit') ?? headers.get('x-ratelimit-requests-limit') ?? '');
-  const qRem = Number(
-    headers.get('x-ratelimit-quota-remaining') ?? headers.get('x-ratelimit-requests-remaining') ?? '',
+  const qLimit = Number(
+    headers.get('ratelimit-limit') ??
+      headers.get('x-ratelimit-quota-limit') ??
+      headers.get('x-ratelimit-requests-limit') ??
+      '',
   );
-  const qReset = Number(headers.get('x-ratelimit-quota-reset') ?? headers.get('x-ratelimit-requests-reset') ?? '');
+  const qRem = Number(
+    headers.get('ratelimit-remaining') ??
+      headers.get('x-ratelimit-quota-remaining') ??
+      headers.get('x-ratelimit-requests-remaining') ??
+      '',
+  );
+  const rawReset =
+    headers.get('ratelimit-reset') ??
+    headers.get('x-ratelimit-quota-reset') ??
+    headers.get('x-ratelimit-requests-reset') ??
+    '';
+  let qReset = Number(rawReset);
+  if (!Number.isFinite(qReset) && rawReset) {
+    const parsedResetMs = Date.parse(rawReset);
+    if (!Number.isNaN(parsedResetMs)) {
+      qReset = Math.max(0, Math.round((parsedResetMs - Date.now()) / 1000));
+    }
+  }
   if (Number.isFinite(qLimit) && qLimit > 0) slot.quotaLimit = qLimit;
   if (Number.isFinite(qRem) && qRem >= 0) slot.quotaRemaining = qRem;
   if (Number.isFinite(qReset) && qReset >= 0) slot.quotaResetSec = qReset;
@@ -313,7 +415,7 @@ function getActiveOrPrimarySlot(provider: ApiProviderId): InternalCredentialSlot
 }
 
 function getPoolSummary(): ApiPoolSummary {
-  for (const provider of ['apihiver', 'booking', 'priceline'] as const) {
+  for (const provider of ['duffel', 'apihiver', 'booking'] as const) {
     const candidates = sortCandidateSlots(poolSlots, provider, poolRoutingMode, roundRobinCursors[provider]);
     if (candidates.length > 0) {
       if (!candidates.some((c) => c.slotId === activeSlotByProvider[provider])) {
@@ -336,7 +438,7 @@ function getPoolSummary(): ApiPoolSummary {
     totalFailovers: totalPoolFailovers,
     activeApiHiverSlotId: activeSlotByProvider.apihiver,
     activeBookingSlotId: activeSlotByProvider.booking,
-    activePricelineSlotId: activeSlotByProvider.priceline,
+    activeDuffelSlotId: activeSlotByProvider.duffel,
     configuredSlots: publicSlots.filter((s) => s.configured).length,
     healthySlots: publicSlots.filter((s) => s.configured && s.enabled && s.status !== 'exhausted' && s.status !== 'cooldown').length,
     exhaustedSlots: publicSlots.filter((s) => s.status === 'exhausted').length,
@@ -362,11 +464,22 @@ function cleanQueryText(input: unknown, maxLen = 80): string {
   return input.trim().slice(0, maxLen).replace(/[<>{}]/g, '');
 }
 
-async function fetchWithTimeout(url: string, headers: Record<string, string>, timeoutMs = 7000) {
+async function fetchWithTimeout(
+  url: string,
+  headers: Record<string, string>,
+  timeoutMs = 7000,
+  method: 'GET' | 'POST' = 'GET',
+  body?: string,
+) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { method: 'GET', headers, signal: controller.signal });
+    const res = await fetch(url, {
+      method,
+      headers,
+      body: method === 'POST' ? body : undefined,
+      signal: controller.signal,
+    });
     const text = await res.text();
     let json: unknown = null;
     try {
@@ -391,9 +504,15 @@ interface PoolHttpCallResult {
   failoverNote?: string;
 }
 
-async function executePooledHttpGet(
+async function executePooledHttpRequest(
   provider: ApiProviderId,
-  buildRequest: (slot: InternalCredentialSlot) => { url: string; headers: Record<string, string>; minPaceMs?: number },
+  buildRequest: (slot: InternalCredentialSlot) => {
+    url: string;
+    headers: Record<string, string>;
+    method?: 'GET' | 'POST';
+    body?: string;
+    minPaceMs?: number;
+  },
   options: { timeoutMs?: number; forceSlotId?: string } = {},
 ): Promise<PoolHttpCallResult> {
   const candidates = options.forceSlotId
@@ -434,7 +553,13 @@ async function executePooledHttpGet(
     const start = Date.now();
     try {
       const resp = await paceSlotRequest(slot.slotId, reqDef.minPaceMs ?? 0, () =>
-        fetchWithTimeout(reqDef.url, reqDef.headers, options.timeoutMs ?? 6000),
+        fetchWithTimeout(
+          reqDef.url,
+          reqDef.headers,
+          options.timeoutMs ?? 6000,
+          reqDef.method ?? 'GET',
+          reqDef.body,
+        ),
       );
       const latencyMs = Date.now() - start;
       captureSlotRateHeaders(slot, resp.headers);
@@ -708,69 +833,108 @@ async function lookupFlightGdsContext(flightList: FlightResult[]): Promise<{
   };
 }
 
-async function fetchPricelineFlightsIfReady(params: {
-  origin: string;
-  destination: string;
-  departureDate: string;
+async function executePooledHttpGet(
+  provider: ApiProviderId,
+  buildRequest: (slot: InternalCredentialSlot) => { url: string; headers: Record<string, string>; minPaceMs?: number },
+  options: { timeoutMs?: number; forceSlotId?: string } = {},
+): Promise<PoolHttpCallResult> {
+  return executePooledHttpRequest(provider, (slot) => ({ ...buildRequest(slot), method: 'GET' }), options);
+}
+
+async function fetchDuffelFlightsIfReady(params: {
+  slices: Array<{ origin: string; destination: string; departureDate: string }>;
   returnDate?: string;
-  tripType: 'oneway' | 'roundway';
+  tripType: 'oneway' | 'roundway' | 'multicity';
   cabinClass: string;
   adults: number;
+  children?: number;
+  infants?: number;
+  multiLegs?: MultiCityLegInput[];
 }): Promise<{
   flights: FlightResult[];
+  offerRequestId?: string;
+  liveMode: boolean;
+  totalOffersReceived: number;
   slotUsed: InternalCredentialSlot | null;
   failoverTriggered: boolean;
   failoverNote?: string;
+  errorMessage?: string;
 }> {
-  if (poolPreferProvider === 'apihiver' || !hasAnyHealthySlot('priceline')) {
-    return { flights: [], slotUsed: null, failoverTriggered: false };
-  }
-
-  const qs = new URLSearchParams({
-    class_type: params.cabinClass,
-    location_departure: params.origin,
-    location_arrival: params.destination,
-    itinerary_type: params.tripType === 'roundway' ? 'ROUND_TRIP' : 'ONE_WAY',
-    date_departure: params.departureDate,
-    number_of_passengers: String(Math.max(1, Math.min(9, params.adults))),
-    sort_order: 'PRICE',
-  });
-  if (params.tripType === 'roundway' && params.returnDate) {
-    qs.set('date_departure_return', params.returnDate);
-  }
-  const url = `https://${PRICELINE_HOST}/v1/flights/search?${qs.toString()}`;
-  const resp = await executePooledHttpGet(
-    'priceline',
-    (slot) => ({
-      url,
-      headers: {
-        'x-rapidapi-key': slot.secret,
-        'x-rapidapi-host': PRICELINE_HOST,
-      },
-    }),
-    { timeoutMs: 6500 },
-  );
-
-  if (!resp.ok || !resp.json) {
+  if (!hasAnyHealthySlot('duffel')) {
     return {
       flights: [],
-      slotUsed: resp.slotUsed,
-      failoverTriggered: resp.failoverTriggered,
-      failoverNote: resp.failoverNote,
+      liveMode: false,
+      totalOffersReceived: 0,
+      slotUsed: null,
+      failoverTriggered: false,
     };
   }
 
-  const normalized = normalizePricelineFlights(resp.json, {
-    origin: params.origin,
-    destination: params.destination,
-    departureDate: params.departureDate,
+  let payloadJson: string;
+  try {
+    const requestPayload = buildDuffelOfferRequestBody({
+      slices: params.slices,
+      adults: params.adults,
+      children: params.children,
+      infants: params.infants,
+      cabinClass: params.cabinClass,
+      maxConnections: 1,
+    });
+    payloadJson = JSON.stringify(requestPayload);
+  } catch (err) {
+    return {
+      flights: [],
+      liveMode: false,
+      totalOffersReceived: 0,
+      slotUsed: null,
+      failoverTriggered: false,
+      errorMessage: err instanceof Error ? err.message : 'Invalid flight search request.',
+    };
+  }
+
+  const url = `${DUFFEL_API_BASE}/air/offer_requests?return_offers=true&supplier_timeout=18000`;
+  const resp = await executePooledHttpRequest(
+    'duffel',
+    (slot) => ({
+      url,
+      method: 'POST',
+      headers: buildDuffelHeaders(slot.secret),
+      body: payloadJson,
+    }),
+    { timeoutMs: 22000 },
+  );
+
+  if (!resp.ok || !resp.json) {
+    const parsedErr = parseDuffelErrors(resp.json);
+    return {
+      flights: [],
+      liveMode: false,
+      totalOffersReceived: 0,
+      slotUsed: resp.slotUsed,
+      failoverTriggered: resp.failoverTriggered,
+      failoverNote: resp.failoverNote,
+      errorMessage: parsedErr.message,
+    };
+  }
+
+  const payingTravelers = Math.max(1, (params.adults || 1) + (params.children || 0));
+  const normalized = normalizeDuffelOffers(resp.json, {
+    origin: params.slices[0]?.origin,
+    destination: params.slices[0]?.destination,
+    departureDate: params.slices[0]?.departureDate,
     returnDate: params.returnDate,
     tripType: params.tripType,
     cabinClass: params.cabinClass,
+    travelersCount: payingTravelers,
+    multiLegs: params.multiLegs,
+    maxResults: 60,
   });
 
   return {
-    flights: normalized,
+    flights: excludeDuffelAirwaysFlights(normalized.flights),
+    offerRequestId: normalized.offerRequestId,
+    liveMode: normalized.liveMode,
+    totalOffersReceived: normalized.totalOffersReceived,
     slotUsed: resp.slotUsed,
     failoverTriggered: resp.failoverTriggered,
     failoverNote: resp.failoverNote,
@@ -1095,16 +1259,21 @@ async function createApp() {
     return res.send(html);
   });
 
-  app.use(express.json({ limit: '256kb' }));
+  app.use(express.json({ limit: '512kb' }));
+  registerAuthAndAppRoutes(app, {
+    verifyFirebaseToken,
+    bootstrapAdminEmails: BOOTSTRAP_ADMIN_EMAILS,
+  });
+  void ensureNeonHydrated();
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const pool = getPoolSummary();
     res.json({
       ok: true,
-      pricelineConfigured: hasAnyConfiguredSlot('priceline'),
+      duffelConfigured: hasAnyConfiguredSlot('duffel'),
       bookingConfigured: hasAnyConfiguredSlot('booking'),
       apihiverConfigured: hasAnyConfiguredSlot('apihiver'),
-      engineMode: pool.configuredSlots > 1 ? 'multi_key_pool' : 'apihiver_primary',
+      engineMode: pool.configuredSlots > 1 ? 'multi_key_pool' : 'duffel_primary',
       routingMode: pool.routingMode,
       autoFailover: pool.autoFailover,
       configuredSlots: pool.configuredSlots,
@@ -1234,11 +1403,51 @@ async function createApp() {
   app.get('/api/flights/airports', async (req: Request, res: Response) => {
     const queryText = cleanQueryText(req.query.query ?? req.query.q, 40);
     const { airports: localMatches, matchedAirlines } = searchIataAirportsAndAirlines(queryText, 40);
+    const hasHealthyDuffel = hasAnyHealthySlot('duffel');
     const hasHealthyApiHiver = hasAnyHealthySlot('apihiver');
 
-    if (queryText.length < 2 || !hasHealthyApiHiver) {
+    if (queryText.length < 2 || (!hasHealthyDuffel && !hasHealthyApiHiver)) {
       return res.json({
-        source: hasAnyConfiguredSlot('apihiver') ? 'apihiver_local_cache' : 'catalog_fallback',
+        source: hasAnyConfiguredSlot('duffel') ? 'duffel_local_cache' : hasAnyConfiguredSlot('apihiver') ? 'apihiver_local_cache' : 'catalog_fallback',
+        duffelConfigured: hasAnyConfiguredSlot('duffel'),
+        apihiverConfigured: hasAnyConfiguredSlot('apihiver'),
+        locations: localMatches,
+        airlines: matchedAirlines,
+      });
+    }
+
+    const localAsLocations: AirportLocation[] = localMatches.map((a) => ({
+      ...a,
+      source: 'local',
+    }));
+
+    // Primary airport suggestions via Duffel GET /places/suggestions
+    if (hasHealthyDuffel) {
+      const duffelRes = await executePooledHttpGet(
+        'duffel',
+        (slot) => ({
+          url: `${DUFFEL_API_BASE}/places/suggestions?query=${encodeURIComponent(queryText)}`,
+          headers: buildDuffelHeaders(slot.secret),
+        }),
+        { timeoutMs: 4500 },
+      );
+      const duffelAirports = duffelRes.ok ? normalizeDuffelPlaceSuggestions(duffelRes.json) : [];
+      if (duffelAirports.length > 0) {
+        const mergedLocations = mergeAirportLocations(duffelAirports, localAsLocations, 40);
+        return res.json({
+          source: 'duffel',
+          duffelConfigured: true,
+          apihiverConfigured: hasAnyConfiguredSlot('apihiver'),
+          locations: mergedLocations,
+          airlines: matchedAirlines.slice(0, 20),
+        });
+      }
+    }
+
+    if (!hasHealthyApiHiver) {
+      return res.json({
+        source: 'catalog_fallback',
+        duffelConfigured: hasAnyConfiguredSlot('duffel'),
         apihiverConfigured: hasAnyConfiguredSlot('apihiver'),
         locations: localMatches,
         airlines: matchedAirlines,
@@ -1253,10 +1462,6 @@ async function createApp() {
     const apiHiverAirports = normalizeApiHiverAirportsResponse(airportsPayload.json).map(apiHiverAirportToLocation);
     const apiHiverAirlines = normalizeApiHiverAirlinesResponse(airlinesPayload.json);
 
-    const localAsLocations: AirportLocation[] = localMatches.map((a) => ({
-      ...a,
-      source: 'local',
-    }));
     const mergedLocations = mergeAirportLocations(apiHiverAirports, localAsLocations, 40);
 
     const mergedAirlinesMap = new Map<string, Record<string, unknown>>();
@@ -1282,10 +1487,38 @@ async function createApp() {
 
     return res.json({
       source: apiHiverAirports.length > 0 || apiHiverAirlines.length > 0 ? 'apihiver' : 'catalog_fallback',
+      duffelConfigured: hasAnyConfiguredSlot('duffel'),
       apihiverConfigured: hasAnyConfiguredSlot('apihiver'),
       locations: mergedLocations,
       airlines: [...mergedAirlinesMap.values()].slice(0, 20),
     });
+  });
+
+  app.get('/api/flights/offers/:id', async (req: Request, res: Response) => {
+    const offerId = cleanQueryText(req.params.id, 64);
+    if (!DUFFEL_OFFER_ID_REGEX.test(offerId)) {
+      return res.status(400).json({ error: 'Invalid Duffel offer identifier.' });
+    }
+    if (!hasAnyHealthySlot('duffel')) {
+      return res.status(503).json({ error: 'Duffel flight API is not configured on the server.' });
+    }
+    const resp = await executePooledHttpGet(
+      'duffel',
+      (slot) => ({
+        url: `${DUFFEL_API_BASE}/air/offers/${encodeURIComponent(offerId)}`,
+        headers: buildDuffelHeaders(slot.secret),
+      }),
+      { timeoutMs: 8000 },
+    );
+    if (!resp.ok || !resp.json) {
+      const parsed = parseDuffelErrors(resp.json);
+      return res.status(resp.status && resp.status >= 400 ? resp.status : 502).json({
+        error: parsed.message,
+        code: parsed.code,
+      });
+    }
+    const dataObj = (resp.json as { data?: unknown }).data ?? resp.json;
+    return res.json({ ok: true, source: 'duffel', offer: dataObj });
   });
 
   app.get('/api/flights/gds-lookup', async (req: Request, res: Response) => {
@@ -1338,7 +1571,9 @@ async function createApp() {
     const tripType = cleanQueryText(req.query.tripType || (req.query.returnDate ? 'roundway' : 'oneway'), 16).toLowerCase();
     const cabinClassRaw = cleanQueryText(req.query.cabinClass || 'ECO', 6).toUpperCase();
     const cabinClass = ['ECO', 'PEC', 'BUS', 'FST'].includes(cabinClassRaw) ? cabinClassRaw : 'ECO';
-    const adults = Math.min(9, Math.max(1, Number(req.query.adults || 1) || 1));
+    const adults = Math.min(9, Math.max(1, Math.floor(Number(req.query.adults || 1) || 1)));
+    const children = Math.min(Math.max(0, 9 - adults), Math.max(0, Math.floor(Number(req.query.children || 0) || 0)));
+    const infants = Math.min(adults, Math.max(0, Math.floor(Number(req.query.infants || 0) || 0)));
 
     if (tripType === 'multicity') {
       let parsedLegs: MultiCityLegInput[] = [];
@@ -1389,34 +1624,52 @@ async function createApp() {
         }
       }
 
-      const fallbackMc = buildMultiCityFallbackFlights({
-        legs: parsedLegs,
+      const duffelAttempt = await fetchDuffelFlightsIfReady({
+        slices: parsedLegs,
+        tripType: 'multicity',
         cabinClass,
+        adults,
+        children,
+        infants,
+        multiLegs: parsedLegs,
       });
-      const gdsContext = await lookupFlightGdsContext(fallbackMc);
-      const enrichedMc = enrichFlightResultsWithApiHiver(fallbackMc, gdsContext);
+
+      const filteredDuffelFlights = excludeDuffelAirwaysFlights(duffelAttempt.flights);
+      const usedDuffel = filteredDuffelFlights.length > 0;
+      const results = excludeDuffelAirwaysFlights(
+        usedDuffel
+          ? filteredDuffelFlights
+          : buildMultiCityFallbackFlights({
+              legs: parsedLegs,
+              cabinClass,
+            }),
+      );
       const engineMeta: SearchEngineMeta = {
-        activeProvider: gdsContext.apiHiverVerified ? 'apihiver' : 'mti_gds',
-        activeSlotId: gdsContext.slotUsed?.slotId ?? null,
-        activeSlotLabel: gdsContext.slotUsed
-          ? `${gdsContext.slotUsed.label} (${gdsContext.slotUsed.maskedFingerprint})`
+        activeProvider: usedDuffel ? 'duffel' : 'mti_gds',
+        activeSlotId: usedDuffel ? duffelAttempt.slotUsed?.slotId ?? null : null,
+        activeSlotLabel: usedDuffel && duffelAttempt.slotUsed
+          ? `${duffelAttempt.slotUsed.label} (${duffelAttempt.slotUsed.maskedFingerprint})`
           : 'MTI Multi-Channel GDS Engine',
         routingMode: poolRoutingMode,
-        failoverTriggered: gdsContext.failoverTriggered,
-        failoverNote: gdsContext.failoverNote,
-        gdsEngine: 'Sabre Red 360 · IATA NDC 21.3 · Global GDS',
+        failoverTriggered: duffelAttempt.failoverTriggered,
+        failoverNote: duffelAttempt.failoverNote,
+        gdsEngine: usedDuffel
+          ? 'Duffel API v2 · NDC & GDS Aggregator'
+          : 'Sabre Red 360 · IATA NDC 21.3 · Global GDS',
         checkedAt: new Date().toISOString(),
       };
       return res.json({
-        source: gdsContext.apiHiverVerified ? 'apihiver' : 'catalog_fallback',
-        live: gdsContext.apiHiverVerified,
-        apiHiverEnriched: gdsContext.apiHiverVerified,
-        gdsEngine: 'APIHiver · Sabre GDS / NDC Direct / Global GDS',
+        source: usedDuffel ? 'duffel' : 'catalog_fallback',
+        live: usedDuffel,
+        duffelOfferRequestId: duffelAttempt.offerRequestId,
+        duffelLiveMode: usedDuffel ? duffelAttempt.liveMode : false,
+        duffelConfigured: hasAnyConfiguredSlot('duffel'),
+        gdsEngine: engineMeta.gdsEngine,
         engineMeta,
         tripType: 'multicity',
         legsCount: parsedLegs.length,
-        totalCount: enrichedMc.length,
-        results: enrichedMc,
+        totalCount: results.length,
+        results,
       });
     }
 
@@ -1444,19 +1697,28 @@ async function createApp() {
         new Date((Date.parse(departureDate) || Date.now()) + 4 * 86400000).toISOString().slice(0, 10)
       : '';
 
-    const pricelineAttempt = await fetchPricelineFlightsIfReady({
-      origin,
-      destination,
-      departureDate,
+    const slices = isRoundWay
+      ? [
+          { origin, destination, departureDate },
+          { origin: destination, destination: origin, departureDate: effectiveReturnDate },
+        ]
+      : [{ origin, destination, departureDate }];
+
+    const duffelAttempt = await fetchDuffelFlightsIfReady({
+      slices,
       returnDate: effectiveReturnDate,
       tripType: isRoundWay ? 'roundway' : 'oneway',
       cabinClass,
       adults,
+      children,
+      infants,
     });
 
-    const baseFlights =
-      pricelineAttempt.flights.length > 0
-        ? pricelineAttempt.flights
+    const filteredDuffelFlights = excludeDuffelAirwaysFlights(duffelAttempt.flights);
+    const usedDuffel = filteredDuffelFlights.length > 0;
+    const baseFlights = excludeDuffelAirwaysFlights(
+      usedDuffel
+        ? filteredDuffelFlights
         : buildFallbackFlights({
             origin,
             destination,
@@ -1464,44 +1726,36 @@ async function createApp() {
             returnDate: effectiveReturnDate,
             tripType: isRoundWay ? 'roundway' : 'oneway',
             cabinClass,
-          });
-
-    const gdsContext = await lookupFlightGdsContext(baseFlights);
-    const enrichedFlights = enrichFlightResultsWithApiHiver(baseFlights, gdsContext);
-    const usedPriceline = pricelineAttempt.flights.length > 0;
-    const primarySlot = usedPriceline ? pricelineAttempt.slotUsed : gdsContext.slotUsed;
-    const combinedFailover = Boolean(pricelineAttempt.failoverTriggered || gdsContext.failoverTriggered);
-    const combinedFailoverNote = [pricelineAttempt.failoverNote, gdsContext.failoverNote]
-      .filter(Boolean)
-      .join(' | ');
+          }),
+    );
 
     const engineMeta: SearchEngineMeta = {
-      activeProvider: usedPriceline
-        ? 'priceline'
-        : gdsContext.apiHiverVerified
-          ? 'apihiver'
-          : 'mti_gds',
-      activeSlotId: primarySlot?.slotId ?? null,
-      activeSlotLabel: primarySlot
-        ? `${primarySlot.label} (${primarySlot.maskedFingerprint})`
+      activeProvider: usedDuffel ? 'duffel' : 'mti_gds',
+      activeSlotId: usedDuffel ? duffelAttempt.slotUsed?.slotId ?? null : null,
+      activeSlotLabel: usedDuffel && duffelAttempt.slotUsed
+        ? `${duffelAttempt.slotUsed.label} (${duffelAttempt.slotUsed.maskedFingerprint})`
         : 'MTI Multi-Channel GDS Engine',
       routingMode: poolRoutingMode,
-      failoverTriggered: combinedFailover,
-      failoverNote: combinedFailoverNote || undefined,
-      gdsEngine: 'Sabre Red 360 · IATA NDC 21.3 · Global GDS',
+      failoverTriggered: duffelAttempt.failoverTriggered,
+      failoverNote: duffelAttempt.failoverNote,
+      gdsEngine: usedDuffel
+        ? 'Duffel API v2 · NDC & GDS Aggregator'
+        : 'Sabre Red 360 · IATA NDC 21.3 · Global GDS',
       checkedAt: new Date().toISOString(),
     };
 
     return res.json({
-      source: usedPriceline ? 'priceline' : gdsContext.apiHiverVerified ? 'apihiver' : 'catalog_fallback',
-      live: usedPriceline || gdsContext.apiHiverVerified,
-      apiHiverEnriched: gdsContext.apiHiverVerified,
-      gdsEngine: 'APIHiver · Sabre GDS / NDC Direct / Global GDS',
+      source: usedDuffel ? 'duffel' : 'catalog_fallback',
+      live: usedDuffel,
+      duffelOfferRequestId: duffelAttempt.offerRequestId,
+      duffelLiveMode: usedDuffel ? duffelAttempt.liveMode : false,
+      duffelConfigured: hasAnyConfiguredSlot('duffel'),
+      gdsEngine: engineMeta.gdsEngine,
       engineMeta,
       tripType: isRoundWay ? 'roundway' : 'oneway',
       returnDate: effectiveReturnDate || undefined,
-      totalCount: enrichedFlights.length,
-      results: enrichedFlights,
+      totalCount: baseFlights.length,
+      results: baseFlights,
     });
   });
 
@@ -1633,7 +1887,7 @@ async function createApp() {
           failoverNote = hotelsRes.failoverNote;
         }
         if (hotelsRes.ok && hotelsRes.json) {
-          const normalized = normalizeBookingHotels(hotelsRes.json, { city, nights });
+          const normalized = normalizeBookingHotels(hotelsRes.json, { city, nights, rooms });
           if (normalized.length > 0) {
             const engineMeta: SearchEngineMeta = {
               activeProvider: 'booking',
@@ -1684,7 +1938,7 @@ async function createApp() {
             },
           }));
           if (legacyHotelsRes.ok && legacyHotelsRes.json) {
-            const normalized = normalizeBookingHotels(legacyHotelsRes.json, { city, nights });
+            const normalized = normalizeBookingHotels(legacyHotelsRes.json, { city, nights, rooms });
             if (normalized.length > 0) {
               const engineMeta: SearchEngineMeta = {
                 activeProvider: 'booking',
@@ -1711,7 +1965,7 @@ async function createApp() {
       fallbackReason = 'Configured Booking API key slots are paused or exhausted; showing reference inventory.';
     }
 
-    const fallback = buildFallbackHotels({ city, checkInDate, checkOutDate });
+    const fallback = buildFallbackHotels({ city, checkInDate, checkOutDate, rooms, adults });
     const engineMeta: SearchEngineMeta = {
       activeProvider: 'mti_gds',
       activeSlotId: null,
@@ -1728,6 +1982,53 @@ async function createApp() {
       note: fallbackReason,
       engineMeta,
       results: fallback,
+    });
+  });
+
+  app.get('/api/hotels/details', async (req: Request, res: Response) => {
+    const hotelId = cleanQueryText(req.query.hotelId, 60);
+    const checkInDate = cleanQueryText(req.query.checkInDate, 10);
+    const checkOutDate = cleanQueryText(req.query.checkOutDate, 10);
+    const adults = Math.min(9, Math.max(1, Number(req.query.adults || 2) || 2));
+    const rooms = Math.min(5, Math.max(1, Number(req.query.rooms || 1) || 1));
+
+    if (!hotelId || !/^\d+$/.test(hotelId) || !hasAnyHealthySlot('booking')) {
+      return res.json({ live: false });
+    }
+
+    const detailQs = new URLSearchParams({
+      hotel_id: hotelId,
+      arrival_date: DATE_REGEX.test(checkInDate) ? checkInDate : new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
+      departure_date: DATE_REGEX.test(checkOutDate) ? checkOutDate : new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10),
+      adults: String(adults),
+      room_qty: String(rooms),
+      units: 'metric',
+      temperature_unit: 'c',
+      languagecode: 'en-us',
+      currency_code: 'USD',
+    });
+
+    const [detailsRes, photosRes] = await Promise.all([
+      executePooledHttpGet('booking', (slot) => ({
+        url: `https://${BOOKING_HOST}/api/v1/hotels/getHotelDetails?${detailQs.toString()}`,
+        headers: {
+          'x-rapidapi-key': slot.secret,
+          'x-rapidapi-host': BOOKING_HOST,
+        },
+      })),
+      executePooledHttpGet('booking', (slot) => ({
+        url: `https://${BOOKING_HOST}/api/v1/hotels/getHotelPhotos?hotel_id=${encodeURIComponent(hotelId)}`,
+        headers: {
+          'x-rapidapi-key': slot.secret,
+          'x-rapidapi-host': BOOKING_HOST,
+        },
+      })),
+    ]);
+
+    return res.json({
+      live: Boolean(detailsRes.ok || photosRes.ok),
+      details: detailsRes.ok ? detailsRes.json : null,
+      photos: photosRes.ok ? photosRes.json : null,
     });
   });
 
@@ -1912,18 +2213,18 @@ async function createApp() {
       }
 
       const resProbe = await executePooledHttpGet(
-        'priceline',
+        'duffel',
         (slot) => ({
-          url: `https://${PRICELINE_HOST}/v1/flights/search?class_type=ECO&location_departure=DAC&location_arrival=DXB&itinerary_type=ONE_WAY&date_departure=2026-12-20&number_of_passengers=1&sort_order=PRICE`,
-          headers: { 'x-rapidapi-key': slot.secret, 'x-rapidapi-host': PRICELINE_HOST },
+          url: `${DUFFEL_API_BASE}/places/suggestions?query=DAC`,
+          headers: buildDuffelHeaders(slot.secret),
         }),
-        { timeoutMs: 5000, forceSlotId: target.slotId },
+        { timeoutMs: 6000, forceSlotId: target.slotId },
       );
       const pool = getPoolSummary();
       return res.json({
         ok: resProbe.ok,
         message: resProbe.ok
-          ? `${target.label} verified HTTP 200 in ${resProbe.latencyMs}ms.`
+          ? `${target.label} verified HTTP ${resProbe.status} in ${resProbe.latencyMs}ms.`
           : `${target.label} probe returned HTTP ${resProbe.status ?? 'ERR'}.`,
         pool,
       });
@@ -2001,29 +2302,38 @@ async function createApp() {
       bookingReport.activeSlotLabel = bookingProbe.slotUsed?.label ?? bookingReport.activeSlotLabel;
     }
 
-    const pricelineReport = {
-      configured: hasAnyConfiguredSlot('priceline'),
+    const duffelReport = {
+      configured: hasAnyConfiguredSlot('duffel'),
       reachable: false,
       status: null as number | null,
       latencyMs: null as number | null,
-      activeSlotId: activeSlotByProvider.priceline,
-      activeSlotLabel: getActiveOrPrimarySlot('priceline')?.label,
+      activeSlotId: activeSlotByProvider.duffel,
+      activeSlotLabel: getActiveOrPrimarySlot('duffel')?.label,
+      sampleSuggestionsCount: null as number | null,
+      liveMode: null as boolean | null,
     };
 
-    if (hasAnyHealthySlot('priceline')) {
-      const pProbe = await executePooledHttpGet(
-        'priceline',
+    if (hasAnyHealthySlot('duffel')) {
+      const dProbe = await executePooledHttpGet(
+        'duffel',
         (slot) => ({
-          url: `https://${PRICELINE_HOST}/v1/flights/search?class_type=ECO&location_departure=DAC&location_arrival=DXB&itinerary_type=ONE_WAY&date_departure=2026-12-20&number_of_passengers=1&sort_order=PRICE`,
-          headers: { 'x-rapidapi-key': slot.secret, 'x-rapidapi-host': PRICELINE_HOST },
+          url: `${DUFFEL_API_BASE}/places/suggestions?query=${encodeURIComponent(probeAirport)}`,
+          headers: buildDuffelHeaders(slot.secret),
         }),
-        { timeoutMs: 5000 },
+        { timeoutMs: 6000 },
       );
-      pricelineReport.latencyMs = pProbe.latencyMs;
-      pricelineReport.status = pProbe.status;
-      pricelineReport.reachable = pProbe.ok;
-      pricelineReport.activeSlotId = pProbe.slotUsed?.slotId ?? pricelineReport.activeSlotId;
-      pricelineReport.activeSlotLabel = pProbe.slotUsed?.label ?? pricelineReport.activeSlotLabel;
+      duffelReport.latencyMs = dProbe.latencyMs;
+      duffelReport.status = dProbe.status;
+      duffelReport.reachable = dProbe.ok;
+      duffelReport.activeSlotId = dProbe.slotUsed?.slotId ?? duffelReport.activeSlotId;
+      duffelReport.activeSlotLabel = dProbe.slotUsed?.label ?? duffelReport.activeSlotLabel;
+      if (dProbe.ok && dProbe.json) {
+        duffelReport.sampleSuggestionsCount = normalizeDuffelPlaceSuggestions(dProbe.json).length;
+      }
+      const activeSlot = dProbe.slotUsed ?? getActiveOrPrimarySlot('duffel');
+      if (activeSlot?.secret) {
+        duffelReport.liveMode = activeSlot.secret.startsWith('duffel_live_');
+      }
     }
 
     const pool = getPoolSummary();
@@ -2059,9 +2369,9 @@ async function createApp() {
           },
           {
             channelKey: 'ndc',
-            name: 'NDC Direct Fare',
-            protocol: 'IATA NDC 21.3 · Carrier XML/JSON',
-            status: reachable || !hasAnyConfiguredSlot('apihiver') ? 'active' : 'standby',
+            name: 'Duffel NDC v2',
+            protocol: 'Duffel API v2 · Direct Airline & GDS',
+            status: duffelReport.reachable ? 'active' : 'standby',
           },
           {
             channelKey: 'gds',
@@ -2072,7 +2382,7 @@ async function createApp() {
         ],
       },
       booking: bookingReport,
-      priceline: pricelineReport,
+      duffel: duffelReport,
       pool,
     };
 
@@ -2137,7 +2447,9 @@ async function createApp() {
       const hash = crypto.createHash('sha1').update(buffer).digest('hex').slice(0, 10);
       const fileName = `${safeUid}-${hash}.${ext}`;
       fs.writeFileSync(path.join(avatarsDir, fileName), buffer);
-      return res.json({ ok: true, avatarUrl: `/uploads/avatars/${fileName}` });
+      const avatarUrl = `/uploads/avatars/${fileName}`;
+      syncProfileAvatarToStore(authUser.uid, avatarUrl);
+      return res.json({ ok: true, avatarUrl });
     } catch {
       return res.status(500).json({ error: 'Unable to save profile picture right now.' });
     }

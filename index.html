@@ -12,9 +12,127 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+    <style>
+      @keyframes mtiBootFloat {
+        0%, 100% { transform: translate3d(0, 0, 0); }
+        50% { transform: translate3d(0, -4px, 0); }
+      }
+      @keyframes mtiBootSweep {
+        0% { transform: translate3d(-100%, 0, 0); }
+        100% { transform: translate3d(240%, 0, 0); }
+      }
+      @keyframes mtiBootJet {
+        0%, 100% { transform: translate3d(-1px, 1px, 0) rotate(1deg); }
+        50% { transform: translate3d(2.5px, -2.5px, 0) rotate(-3deg); }
+      }
+      @keyframes mtiBootPulse {
+        0%, 100% { opacity: 0.45; transform: scale(0.92); }
+        50% { opacity: 1; transform: scale(1.12); }
+      }
+      #mti-boot-splash {
+        min-height: 100dvh;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        text-align: center;
+        background: linear-gradient(135deg, #f8fbff 0%, #eef6ff 52%, #fffbeb 100%);
+        font-family: "Plus Jakarta Sans", "DM Sans", system-ui, sans-serif;
+        position: relative;
+        overflow: hidden;
+      }
+      #mti-boot-splash .mti-boot-card {
+        display: inline-flex;
+        align-items: center;
+        gap: 12px;
+        padding: 14px 24px;
+        border-radius: 24px;
+        background: linear-gradient(145deg, #ffffff, #f4f9ff, #fffef5);
+        border: 2px solid #38bdf8;
+        box-shadow: 0 22px 52px -16px rgba(37, 99, 235, 0.35), 0 0 0 1px rgba(252, 205, 3, 0.4);
+        animation: mtiBootFloat 3.2s ease-in-out infinite;
+      }
+      #mti-boot-splash .mti-boot-bar-track {
+        width: min(300px, 78vw);
+        height: 8px;
+        margin: 22px auto 0;
+        border-radius: 9999px;
+        background: #ffffff;
+        border: 1px solid rgba(37, 99, 235, 0.25);
+        overflow: hidden;
+        padding: 1px;
+      }
+      #mti-boot-splash .mti-boot-bar-fill {
+        width: 44%;
+        height: 100%;
+        border-radius: 9999px;
+        background: linear-gradient(90deg, #00026E, #06B6D4, #10B981, #FCCD03, #F43F5E);
+        animation: mtiBootSweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #mti-boot-splash * { animation: none !important; }
+      }
+    </style>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-blue-700 selection:text-white">
-    <div id="root"></div>
+    <div id="root">
+      <div id="mti-boot-splash" role="status" aria-live="polite" aria-label="Maliha Travels International Loading">
+        <div class="mti-boot-card">
+          <svg width="46" height="46" viewBox="0 0 72 72" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="bootCrest" x1="6" y1="6" x2="66" y2="66" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#00026E" />
+                <stop offset="50%" stop-color="#1D4ED8" />
+                <stop offset="100%" stop-color="#0E7490" />
+              </linearGradient>
+              <linearGradient id="bootRim" x1="8" y1="8" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38BDF8" />
+                <stop offset="40%" stop-color="#FCCD03" />
+                <stop offset="75%" stop-color="#34D399" />
+                <stop offset="100%" stop-color="#F59E0B" />
+              </linearGradient>
+              <linearGradient id="bootWing" x1="14" y1="48" x2="58" y2="18" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#F59E0B" />
+                <stop offset="50%" stop-color="#FCCD03" />
+                <stop offset="100%" stop-color="#FFFFFF" />
+              </linearGradient>
+            </defs>
+            <path d="M17 7H53C59.6 7 65 12.4 65 19V42.5C65 55.6 52.8 64.5 36 66.5C19.2 64.5 7 55.6 7 42.5V17C7 11.5 11.5 7 17 7Z" fill="url(#bootCrest)" stroke="url(#bootRim)" stroke-width="2.5" />
+            <path d="M16 47.5L24.8 25.8L32.2 37.5L40.2 23.2L51 19L44.2 31.8L38.2 44.8L32 42.4L24.8 35.8L20.5 47.5H16Z" fill="url(#bootWing)" />
+            <path d="M14 44.5C25.5 42.5 39.5 34.8 56 17" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round" />
+            <g style="animation: mtiBootJet 2.8s ease-in-out infinite; transform-origin: center;">
+              <path d="M57 14.5L47.5 19.8L41.8 18.8L39.6 20.7L44.9 23.3L42.8 27.6L45 28.6L49.1 24.7L54.4 26.6L56.1 24.3L52.3 21.3L58.4 16C59.1 15.3 58.1 13.9 57 14.5Z" fill="#FFFFFF" />
+              <circle cx="58.7" cy="14.4" r="2.3" fill="#FCCD03" style="animation: mtiBootPulse 1.8s ease-in-out infinite;" />
+            </g>
+          </svg>
+          <div style="text-align: left; line-height: 1.1;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="font-size: 18px; font-weight: 800; color: #00026E; letter-spacing: -0.02em;">Maliha Travels</span>
+              <span style="background: linear-gradient(90deg, #00026E, #1D4ED8); color: #FCCD03; font-size: 10px; font-weight: 800; padding: 2px 6px; border-radius: 6px;">MTI</span>
+            </div>
+            <div style="font-size: 9px; font-weight: 800; letter-spacing: 0.18em; text-transform: uppercase; color: #D97706; margin-top: 4px;">
+              International · Airways &amp; Holidays
+            </div>
+          </div>
+        </div>
+        <div style="margin-top: 22px; font-size: 11px; font-weight: 800; letter-spacing: 0.2em; text-transform: uppercase; color: #0284C7;">
+          Your Next Journey Awaits
+        </div>
+        <div style="margin-top: 8px; font-size: 26px; font-weight: 800; color: #00026E; letter-spacing: -0.02em;">
+          Maliha Travels International
+        </div>
+        <div style="margin-top: 6px; font-size: 13px; color: #475569;">
+          Flights, hotels, tours and visas — all in one place.
+        </div>
+        <div class="mti-boot-bar-track">
+          <div class="mti-boot-bar-fill"></div>
+        </div>
+        <div style="margin-top: 10px; font-size: 12px; font-weight: 700; color: #00026E;">
+          Loading Maliha Travels International...
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

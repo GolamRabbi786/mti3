@@ -10,6 +10,7 @@ import {
   Mail,
   Map as MapIcon,
   MapPin,
+  Maximize2,
   Minus,
   Phone,
   Plus,
@@ -19,15 +20,31 @@ import {
   Star,
   Tag,
   Users,
+  Utensils,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { calculateBookingPricing, generateBookingRef, validateBookingInput } from '../lib/businessLogic.ts';
+import {
+  calculateAgentHotelFare,
+  calculateBookingPricing,
+  canViewAgentPrices,
+  generateBookingRef,
+  resolveEffectiveAgentDiscountPercent,
+  validateBookingInput,
+} from '../lib/businessLogic.ts';
 import { fetchUserTravelers } from '../lib/firestoreService.ts';
-import { computeNightsBetween } from '../lib/travelNormalizers.ts';
+import { buildHotelItineraryMeta } from '../lib/hotelVoucherPdf.ts';
+import { getActiveClientUser } from '../lib/serverAuthSession.ts';
+import {
+  applyMealPlanToRoom,
+  computeNightsBetween,
+  formatHotelMealPlanLabel,
+  mergeLiveHotelDetails,
+} from '../lib/travelNormalizers.ts';
 import type {
   Booking,
   BookingPassenger,
+  HotelMealPlanCode,
   HotelResult,
   HotelRoomOption,
   Promotion,
@@ -67,12 +84,21 @@ export function HotelResultsView({
   onSelectHotel,
   onOpenAuth,
 }: HotelResultsViewProps) {
-  const { firebaseUser, formatPrice, savedItems, toggleSavedItem } = useAuth();
+  const { firebaseUser, userProfile, userRole, settings, formatPrice, savedItems, toggleSavedItem } = useAuth();
+  const agentPricingEligible = canViewAgentPrices(userProfile, userRole, settings);
+  const [showAgentPrice, setShowAgentPrice] = useState(true);
+  const appliedAgentPercent = agentPricingEligible
+    ? resolveEffectiveAgentDiscountPercent(
+        settings.agentDiscountPercent ?? 6,
+        userProfile?.agentCommissionPercent,
+      )
+    : 0;
   const [cityInput, setCityInput] = useState(searchParams.city);
   const [checkInInput, setCheckInInput] = useState(searchParams.checkInDate);
   const [checkOutInput, setCheckOutInput] = useState(searchParams.checkOutDate);
   const [roomsInput, setRoomsInput] = useState(searchParams.rooms);
   const [adultsInput, setAdultsInput] = useState(searchParams.adults);
+  const [childrenInput, setChildrenInput] = useState(searchParams.children);
   const [guestsPopoverOpen, setGuestsPopoverOpen] = useState(false);
   const guestsAnchorRef = useRef<HTMLDivElement>(null);
   const [modifyError, setModifyError] = useState('');
@@ -83,6 +109,7 @@ export function HotelResultsView({
     setCheckOutInput(searchParams.checkOutDate);
     setRoomsInput(searchParams.rooms);
     setAdultsInput(searchParams.adults);
+    setChildrenInput(searchParams.children);
     setModifyError('');
   }, [searchParams]);
 
@@ -126,7 +153,7 @@ export function HotelResultsView({
         <div className="max-w-[1280px] mx-auto px-4 sm:px-6 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold text-[#FCCD03]">
-              Stays in {searchParams.city} · {computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate)} Night(s)
+              Stays in {searchParams.city} · {computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate)} Night(s) · {searchParams.rooms} Room(s)
             </span>
             <span className="text-blue-100 font-semibold tabular-nums">
               {engineMeta
@@ -173,10 +200,10 @@ export function HotelResultsView({
                   <Users className="h-3 w-3" /> Rooms &amp; Guests
                 </span>
                 <span className="block text-sm font-extrabold text-white truncate mt-0.5">
-                  {roomsInput} Room · {adultsInput + searchParams.children} Guests
+                  {roomsInput} Room · {adultsInput + childrenInput} Guests
                 </span>
                 <span className="block text-[11px] text-blue-200/90 truncate">
-                  {adultsInput} Adults, {searchParams.children} Kids
+                  {adultsInput} Adults, {childrenInput} Kids
                 </span>
               </button>
 
@@ -187,12 +214,13 @@ export function HotelResultsView({
                 align="right"
                 minWidth={260}
                 maxWidth={290}
-                estimatedHeight={220}
+                estimatedHeight={255}
                 className="p-4 space-y-3"
               >
                   {[
                     ['Rooms', roomsInput, setRoomsInput, 1, 5],
                     ['Adults', adultsInput, setAdultsInput, 1, 9],
+                    ['Children (1-12 yrs)', childrenInput, setChildrenInput, 0, 6],
                   ].map(([lbl, val, setter, min, max]) => (
                     <div key={lbl as string} className="flex items-center justify-between">
                       <span className="text-xs font-bold text-[#00026E]">{lbl as string}</span>
@@ -246,6 +274,7 @@ export function HotelResultsView({
                     checkOutDate: checkOutInput,
                     rooms: roomsInput,
                     adults: adultsInput,
+                    children: childrenInput,
                   });
                 }}
                 className="mti-btn-colorful mti-cta-sheen w-full rounded-xl bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-[#00026E] shadow-md cursor-pointer"
@@ -299,12 +328,65 @@ export function HotelResultsView({
                   setFreeCancelOnly(false);
                   setBreakfastOnly(false);
                   setMaxNightRate(sliderMaxNightRate);
+                  if (agentPricingEligible) setShowAgentPrice(true);
                 }}
                 className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
               >
                 Reset
               </button>
             </div>
+
+            {agentPricingEligible && (
+              <div
+                className="mti-agent-prism-border"
+                data-active={showAgentPrice ? 'true' : 'false'}
+              >
+                <div
+                  data-active={showAgentPrice ? 'true' : 'false'}
+                  className={`mti-agent-aurora p-3 space-y-2.5 transition-colors duration-300 ${
+                    showAgentPrice
+                      ? 'bg-gradient-to-br from-emerald-50/95 via-white to-cyan-50/90'
+                      : 'bg-gradient-to-br from-slate-50 via-white to-slate-100/90'
+                  }`}
+                >
+                  <div className="relative z-10 flex items-center gap-2">
+                    <span
+                      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg shadow-xs ${
+                        showAgentPrice
+                          ? 'bg-gradient-to-br from-[#00026E] via-teal-600 to-emerald-500 text-[#FCCD03]'
+                          : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className={`text-[11px] font-extrabold truncate ${showAgentPrice ? 'text-[#00026E]' : 'text-slate-700'}`}>
+                        Agent Price View
+                      </p>
+                      <p className={`text-[10px] font-bold tabular-nums truncate ${showAgentPrice ? 'text-emerald-700' : 'text-slate-500'}`}>
+                        -{appliedAgentPercent}% off Room Base + Tax
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={showAgentPrice}
+                    aria-label="Toggle Hotel Agent Price display"
+                    onClick={() => setShowAgentPrice((prev) => !prev)}
+                    className={`relative z-10 w-full h-9 rounded-full p-1 flex items-center cursor-pointer transition-all duration-300 ${
+                      showAgentPrice
+                        ? 'mti-agent-track-on border border-emerald-400/50 justify-end'
+                        : 'bg-gradient-to-r from-slate-200 via-slate-300/80 to-slate-200 border border-slate-300 shadow-inner justify-start'
+                    }`}
+                  >
+                    <span className="h-7 px-3 rounded-full bg-white text-[10px] font-extrabold text-[#00026E] shadow-sm inline-flex items-center">
+                      {showAgentPrice ? 'NET ON' : 'NET OFF'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-bold text-[#00026E] mb-1.5">Property Name</label>
@@ -336,7 +418,7 @@ export function HotelResultsView({
             <div>
               <p className="text-xs font-bold text-[#00026E] mb-2">Star Rating</p>
               <div className="flex flex-wrap gap-1.5">
-                {[5, 4, 3].map((stars) => {
+                {[5, 4, 3, 2].map((stars) => {
                   const active = starFilter.includes(stars);
                   return (
                     <button
@@ -391,7 +473,7 @@ export function HotelResultsView({
         <div className="lg:col-span-9 space-y-4">
           <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
             <p className="text-xs font-bold text-[#00026E]">
-              {filteredHotels.length} Available Hotels in {searchParams.city} ({computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate)} nights)
+              {filteredHotels.length} Available Hotels in {searchParams.city} ({computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate)} nights · {searchParams.rooms} room{searchParams.rooms > 1 ? 's' : ''})
             </p>
             <div className="flex items-center gap-2 text-xs">
               <span className="text-slate-500 font-medium">Sort by:</span>
@@ -426,6 +508,18 @@ export function HotelResultsView({
             filteredHotels.map((hotel) => {
               const savedId = `hotel_${hotel.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
               const isSaved = savedItems.some((s) => s.id === savedId);
+              const stayRooms = hotel.requestedRooms ?? searchParams.rooms ?? 1;
+              const stayBaseAmount = hotel.pricePerNight * hotel.nights * stayRooms;
+              const hotelAgentFare = agentPricingEligible
+                ? calculateAgentHotelFare({
+                    baseRoomAmountUsd: stayBaseAmount,
+                    settings,
+                    userCommissionPercent: userProfile?.agentCommissionPercent,
+                  })
+                : null;
+              const hotelUnitNightAgent = hotelAgentFare
+                ? Math.round((hotelAgentFare.agentBaseAmount / Math.max(1, hotel.nights * stayRooms)) * 100) / 100
+                : hotel.pricePerNight;
               return (
                 <div
                   key={hotel.id}
@@ -482,6 +576,9 @@ export function HotelResultsView({
                           {hotel.coupleFriendly && (
                             <span className="text-[11px] font-semibold text-emerald-700">· Couple Friendly</span>
                           )}
+                          <span className="text-[11px] text-slate-400 font-semibold">
+                            · Check-in {hotel.checkInTime || '02:00 PM'}
+                          </span>
                         </div>
                         <h3 className="text-lg font-extrabold text-[#00026E] mt-0.5">{hotel.name}</h3>
                         <p className="text-xs text-slate-500 flex items-center gap-1 mt-0.5">
@@ -513,6 +610,9 @@ export function HotelResultsView({
                       <div className="text-xs text-emerald-700 font-semibold space-y-0.5">
                         {hotel.freeCancellation && <p>✓ Free Cancellation available</p>}
                         {hotel.breakfastIncluded && <p>✓ Breakfast Included</p>}
+                        <p className="text-[11px] text-slate-500 font-medium">
+                          {hotel.rooms?.length || 4} Room Categories Available
+                        </p>
                       </div>
                       <div className="text-right flex items-center gap-4">
                         <div>
@@ -526,18 +626,32 @@ export function HotelResultsView({
                           )}
                           <p className="text-lg font-extrabold text-[#00026E] tabular-nums">
                             {formatPrice(hotel.pricePerNight, hotel.currency)}
-                            <span className="text-xs font-normal text-slate-500"> / night</span>
+                            <span className="text-xs font-normal text-slate-500"> / room / night</span>
                           </p>
                           <p className="text-[11px] text-slate-500 tabular-nums">
-                            {hotel.nights} nights total: {formatPrice(hotel.totalBasePrice, hotel.currency)}
+                            {hotel.nights} nights · {stayRooms} room{stayRooms > 1 ? 's' : ''}: {formatPrice(stayBaseAmount, hotel.currency)} base
                           </p>
+                          {agentPricingEligible && showAgentPrice && hotelAgentFare && (
+                            <div className="mt-1.5 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-right space-y-0.5">
+                              <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                                Agent Net (-{hotelAgentFare.appliedPercent}% Base)
+                              </div>
+                              <div className="text-sm font-black text-emerald-900 tabular-nums">
+                                {formatPrice(hotelAgentFare.agentPriceUsd, hotel.currency)}
+                                <span className="text-[10px] font-semibold text-emerald-700"> total</span>
+                              </div>
+                              <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                {formatPrice(hotelUnitNightAgent, hotel.currency)}/nt net · Save {formatPrice(hotelAgentFare.savingsUsd, hotel.currency)}
+                              </div>
+                            </div>
+                          )}
                         </div>
                         <button
                           type="button"
                           onClick={() => onSelectHotel(hotel)}
                           className="mti-btn-colorful mti-cta-sheen rounded-xl bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 px-5 py-2.5 text-xs font-extrabold text-[#00026E] cursor-pointer shadow-sm"
                         >
-                          See Details
+                          See Rooms
                         </button>
                       </div>
                     </div>
@@ -590,6 +704,8 @@ export function HotelResultsView({
 interface HotelDetailsViewProps {
   hotel: HotelResult;
   searchParams: HotelSearchParams;
+  initialSelectedRooms?: { room: HotelRoomOption; qty: number }[];
+  onUpdateHotel?: (enriched: HotelResult) => void;
   onBack: () => void;
   onProceedToCheckout: (hotel: HotelResult, selectedRooms: { room: HotelRoomOption; qty: number }[]) => void;
 }
@@ -597,75 +713,235 @@ interface HotelDetailsViewProps {
 export function HotelDetailsView({
   hotel,
   searchParams,
+  initialSelectedRooms,
+  onUpdateHotel,
   onBack,
   onProceedToCheckout,
 }: HotelDetailsViewProps) {
-  const { formatPrice } = useAuth();
+  const { userProfile, userRole, settings, formatPrice } = useAuth();
+  const agentPricingEligible = canViewAgentPrices(userProfile, userRole, settings);
+  const appliedAgentPercent = agentPricingEligible
+    ? resolveEffectiveAgentDiscountPercent(
+        settings.agentDiscountPercent ?? 6,
+        userProfile?.agentCommissionPercent,
+      )
+    : 0;
+  const [activeHotel, setActiveHotel] = useState<HotelResult>(hotel);
+  const [activePhotoIndex, setActivePhotoIndex] = useState(0);
+  const [hydratingLive, setHydratingLive] = useState(false);
   const [activeAnchor, setActiveAnchor] = useState<'rooms' | 'nearby' | 'facilities' | 'policy'>('rooms');
-  const rooms = hotel.rooms ?? [];
+
+  useEffect(() => {
+    setActiveHotel(hotel);
+    setActivePhotoIndex(0);
+  }, [hotel.id]);
+
+  // Quietly enrich live Booking.com hotels with full gallery photos, address & facilities
+  useEffect(() => {
+    if (!/^\d+$/.test(hotel.id)) return;
+    let cancelled = false;
+    setHydratingLive(true);
+    const qs = new URLSearchParams({
+      hotelId: hotel.id,
+      checkInDate: searchParams.checkInDate,
+      checkOutDate: searchParams.checkOutDate,
+      adults: String(searchParams.adults),
+      rooms: String(searchParams.rooms),
+    });
+    fetch(`/api/hotels/details?${qs.toString()}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !data.live) return;
+        setActiveHotel((prev) => {
+          const merged = mergeLiveHotelDetails(prev, data.details, data.photos);
+          onUpdateHotel?.(merged);
+          return merged;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setHydratingLive(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hotel.id, searchParams.checkInDate, searchParams.checkOutDate, searchParams.adults, searchParams.rooms]);
+
+  const rooms = activeHotel.rooms ?? [];
+
   const [quantities, setQuantities] = useState<Record<string, number>>(() => {
-    const first = rooms[0];
-    return first ? { [first.id]: 1 } : {};
+    if (initialSelectedRooms && initialSelectedRooms.length > 0) {
+      const map: Record<string, number> = {};
+      initialSelectedRooms.forEach((item) => {
+        if (item.qty > 0) map[item.room.id] = item.qty;
+      });
+      if (Object.keys(map).length > 0) return map;
+    }
+    const first = (hotel.rooms ?? [])[0];
+    const desiredRooms = Math.max(1, searchParams.rooms || 1);
+    return first ? { [first.id]: Math.min(first.roomsLeft || 5, desiredRooms) } : {};
   });
+
+  const [mealPlans, setMealPlans] = useState<Record<string, HotelMealPlanCode>>(() => {
+    const initialMap: Record<string, HotelMealPlanCode> = {};
+    (hotel.rooms ?? []).forEach((rm) => {
+      initialMap[rm.id] = rm.mealPlanCode || (rm.breakfastIncluded ? 'BB' : 'RO');
+    });
+    if (initialSelectedRooms) {
+      initialSelectedRooms.forEach((item) => {
+        initialMap[item.room.id] =
+          item.room.mealPlanCode || (item.room.breakfastIncluded ? 'BB' : 'RO');
+      });
+    }
+    return initialMap;
+  });
+
+  const resolvedRooms = useMemo(
+    () =>
+      rooms.map((rm) => {
+        const plan = mealPlans[rm.id] || rm.mealPlanCode || (rm.breakfastIncluded ? 'BB' : 'RO');
+        return applyMealPlanToRoom(rm, plan);
+      }),
+    [rooms, mealPlans],
+  );
 
   const selectedList = useMemo(
     () =>
-      rooms
+      resolvedRooms
         .filter((r) => (quantities[r.id] ?? 0) > 0)
         .map((room) => ({ room, qty: quantities[room.id] })),
-    [rooms, quantities],
+    [resolvedRooms, quantities],
   );
 
-  const subtotalNightly = selectedList.reduce((acc, item) => acc + item.room.discountedRate * item.qty, 0);
-  const taxesNightly = selectedList.reduce((acc, item) => acc + item.room.taxesAndFees * item.qty, 0);
-  const nights = hotel.nights || computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate);
+  const nights = Math.max(
+    1,
+    activeHotel.nights || computeNightsBetween(searchParams.checkInDate, searchParams.checkOutDate),
+  );
+  const requestedGuests = Math.max(1, searchParams.adults + searchParams.children);
+  const totalRoomsSelected = selectedList.reduce((sum, item) => sum + item.qty, 0);
+  const totalGuestCapacity = selectedList.reduce(
+    (sum, item) => sum + Math.max(1, item.room.maxGuests || 2) * item.qty,
+    0,
+  );
+  const capacityCovered = totalRoomsSelected > 0 && totalGuestCapacity >= requestedGuests;
+
+  const unitStayBase = selectedList.reduce(
+    (acc, item) => acc + item.room.discountedRate * item.qty * nights,
+    0,
+  );
+
+  const syncedPricing = useMemo(
+    () =>
+      calculateBookingPricing({
+        unitBasePrice: unitStayBase,
+        bookingType: 'hotel',
+        travelersCount: requestedGuests,
+        settings,
+        applyAgentDiscount: agentPricingEligible && appliedAgentPercent > 0,
+        agentDiscountPercent: appliedAgentPercent,
+      }),
+    [unitStayBase, requestedGuests, settings, agentPricingEligible, appliedAgentPercent],
+  );
+
+  const gallery = useMemo(() => {
+    const raw = [
+      ...(activeHotel.galleryImages ?? []),
+      activeHotel.imageUrl || '',
+      '/src/assets/images/dest_dubai_hotel_1796657924950.jpg',
+      '/src/assets/images/dest_london_suite_1796657926337.jpg',
+      '/src/assets/images/dest_tokyo_skyline_1796657926199.jpg',
+      '/src/assets/images/promo_hotel_resort_deal_1796684998662.jpg',
+    ].filter((u, i, arr) => Boolean(u) && arr.indexOf(u) === i);
+    return raw.slice(0, 6);
+  }, [activeHotel.galleryImages, activeHotel.imageUrl]);
+
+  const primaryPhoto = gallery[activePhotoIndex] || gallery[0] || '/src/assets/images/dest_dubai_hotel_1796657924950.jpg';
+  const sideThumbnails = gallery.slice(1, 5);
 
   return (
     <div className="mti-stage-animated bg-[#F5F7FA] min-h-screen py-8">
       <div className="max-w-[1200px] mx-auto px-4 sm:px-6 space-y-6">
-        <button type="button" onClick={onBack} className="text-xs font-bold text-[#00026E] hover:underline cursor-pointer">
-          ← Back to Hotels in {searchParams.city}
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button type="button" onClick={onBack} className="text-xs font-bold text-[#00026E] hover:underline cursor-pointer">
+            ← Back to Hotels in {searchParams.city}
+          </button>
+          <span className="text-[11px] font-semibold text-slate-500">
+            Check-in {activeHotel.checkInTime || '02:00 PM'} · Check-out {activeHotel.checkOutTime || '11:00 AM'}
+            {hydratingLive ? ' · Syncing live room photos...' : ''}
+          </span>
+        </div>
 
-        {/* Gallery + Summary Header */}
+        {/* Interactive Gallery + Property Summary Header */}
         <div className="mti-fare-list-bg rounded-2xl border border-indigo-200/75 overflow-hidden shadow-xs">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-2 p-2">
-            <div className="md:col-span-7 h-64 sm:h-80 overflow-hidden rounded-xl">
+            <div className="md:col-span-7 h-64 sm:h-80 overflow-hidden rounded-xl relative bg-slate-100">
               <img
-                src={hotel.imageUrl || '/src/assets/images/dest_dubai_hotel_1796657924950.jpg'}
-                alt={hotel.name}
+                src={primaryPhoto}
+                alt={activeHotel.name}
                 onError={(e) => {
                   e.currentTarget.src = '/src/assets/images/dest_dubai_hotel_1796657924950.jpg';
                 }}
-                className="h-full w-full object-cover"
+                className="h-full w-full object-cover transition-all duration-300"
                 referrerPolicy="no-referrer"
               />
+              {gallery.length > 1 && (
+                <span className="absolute bottom-3 left-3 rounded-lg bg-slate-950/70 text-white px-2.5 py-1 text-[10px] font-bold">
+                  Photo {activePhotoIndex + 1} of {gallery.length}
+                </span>
+              )}
             </div>
             <div className="md:col-span-5 grid grid-cols-2 gap-2">
-              <img src="/src/assets/images/dest_london_suite_1796657926337.jpg" alt="Room interior" className="h-32 sm:h-39 w-full object-cover rounded-xl" referrerPolicy="no-referrer" />
-              <img src="/src/assets/images/dest_tokyo_skyline_1796657926199.jpg" alt="Property lounge" className="h-32 sm:h-39 w-full object-cover rounded-xl" referrerPolicy="no-referrer" />
-              <img src="/src/assets/images/hero_gozayaan_ocean_1796659113329.jpg" alt="Resort view" className="h-32 sm:h-39 w-full object-cover rounded-xl col-span-2" referrerPolicy="no-referrer" />
+              {sideThumbnails.map((thumbUrl, idx) => {
+                const targetIndex = idx + 1;
+                const isSelected = activePhotoIndex === targetIndex;
+                return (
+                  <button
+                    key={`${thumbUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setActivePhotoIndex(targetIndex)}
+                    className={`relative h-32 sm:h-39 w-full overflow-hidden rounded-xl cursor-pointer border-2 transition-all ${
+                      isSelected ? 'border-[#00026E] ring-2 ring-[#FCCD03]' : 'border-transparent hover:border-blue-400'
+                    }`}
+                  >
+                    <img
+                      src={thumbUrl}
+                      alt={`${activeHotel.name} view ${targetIndex + 1}`}
+                      onError={(e) => {
+                        e.currentTarget.src = '/src/assets/images/dest_london_suite_1796657926337.jpg';
+                      }}
+                      className="h-full w-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           <div className="p-6 flex flex-wrap items-start justify-between gap-4">
             <div>
-              <div className="flex items-center gap-2 text-xs">
-                <span className="text-amber-500 font-bold">{'★'.repeat(hotel.starRating)}</span>
-                <span className="font-extrabold text-[#00026E]">{hotel.reviewScore} {hotel.reviewLabel || 'Excellent'}</span>
-                <span className="text-slate-500">({hotel.reviewCount} reviews)</span>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-amber-500 font-bold">{'★'.repeat(activeHotel.starRating)}</span>
+                <span className="font-extrabold text-[#00026E]">{activeHotel.reviewScore} {activeHotel.reviewLabel || 'Excellent'}</span>
+                <span className="text-slate-500">({activeHotel.reviewCount} reviews)</span>
+                <span className="rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700">
+                  Instant Confirmation
+                </span>
               </div>
-              <h1 className="text-2xl font-extrabold text-[#00026E] mt-1">{hotel.name}</h1>
+              <h1 className="text-2xl font-extrabold text-[#00026E] mt-1">{activeHotel.name}</h1>
               <p className="text-xs text-slate-500 mt-1 flex items-center gap-1">
-                <MapPin className="h-3.5 w-3.5" /> {hotel.address}
+                <MapPin className="h-3.5 w-3.5" /> {activeHotel.address}
               </p>
+              {activeHotel.description && (
+                <p className="text-xs text-slate-600 mt-2 max-w-2xl leading-relaxed">{activeHotel.description}</p>
+              )}
             </div>
             <div className="text-right">
               <span className="text-xs text-slate-500 block">Starts From</span>
               <span className="text-2xl font-extrabold text-[#00026E] tabular-nums">
-                {formatPrice(hotel.pricePerNight, hotel.currency)}
+                {formatPrice(activeHotel.pricePerNight, activeHotel.currency)}
               </span>
-              <span className="block text-[11px] text-slate-400">per night</span>
+              <span className="block text-[11px] text-slate-400">per room / night</span>
             </div>
           </div>
 
@@ -673,7 +949,7 @@ export function HotelDetailsView({
           <div className="border-t border-slate-200 px-6 flex gap-6 text-xs font-extrabold overflow-x-auto">
             {(
               [
-                ['rooms', 'ROOMS'],
+                ['rooms', `ROOMS (${resolvedRooms.length})`],
                 ['nearby', "WHAT'S NEARBY"],
                 ['facilities', 'FACILITIES'],
                 ['policy', 'POLICY'],
@@ -698,89 +974,200 @@ export function HotelDetailsView({
         {/* Rooms + Sticky Pricing Summary */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 space-y-4">
-            {activeAnchor === 'rooms' &&
-              rooms.map((rm) => {
-                const qty = quantities[rm.id] ?? 0;
-                return (
-                  <div key={rm.id} className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-5 flex flex-col sm:flex-row justify-between gap-4 shadow-xs">
-                    <div className="space-y-2">
-                      <h3 className="text-base font-extrabold text-[#00026E]">{rm.name}</h3>
-                      <p className="text-xs text-slate-600">{rm.bedConfig}</p>
-                      <div className="flex flex-wrap gap-2 text-[11px]">
-                        {rm.breakfastIncluded && (
-                          <span className="text-emerald-700 font-semibold">✓ Breakfast Included</span>
-                        )}
-                        {rm.refundable && (
-                          <span className="text-emerald-700 font-semibold">
-                            ✓ Free cancellation until {rm.freeCancellationUntil || '00:01 before check-in'}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {rm.amenities.map((a) => (
-                          <span key={a} className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
-                            {a}
-                          </span>
-                        ))}
-                      </div>
-                      <p className="text-[11px] font-bold text-rose-600">Only {rm.roomsLeft} rooms left!</p>
-                    </div>
-
-                    <div className="sm:text-right flex flex-col justify-between items-start sm:items-end shrink-0">
-                      <div>
-                        <span className="inline-block rounded bg-rose-50 text-rose-700 px-2 py-0.5 text-[10px] font-bold">
-                          {rm.discountPercent}% OFF
-                        </span>
-                        <span className="block text-xs line-through text-slate-400 mt-1 tabular-nums">
-                          {formatPrice(rm.rackRate, hotel.currency)}
-                        </span>
-                        <span className="block text-lg font-extrabold text-[#00026E] tabular-nums">
-                          {formatPrice(rm.discountedRate, hotel.currency)}
-                        </span>
-                        <span className="block text-[11px] text-slate-500 tabular-nums">
-                          +{formatPrice(rm.taxesAndFees, hotel.currency)} Taxes &amp; Fees / night
-                        </span>
-                      </div>
-
-                      <div className="mt-3">
-                        {qty === 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => setQuantities({ ...quantities, [rm.id]: 1 })}
-                            className="mti-btn-colorful rounded-lg bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 px-5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer shadow-sm"
-                          >
-                            Add Room
-                          </button>
-                        ) : (
-                          <div className="inline-flex items-center gap-2 rounded-lg border border-[#00026E] px-2 py-1">
-                            <button
-                              type="button"
-                              onClick={() => setQuantities({ ...quantities, [rm.id]: Math.max(0, qty - 1) })}
-                              className="p-1 text-[#00026E] cursor-pointer"
-                            >
-                              <Minus className="h-3.5 w-3.5" />
-                            </button>
-                            <span className="text-xs font-extrabold text-[#00026E] w-4 text-center">{qty}</span>
-                            <button
-                              type="button"
-                              onClick={() => setQuantities({ ...quantities, [rm.id]: Math.min(rm.roomsLeft, qty + 1) })}
-                              className="p-1 text-[#00026E] cursor-pointer"
-                            >
-                              <Plus className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
+            {activeAnchor === 'rooms' && (
+              <>
+                {/* Guest Capacity & Selection Status Bar */}
+                <div
+                  className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                    capacityCovered
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-amber-50 border-amber-300 text-amber-950'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 font-bold">
+                    <Users className="h-4 w-4 shrink-0" />
+                    <span>
+                      Requested Stay: {searchParams.rooms} Room(s) · {requestedGuests} Guest(s) ({searchParams.adults} Adults, {searchParams.children} Kids)
+                    </span>
                   </div>
-                );
-              })}
+                  <span className="font-extrabold">
+                    {totalRoomsSelected === 0
+                      ? 'Select at least 1 room below'
+                      : capacityCovered
+                        ? `✓ Covered (${totalRoomsSelected} Room · Max ${totalGuestCapacity} Guests)`
+                        : `Selected rooms fit ${totalGuestCapacity} of ${requestedGuests} guests — add a room or upgrade to Family Suite`}
+                  </span>
+                </div>
+
+                {resolvedRooms.map((rm) => {
+                  const qty = quantities[rm.id] ?? 0;
+                  const currentPlan: HotelMealPlanCode = rm.mealPlanCode || (rm.breakfastIncluded ? 'BB' : 'RO');
+                  return (
+                    <div
+                      key={rm.id}
+                      className={`mti-fare-list-bg rounded-xl border p-5 flex flex-col gap-4 shadow-xs transition-colors ${
+                        qty > 0 ? 'border-[#00026E] ring-1 ring-[#00026E]/20' : 'border-indigo-200/75'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row justify-between gap-4">
+                        <div className="space-y-2 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-extrabold text-[#00026E]">{rm.name}</h3>
+                            {qty > 0 && (
+                              <span className="rounded-md bg-[#00026E] text-[#FCCD03] px-2 py-0.5 text-[10px] font-extrabold">
+                                {qty} Selected
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-medium text-slate-600">{rm.bedConfig}</p>
+
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold text-slate-600">
+                            <span className="inline-flex items-center gap-1">
+                              <Users className="h-3.5 w-3.5 text-blue-600" />
+                              Up to {rm.maxGuests} Guests
+                            </span>
+                            {rm.roomSizeSqm && (
+                              <span className="inline-flex items-center gap-1">
+                                <Maximize2 className="h-3 w-3 text-teal-600" />
+                                {rm.roomSizeSqm} m²
+                              </span>
+                            )}
+                            {rm.viewType && (
+                              <span className="inline-flex items-center gap-1 text-indigo-700">
+                                <Sparkles className="h-3 w-3" />
+                                {rm.viewType}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-2 text-[11px]">
+                            {rm.breakfastIncluded && (
+                              <span className="text-emerald-700 font-semibold">
+                                ✓ {rm.mealPlanLabel || 'Breakfast Included (BB)'}
+                              </span>
+                            )}
+                            {rm.refundable && (
+                              <span className="text-emerald-700 font-semibold">
+                                ✓ Free cancellation until {rm.freeCancellationUntil || '00:01 before check-in day'}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {rm.amenities.map((a) => (
+                              <span key={a} className="rounded bg-slate-100 px-2 py-0.5 text-[11px] text-slate-600">
+                                {a}
+                              </span>
+                            ))}
+                          </div>
+                          <p className="text-[11px] font-bold text-rose-600">
+                            Only {rm.roomsLeft} room{rm.roomsLeft === 1 ? '' : 's'} left at this rate!
+                          </p>
+                        </div>
+
+                        <div className="sm:text-right flex flex-col justify-between items-start sm:items-end shrink-0">
+                          <div>
+                            <span className="inline-block rounded bg-rose-50 text-rose-700 px-2 py-0.5 text-[10px] font-bold">
+                              {rm.discountPercent}% OFF
+                            </span>
+                            <span className="block text-xs line-through text-slate-400 mt-1 tabular-nums">
+                              {formatPrice(rm.rackRate, activeHotel.currency)}
+                            </span>
+                            <span className="block text-lg font-extrabold text-[#00026E] tabular-nums">
+                              {formatPrice(rm.discountedRate, activeHotel.currency)}
+                            </span>
+                            <span className="block text-[11px] text-slate-500 tabular-nums">
+                              per night · excludes MTI fees &amp; VAT
+                            </span>
+                            {agentPricingEligible && appliedAgentPercent > 0 && (
+                              <span className="inline-block mt-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800 tabular-nums">
+                                Agent Base: {formatPrice(Math.round(rm.discountedRate * (1 - appliedAgentPercent / 100) * 100) / 100, activeHotel.currency)}/nt (-{appliedAgentPercent}%)
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-3">
+                            {qty === 0 ? (
+                              <button
+                                type="button"
+                                onClick={() => setQuantities({ ...quantities, [rm.id]: 1 })}
+                                className="mti-btn-colorful rounded-lg bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 px-5 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer shadow-sm"
+                              >
+                                Select Room
+                              </button>
+                            ) : (
+                              <div className="inline-flex items-center gap-2 rounded-lg border-2 border-[#00026E] bg-white px-2.5 py-1">
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease quantity for ${rm.name}`}
+                                  onClick={() => setQuantities({ ...quantities, [rm.id]: Math.max(0, qty - 1) })}
+                                  className="p-1 text-[#00026E] cursor-pointer"
+                                >
+                                  <Minus className="h-3.5 w-3.5" />
+                                </button>
+                                <span className="text-xs font-extrabold text-[#00026E] w-5 text-center tabular-nums">{qty}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`Increase quantity for ${rm.name}`}
+                                  onClick={() => setQuantities({ ...quantities, [rm.id]: Math.min(rm.roomsLeft, qty + 1) })}
+                                  className="p-1 text-[#00026E] cursor-pointer"
+                                >
+                                  <Plus className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Meal Plan Upgrade / Selector Bar */}
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-600 flex items-center gap-1.5">
+                          <Utensils className="h-3.5 w-3.5 text-emerald-600" />
+                          Select Meal Plan:
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['RO', 'BB', 'HB'] as const).map((planCode) => {
+                            const previewRoom = applyMealPlanToRoom(rm, planCode);
+                            const isActivePlan = currentPlan === planCode;
+                            const labelShort =
+                              planCode === 'RO'
+                                ? 'Room Only (RO)'
+                                : planCode === 'BB'
+                                  ? 'Breakfast Included (BB)'
+                                  : 'Half Board (HB)';
+                            return (
+                              <button
+                                key={planCode}
+                                type="button"
+                                data-selected={isActivePlan ? 'true' : 'false'}
+                                onClick={() => setMealPlans((prev) => ({ ...prev, [rm.id]: planCode }))}
+                                className={`mti-option-card rounded-lg border px-2.5 py-1.5 text-[11px] font-bold cursor-pointer transition-all ${
+                                  isActivePlan
+                                    ? 'bg-gradient-to-r from-[#00026E] to-blue-700 text-white border-blue-700 shadow-xs'
+                                    : 'bg-white text-slate-700 border-indigo-200 hover:border-blue-400'
+                                }`}
+                              >
+                                <span>{labelShort}</span>
+                                <span className={`ml-1.5 font-mono text-[10px] ${isActivePlan ? 'text-[#FCCD03]' : 'text-slate-500'}`}>
+                                  {formatPrice(previewRoom.discountedRate, activeHotel.currency)}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </>
+            )}
 
             {activeAnchor === 'nearby' && (
               <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-6 space-y-3">
                 <h3 className="text-base font-extrabold text-[#00026E]">What&apos;s Nearby</h3>
                 <ul className="space-y-2 text-xs text-slate-700">
-                  {(hotel.nearbyLandmarks ?? [`0.5 km from ${hotel.city} Center`, `5 km from Airport`]).map((l) => (
+                  {(activeHotel.nearbyLandmarks ?? [`0.5 km from ${activeHotel.city} Center`, `5 km from Airport`]).map((l) => (
                     <li key={l} className="flex items-center gap-2">
                       <MapPin className="h-4 w-4 text-[#00026E]" /> {l}
                     </li>
@@ -793,7 +1180,7 @@ export function HotelDetailsView({
               <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-6 space-y-3">
                 <h3 className="text-base font-extrabold text-[#00026E]">Facilities &amp; Amenities</h3>
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs text-slate-700">
-                  {hotel.amenities.map((a) => (
+                  {activeHotel.amenities.map((a) => (
                     <div key={a} className="flex items-center gap-2">
                       <CheckCircle2 className="h-4 w-4 text-emerald-600" /> {a}
                     </div>
@@ -803,47 +1190,93 @@ export function HotelDetailsView({
             )}
 
             {activeAnchor === 'policy' && (
-              <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-6 space-y-2 text-xs text-slate-700">
-                <h3 className="text-base font-extrabold text-[#00026E]">Hotel Policy</h3>
-                <p><strong>Check-in:</strong> 14:00 PM · <strong>Check-out:</strong> 11:00 AM</p>
-                <p><strong>ID Verification:</strong> Valid NID or Passport is required for all adult guests upon arrival.</p>
-                <p><strong>Cancellation:</strong> Free cancellation prior to the room deadline shown above.</p>
+              <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-6 space-y-2.5 text-xs text-slate-700">
+                <h3 className="text-base font-extrabold text-[#00026E]">Hotel Policy &amp; Check-In Rules</h3>
+                <p>
+                  <strong>Check-in:</strong> {activeHotel.checkInTime || '02:00 PM'} ·{' '}
+                  <strong>Check-out:</strong> {activeHotel.checkOutTime || '11:00 AM'}
+                </p>
+                {(activeHotel.policies ?? [
+                  'Valid Passport or NID is required for all adult guests upon arrival.',
+                  'Free cancellation prior to 00:01 before check-in day unless noted non-refundable.',
+                ]).map((p) => (
+                  <p key={p}>• {p}</p>
+                ))}
               </div>
             )}
           </div>
 
-          {/* Sticky Pricing Summary */}
+          {/* Sticky Pricing Summary — Exact Parity with HotelCheckoutView */}
           <aside className="lg:col-span-4">
             <div className="sticky top-20 mti-price-box-animated rounded-xl p-5 space-y-4 shadow-sm">
               <h3 className="text-base font-extrabold text-[#00026E] border-b border-indigo-200/70 pb-3">
-                Pricing Summary
+                Stay &amp; Price Summary
               </h3>
-              <p className="text-xs text-slate-600 font-medium">
-                {searchParams.checkInDate} → {searchParams.checkOutDate} ({nights} night{nights > 1 ? 's' : ''})
-              </p>
+              <div className="rounded-lg bg-white/80 border border-indigo-100 p-3 text-xs space-y-1">
+                <p className="font-bold text-[#00026E]">
+                  {searchParams.checkInDate} ({activeHotel.checkInTime || '02:00 PM'}) → {searchParams.checkOutDate} ({activeHotel.checkOutTime || '11:00 AM'})
+                </p>
+                <p className="text-slate-600">
+                  {nights} Night{nights > 1 ? 's' : ''} · {totalRoomsSelected} Room{totalRoomsSelected === 1 ? '' : 's'} · {requestedGuests} Guest{requestedGuests === 1 ? '' : 's'}
+                </p>
+              </div>
               {selectedList.length === 0 ? (
                 <p className="text-xs text-slate-500 py-4 text-center">Select at least 1 room to continue.</p>
               ) : (
                 <>
                   <div className="space-y-2 text-xs">
                     {selectedList.map(({ room, qty }) => (
-                      <div key={room.id} className="flex justify-between gap-2">
-                        <span className="text-slate-700">{qty}x {room.name}</span>
-                        <span className="font-bold tabular-nums">{formatPrice(room.discountedRate * qty * nights, hotel.currency)}</span>
+                      <div key={room.id} className="flex justify-between gap-2 pb-1 border-b border-indigo-100/80">
+                        <div>
+                          <span className="block font-bold text-[#00026E]">
+                            {qty}x {room.name}
+                          </span>
+                          <span className="block text-[10px] text-emerald-700 font-semibold">
+                            {room.mealPlanLabel || formatHotelMealPlanLabel(room.mealPlanCode || 'BB')}
+                          </span>
+                        </div>
+                        <span className="font-bold tabular-nums shrink-0">
+                          {formatPrice(room.discountedRate * qty * nights, activeHotel.currency)}
+                        </span>
                       </div>
                     ))}
-                    <div className="flex justify-between text-slate-500">
-                      <span>Taxes &amp; Property Fees</span>
-                      <span className="tabular-nums">{formatPrice(taxesNightly * nights, hotel.currency)}</span>
+                    <div className="flex justify-between text-slate-600">
+                      <span>Room Charges ({nights} nights)</span>
+                      <span className="font-bold tabular-nums">{formatPrice(syncedPricing.baseAmount, activeHotel.currency)}</span>
+                    </div>
+                    {syncedPricing.agentDiscountAmount > 0 && (
+                      <>
+                        <div className="flex justify-between text-emerald-700 font-bold">
+                          <span>Agent Discount (-{syncedPricing.agentAppliedPercent}% on Base)</span>
+                          <span className="tabular-nums">-{formatPrice(syncedPricing.agentDiscountAmount, activeHotel.currency)}</span>
+                        </div>
+                        <div className="flex justify-between text-emerald-900 font-semibold">
+                          <span>Agent Net Room Base</span>
+                          <span className="tabular-nums">{formatPrice(syncedPricing.agentBaseAmount, activeHotel.currency)}</span>
+                        </div>
+                      </>
+                    )}
+                    <div className="flex justify-between text-slate-600">
+                      <span>Service &amp; Fees</span>
+                      <span className="font-bold tabular-nums">{formatPrice(syncedPricing.markupAmount, activeHotel.currency)}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-600">
+                      <span>VAT &amp; Taxes</span>
+                      <span className="font-bold tabular-nums">{formatPrice(syncedPricing.taxAmount, activeHotel.currency)}</span>
                     </div>
                     <div className="pt-3 border-t border-indigo-200/70 flex justify-between font-extrabold text-[#00026E] text-sm">
-                      <span>Total Stay</span>
-                      <span className="tabular-nums">{formatPrice((subtotalNightly + taxesNightly) * nights, hotel.currency)}</span>
+                      <span>{syncedPricing.agentDiscountAmount > 0 ? 'Final Agent Net Total' : 'Payable Total'}</span>
+                      <span className="text-base tabular-nums">{formatPrice(syncedPricing.totalAmount, activeHotel.currency)}</span>
                     </div>
+                    {syncedPricing.agentDiscountAmount > 0 && (
+                      <p className="text-[10px] font-semibold text-emerald-700">
+                        Agent Net locked: (Room Base − %) + Fees &amp; Taxes = Booking Total
+                      </p>
+                    )}
                   </div>
                   <button
                     type="button"
-                    onClick={() => onProceedToCheckout(hotel, selectedList)}
+                    onClick={() => onProceedToCheckout(activeHotel, selectedList)}
                     className="mti-btn-colorful mti-cta-sheen w-full rounded-xl bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 py-3 text-sm font-extrabold text-[#00026E] cursor-pointer shadow-sm"
                   >
                     Continue to Guest Details
@@ -873,7 +1306,14 @@ export function HotelCheckoutView({
   onBack,
   onProceedToPayment,
 }: HotelCheckoutViewProps) {
-  const { firebaseUser, userProfile, settings, promotions, formatPrice } = useAuth();
+  const { firebaseUser, userProfile, userRole, settings, promotions, formatPrice } = useAuth();
+  const agentPricingEligible = canViewAgentPrices(userProfile, userRole, settings);
+  const appliedAgentPercent = agentPricingEligible
+    ? resolveEffectiveAgentDiscountPercent(
+        settings.agentDiscountPercent ?? 6,
+        userProfile?.agentCommissionPercent,
+      )
+    : 0;
   const [savedTravelers, setSavedTravelers] = useState<SavedTraveler[]>([]);
   const totalGuests = Math.max(1, searchParams.adults + searchParams.children);
   const [passengers, setPassengers] = useState<BookingPassenger[]>(() =>
@@ -945,8 +1385,18 @@ export function HotelCheckoutView({
         travelersCount: Math.max(1, searchParams.adults + searchParams.children),
         settings,
         promo: activePromo,
+        applyAgentDiscount: agentPricingEligible && appliedAgentPercent > 0,
+        agentDiscountPercent: appliedAgentPercent,
       }),
-    [unitStayBase, searchParams.adults, searchParams.children, settings, activePromo],
+    [
+      unitStayBase,
+      searchParams.adults,
+      searchParams.children,
+      settings,
+      activePromo,
+      agentPricingEligible,
+      appliedAgentPercent,
+    ],
   );
 
   const hotelPromos = useMemo(
@@ -998,7 +1448,9 @@ export function HotelCheckoutView({
       return;
     }
     setError('');
-    const roomSummary = selectedRooms.map((r) => `${r.qty}x ${r.room.name}`).join(', ');
+    const roomSummary = selectedRooms
+      .map((r) => `${r.qty}x ${r.room.name}${r.room.mealPlanCode ? ` (${r.room.mealPlanCode})` : ''}`)
+      .join(', ');
     const combinedNotes = [
       arrivalWindow ? `Check-in Arrival: ${arrivalWindow}.` : '',
       specialRequests.trim(),
@@ -1006,9 +1458,20 @@ export function HotelCheckoutView({
       .filter(Boolean)
       .join(' ')
       .slice(0, 490);
+    const activeUser = getActiveClientUser() ?? firebaseUser;
+    const itineraryMeta = buildHotelItineraryMeta({
+      hotel,
+      selectedRooms,
+      checkInDate: searchParams.checkInDate,
+      checkOutDate: searchParams.checkOutDate,
+      baseAmountUsd: pricing.baseAmount,
+      markupAmountUsd: pricing.markupAmount,
+      taxAmountUsd: pricing.taxAmount,
+      couponCode: activePromo?.code || 'MTI10',
+    });
     onProceedToPayment({
       bookingRef: generateBookingRef(),
-      userId: firebaseUser?.uid || 'guest',
+      userId: activeUser?.uid || 'guest',
       customerName: resolvedGuestName,
       customerEmail: guestEmail.trim().toLowerCase(),
       customerPhone: guestPhone.trim(),
@@ -1027,7 +1490,13 @@ export function HotelCheckoutView({
       totalAmount: pricing.totalAmount,
       currency: 'USD',
       provider: hotel.provider,
-      promoCode: activePromo?.code || '',
+      promoCode:
+        pricing.agentDiscountAmount > 0
+          ? activePromo?.code
+            ? `${activePromo.code} + AGENT-${pricing.agentAppliedPercent}%`
+            : `AGENT-${pricing.agentAppliedPercent}%`
+          : activePromo?.code || '',
+      itineraryMeta,
       status: 'pending',
       paymentStatus: 'unpaid',
       notes: combinedNotes,
@@ -1043,12 +1512,28 @@ export function HotelCheckoutView({
 
         <form onSubmit={handleContinue} className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           <div className="lg:col-span-8 space-y-5">
-            <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-5 shadow-xs">
-              <h2 className="text-base font-extrabold text-[#00026E]">Review Your Hotel Stay</h2>
-              <p className="text-sm font-bold text-slate-800 mt-2">{hotel.name}</p>
+            <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-5 shadow-xs space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-extrabold text-[#00026E]">Review Your Hotel Stay</h2>
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
+                  Check-in {hotel.checkInTime || '02:00 PM'} · Check-out {hotel.checkOutTime || '11:00 AM'}
+                </span>
+              </div>
+              <p className="text-sm font-bold text-slate-800">{hotel.name}</p>
               <p className="text-xs text-slate-500">
-                {searchParams.checkInDate} → {searchParams.checkOutDate} ({nights} nights) · {selectedRooms.map((r) => `${r.qty}x ${r.room.name}`).join(', ')}
+                {hotel.address} · {searchParams.checkInDate} → {searchParams.checkOutDate} ({nights} nights)
               </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                {selectedRooms.map((r) => (
+                  <span
+                    key={r.room.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-50 border border-blue-200 px-2.5 py-1 text-[11px] font-bold text-[#00026E]"
+                  >
+                    <BedDouble className="h-3.5 w-3.5 text-blue-600" />
+                    {r.qty}x {r.room.name} · {r.room.mealPlanLabel || formatHotelMealPlanLabel(r.room.mealPlanCode || 'BB')}
+                  </span>
+                ))}
+              </div>
             </div>
 
             <div className="mti-fare-list-bg rounded-xl border border-indigo-200/75 p-5 space-y-4 shadow-xs">
@@ -1257,6 +1742,18 @@ export function HotelCheckoutView({
                   <span>Room Charges ({nights} nights)</span>
                   <span className="font-bold tabular-nums">{formatPrice(pricing.baseAmount)}</span>
                 </div>
+                {pricing.agentDiscountAmount > 0 && (
+                  <>
+                    <div className="flex justify-between text-emerald-700 font-bold">
+                      <span>Agent Discount (-{pricing.agentAppliedPercent}% on Base)</span>
+                      <span className="tabular-nums">-{formatPrice(pricing.agentDiscountAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-emerald-900 font-semibold">
+                      <span>Agent Net Room Base</span>
+                      <span className="tabular-nums">{formatPrice(pricing.agentBaseAmount)}</span>
+                    </div>
+                  </>
+                )}
                 <div className="flex justify-between">
                   <span>Service &amp; Fees</span>
                   <span className="font-bold tabular-nums">{formatPrice(pricing.markupAmount)}</span>
@@ -1265,16 +1762,21 @@ export function HotelCheckoutView({
                   <span>VAT &amp; Taxes</span>
                   <span className="font-bold tabular-nums">{formatPrice(pricing.taxAmount)}</span>
                 </div>
-                {pricing.discountAmount > 0 && (
+                {pricing.promoDiscountAmount > 0 && (
                   <div className="flex justify-between text-emerald-700 font-bold">
                     <span>Promo ({activePromo?.code})</span>
-                    <span className="tabular-nums">-{formatPrice(pricing.discountAmount)}</span>
+                    <span className="tabular-nums">-{formatPrice(pricing.promoDiscountAmount)}</span>
                   </div>
                 )}
                 <div className="pt-3 border-t border-indigo-200/70 flex justify-between font-extrabold text-[#00026E] text-sm">
-                  <span>Payable Total</span>
+                  <span>{pricing.agentDiscountAmount > 0 ? 'Final Agent Net Total' : 'Payable Total'}</span>
                   <span className="text-lg tabular-nums">{formatPrice(pricing.totalAmount)}</span>
                 </div>
+                {pricing.agentDiscountAmount > 0 && (
+                  <p className="text-[10px] font-semibold text-emerald-700">
+                    Exact match: (Room Base − {pricing.agentAppliedPercent}%) + Fees &amp; Taxes
+                  </p>
+                )}
               </div>
               <button
                 type="submit"

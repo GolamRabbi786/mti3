@@ -4,20 +4,27 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   CheckCircle2,
+  Clock,
   CreditCard,
+  Eye,
+  Lock,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
+  ShieldCheck,
   Wallet,
   X,
+  XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AccountIdentityBadge } from './AccountIdentityBadge.tsx';
 import { AnimatedSelectField } from './AnimatedFormControls.tsx';
 import { InlineSpinner } from './BrandEmblems.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
+import { useAuth } from '../context/AuthContext.tsx';
 import { filterAndPaginate, formatUserFacingError } from '../lib/businessLogic.ts';
-import { adjustUserWalletAdmin } from '../lib/firestoreService.ts';
+import { adjustUserWalletAdmin, reviewDeskWalletDeposit } from '../lib/firestoreService.ts';
 import type {
   Booking,
   CurrencyCode,
@@ -364,6 +371,7 @@ export function DeskWalletAdjustModal({
 
 interface DeskWalletPanelProps {
   roleLabel: string;
+  canConfirmDeposits?: boolean;
   users: UserProfile[];
   bookings: Booking[];
   walletTxs: WalletTransaction[];
@@ -375,6 +383,7 @@ interface DeskWalletPanelProps {
 
 export function DeskWalletPanel({
   roleLabel,
+  canConfirmDeposits = true,
   users,
   bookings,
   walletTxs,
@@ -383,6 +392,7 @@ export function DeskWalletPanel({
   onNotice,
   onError,
 }: DeskWalletPanelProps) {
+  const { refreshProfile } = useAuth();
   const [userSearch, setUserSearch] = useState('');
   const [userPage, setUserPage] = useState(1);
 
@@ -391,6 +401,8 @@ export function DeskWalletPanel({
   const [txPage, setTxPage] = useState(1);
 
   const [adjustTarget, setAdjustTarget] = useState<UserProfile | null>(null);
+  const [reviewingTxId, setReviewingTxId] = useState<string | null>(null);
+  const [inspectingTx, setInspectingTx] = useState<WalletTransaction | null>(null);
 
   const metrics = useMemo(() => {
     const totalFloatUsd = users.reduce((s, u) => s + Math.max(0, Number(u.walletBalance ?? 0)), 0);
@@ -420,6 +432,43 @@ export function DeskWalletPanel({
   }, [users, walletTxs, bookings]);
 
   const usersByUid = useMemo(() => new Map(users.map((u) => [u.uid, u])), [users]);
+
+  const pendingDeposits = useMemo(
+    () => walletTxs.filter((t) => t.type === 'deposit' && t.status === 'pending'),
+    [walletTxs],
+  );
+
+  const pendingDepositsUsd = useMemo(
+    () => pendingDeposits.reduce((sum, t) => sum + Number(t.amount || 0), 0),
+    [pendingDeposits],
+  );
+
+  const handleReviewDeposit = async (tx: WalletTransaction, decision: 'confirm' | 'reject') => {
+    if (!canConfirmDeposits) {
+      onError('Only Super Admin or Operations Manager can confirm or reject Advance Deposits.');
+      return;
+    }
+    setReviewingTxId(tx.id);
+    try {
+      const res = await reviewDeskWalletDeposit({ tx, decision });
+      onNotice(
+        decision === 'confirm'
+          ? `Confirmed ${formatPrice(tx.amount, 'USD')} deposit (${tx.paymentTrxId || tx.id.toUpperCase()}) for ${tx.userEmail}. New Main Balance: ${formatPrice(res.balanceAfter, 'USD')}.`
+          : `Rejected deposit proof ${tx.paymentTrxId || tx.id.toUpperCase()} for ${tx.userEmail}. Main Balance remains unchanged.`,
+      );
+      if (inspectingTx?.id === tx.id) {
+        setInspectingTx(null);
+      }
+      await onReload();
+      if (decision === 'confirm') {
+        void refreshProfile();
+      }
+    } catch (err) {
+      onError(formatUserFacingError(err, 'Failed to process deposit verification.'));
+    } finally {
+      setReviewingTxId(null);
+    }
+  };
 
   const pagedUsers = useMemo(
     () =>
@@ -451,11 +500,17 @@ export function DeskWalletPanel({
             t.userEmail,
             t.paymentMethod ?? '',
             t.paymentRef ?? '',
+            t.paymentTrxId ?? '',
             t.bookingRef ?? '',
             t.note ?? '',
           ];
         },
-        filterFn: (t) => txTypeFilter === 'all' || t.type === txTypeFilter,
+        filterFn: (t) => {
+          if (txTypeFilter === 'pending_deposits') {
+            return t.type === 'deposit' && t.status === 'pending';
+          }
+          return txTypeFilter === 'all' || t.type === t.type && (txTypeFilter === 'all' || t.type === txTypeFilter);
+        },
         page: txPage,
         pageSize: 10,
       }),
@@ -522,6 +577,132 @@ export function DeskWalletPanel({
           </span>
         </div>
       </div>
+
+      {/* Pending Advance Deposit Verification Queue */}
+      {pendingDeposits.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="rounded-2xl border-2 border-amber-300 bg-gradient-to-br from-amber-50/90 via-white to-rose-50/60 p-5 space-y-4 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-amber-200/80 pb-3">
+            <div className="flex items-center gap-3">
+              <span className="h-10 w-10 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Clock className="h-5 w-5" />
+              </span>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-sm font-extrabold text-[#00026E]">
+                    Pending Advance Deposit Verification Queue ({pendingDeposits.length})
+                  </h2>
+                  <span className="rounded-full bg-amber-100 border border-amber-300 px-2.5 py-0.5 text-[10px] font-extrabold uppercase text-amber-900 whitespace-nowrap shrink-0">
+                    {formatPrice(pendingDepositsUsd, 'USD')} Held in Processing
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Verify customer / agent TrxID and Transaction Slip before funds are added to Main Balance.
+                </p>
+              </div>
+            </div>
+            {!canConfirmDeposits && (
+              <span className="inline-flex items-center gap-1.5 rounded-xl bg-slate-100 border border-slate-300 px-3 py-1.5 text-[11px] font-extrabold text-slate-700">
+                <Lock className="h-3.5 w-3.5 text-amber-600" />
+                Admin / Operations Manager confirmation required for balance additions
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5">
+            {pendingDeposits.map((tx) => {
+              const isBusy = reviewingTxId === tx.id;
+              return (
+                <div
+                  key={tx.id}
+                  className="mti-feature-card rounded-2xl border border-amber-200 bg-white p-4 flex flex-col justify-between gap-3 text-xs shadow-xs"
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-2">
+                      <div className="min-w-0">
+                        <span className="font-mono font-extrabold text-[#00026E] block truncate">
+                          {tx.id.toUpperCase()}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {tx.createdAt ? new Date(String(tx.createdAt)).toLocaleString() : 'Just now'}
+                        </span>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <span className="text-base font-extrabold text-amber-800 tabular-nums block">
+                          +{formatPrice(tx.amount, 'USD')}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 border border-amber-200 px-2 py-0.5 text-[9px] font-extrabold uppercase text-amber-900">
+                          Processing
+                        </span>
+                      </div>
+                    </div>
+
+                    <AccountIdentityBadge
+                      userId={tx.userId}
+                      usersByUid={usersByUid}
+                      fallbackName={tx.userName}
+                      fallbackEmail={tx.userEmail}
+                      compact
+                    />
+
+                    <div className="rounded-xl bg-indigo-50/70 border border-indigo-100 p-2.5 space-y-1">
+                      <p className="text-[11px] font-bold text-[#00026E] truncate">
+                        Channel: {tx.paymentMethod || 'Gateway'}
+                      </p>
+                      <p className="text-[11px] font-mono font-extrabold text-indigo-800 break-all">
+                        TrxID: {tx.paymentTrxId || tx.paymentRef || '—'}
+                      </p>
+                      {tx.paymentSlipName && (
+                        <p className="text-[10px] text-slate-600 truncate">
+                          Slip: {tx.paymentSlipName}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => setInspectingTx(tx)}
+                      className="mti-option-card rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-[11px] font-extrabold text-[#00026E] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Eye className="h-3.5 w-3.5 text-indigo-600" /> View Slip
+                    </button>
+                    {canConfirmDeposits ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewDeposit(tx, 'confirm')}
+                          className="mti-btn-colorful flex-1 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-600 px-3 py-1.5 text-[11px] font-extrabold text-white inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                        >
+                          {isBusy ? <InlineSpinner size="xs" tone="gold" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
+                          Confirm &amp; Add Balance
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewDeposit(tx, 'reject')}
+                          className="rounded-xl bg-gradient-to-r from-rose-500 to-red-600 px-3 py-1.5 text-[11px] font-extrabold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Reject
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-[10px] font-bold text-slate-500 flex items-center gap-1 ml-auto">
+                        <ShieldCheck className="h-3.5 w-3.5 text-slate-400" /> Mgr/Admin Approval Only
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </motion.div>
+      )}
 
       {/* Customer Main Balance Directory */}
       <div className="mti-fare-list-bg rounded-2xl border border-blue-200/80 p-5 space-y-4 shadow-xs">
@@ -611,13 +792,19 @@ export function DeskWalletPanel({
                       {formatPrice(Number(u.walletBalance ?? 0), 'USD')}
                     </td>
                     <td className="p-2.5 text-right">
-                      <button
-                        type="button"
-                        onClick={() => setAdjustTarget(u)}
-                        className="mti-btn-colorful inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#00026E] via-blue-700 to-cyan-600 px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
-                      >
-                        <Wallet className="h-3.5 w-3.5 text-[#FCCD03]" /> Deposit / Adjust Balance
-                      </button>
+                      {canConfirmDeposits ? (
+                        <button
+                          type="button"
+                          onClick={() => setAdjustTarget(u)}
+                          className="mti-btn-colorful inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#00026E] via-blue-700 to-cyan-600 px-3 py-1.5 text-[11px] font-extrabold text-white cursor-pointer whitespace-nowrap"
+                        >
+                          <Wallet className="h-3.5 w-3.5 text-[#FCCD03]" /> Deposit / Adjust Balance
+                        </button>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-bold text-slate-500 whitespace-nowrap">
+                          <Lock className="h-3 w-3" /> Mgr/Admin Adjust Only
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))
@@ -686,6 +873,7 @@ export function DeskWalletPanel({
               }}
               options={[
                 { value: 'all', label: 'All Wallet Entries' },
+                { value: 'pending_deposits', label: `Pending Deposits (${pendingDeposits.length})` },
                 { value: 'deposit', label: 'Advance Deposits' },
                 { value: 'booking_payment', label: 'Booking Payments' },
                 { value: 'refund_credit', label: 'Ticket Refund Credits' },
@@ -719,12 +907,25 @@ export function DeskWalletPanel({
                   const isDebit =
                     tx.type === 'booking_payment' ||
                     (tx.type === 'admin_adjustment' && tx.balanceAfter < tx.balanceBefore);
+                  const isPendingDeposit = tx.type === 'deposit' && tx.status === 'pending';
+                  const isBusy = reviewingTxId === tx.id;
                   return (
                     <tr key={tx.id}>
                       <td className="p-2.5 align-top">
                         <span className="font-mono font-bold text-[#00026E] block">{tx.id.toUpperCase()}</span>
-                        <span className="text-[10px] text-slate-500">
+                        <span className="text-[10px] text-slate-500 block">
                           {tx.createdAt ? new Date(String(tx.createdAt)).toLocaleString() : 'Just now'}
+                        </span>
+                        <span
+                          className={`inline-block mt-1 px-1.5 py-0.5 rounded font-extrabold uppercase text-[9px] ${
+                            tx.status === 'completed'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : tx.status === 'rejected'
+                                ? 'bg-rose-100 text-rose-800'
+                                : 'bg-amber-100 text-amber-900'
+                          }`}
+                        >
+                          {tx.status === 'pending' ? 'PROCESSING' : tx.status}
                         </span>
                       </td>
                       <td className="p-2.5 align-top">
@@ -750,28 +951,69 @@ export function DeskWalletPanel({
                           fallbackEmail={tx.userEmail}
                           compact
                         />
-                        {tx.note && <p className="text-[10px] text-slate-500 mt-1 line-clamp-1">{tx.note}</p>}
+                        {tx.note && <p className="text-[10px] text-slate-500 mt-1 line-clamp-2">{tx.note}</p>}
                       </td>
                       <td className="p-2.5 align-top">
                         <span className="font-semibold text-[#00026E] block">{tx.paymentMethod || 'Main Balance'}</span>
-                        {tx.paymentRef && (
-                          <span className="font-mono text-[10px] text-emerald-700 font-bold block">
-                            Ref: {tx.paymentRef}
+                        {(tx.paymentTrxId || tx.paymentRef) && (
+                          <span className="font-mono text-[10px] text-indigo-700 font-bold block">
+                            TrxID: {tx.paymentTrxId || tx.paymentRef}
                           </span>
                         )}
                         {tx.bookingRef && (
-                          <span className="font-mono text-[10px] text-indigo-700 font-bold block">
+                          <span className="font-mono text-[10px] text-emerald-700 font-bold block">
                             Order: {tx.bookingRef}
                           </span>
                         )}
+                        {(tx.paymentSlipDataUrl || tx.paymentTrxId) && (
+                          <button
+                            type="button"
+                            onClick={() => setInspectingTx(tx)}
+                            className="mt-1 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-extrabold text-[#00026E] hover:bg-indigo-600 hover:text-white transition-colors cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" /> View Slip
+                          </button>
+                        )}
                       </td>
                       <td className="p-2.5 align-top font-mono text-[11px] tabular-nums">
-                        {formatPrice(tx.balanceBefore, 'USD')} →{' '}
-                        <strong className="text-[#00026E]">{formatPrice(tx.balanceAfter, 'USD')}</strong>
+                        {isPendingDeposit ? (
+                          <span className="text-amber-800 font-bold">Held ({formatPrice(tx.balanceBefore, 'USD')})</span>
+                        ) : (
+                          <>
+                            {formatPrice(tx.balanceBefore, 'USD')} →{' '}
+                            <strong className="text-[#00026E]">{formatPrice(tx.balanceAfter, 'USD')}</strong>
+                          </>
+                        )}
+                        {isPendingDeposit && canConfirmDeposits && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleReviewDeposit(tx, 'confirm')}
+                              className="rounded bg-emerald-600 hover:bg-emerald-700 px-2 py-0.5 text-[10px] font-extrabold text-white cursor-pointer disabled:opacity-50"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleReviewDeposit(tx, 'reject')}
+                              className="rounded bg-rose-600 hover:bg-rose-700 px-2 py-0.5 text-[10px] font-extrabold text-white cursor-pointer disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        )}
                       </td>
                       <td
                         className={`p-2.5 align-top text-right font-extrabold text-sm tabular-nums ${
-                          isDebit ? 'text-rose-600' : 'text-emerald-700'
+                          isDebit
+                            ? 'text-rose-600'
+                            : tx.status === 'rejected'
+                              ? 'text-slate-400 line-through'
+                              : isPendingDeposit
+                                ? 'text-amber-700'
+                                : 'text-emerald-700'
                         }`}
                       >
                         {isDebit ? '-' : '+'}
@@ -811,7 +1053,7 @@ export function DeskWalletPanel({
       </div>
 
       <DeskWalletAdjustModal
-        targetUser={adjustTarget}
+        targetUser={canConfirmDeposits ? adjustTarget : null}
         roleLabel={roleLabel}
         formatPrice={formatPrice}
         onClose={() => setAdjustTarget(null)}
@@ -821,6 +1063,43 @@ export function DeskWalletPanel({
           void onReload();
         }}
         onError={onError}
+      />
+
+      <PaymentSlipViewerModal
+        slip={
+          inspectingTx
+            ? ({
+                title: `Deposit Transaction Slip (${inspectingTx.id.toUpperCase()})`,
+                subtitle: `${inspectingTx.userName || inspectingTx.userEmail}`,
+                referenceCode: inspectingTx.id.toUpperCase(),
+                paymentMethod: inspectingTx.paymentMethod,
+                paymentTrxId: inspectingTx.paymentTrxId || inspectingTx.paymentRef,
+                slipDataUrl: inspectingTx.paymentSlipDataUrl,
+                slipName: inspectingTx.paymentSlipName,
+                amountLabel: formatPrice(inspectingTx.amount, 'USD'),
+                verificationStatus: inspectingTx.status,
+                submittedBy: `${inspectingTx.userName || ''} (${inspectingTx.userEmail})`.trim(),
+                submittedAt: inspectingTx.createdAt ? String(inspectingTx.createdAt) : undefined,
+                verifiedByEmail: inspectingTx.reviewedByEmail,
+                verifiedAt: inspectingTx.reviewedAt,
+                verificationNote: inspectingTx.reviewNote,
+              } satisfies PaymentSlipModalData)
+            : null
+        }
+        onClose={() => setInspectingTx(null)}
+        actionLoading={reviewingTxId === inspectingTx?.id}
+        confirmLabel="Confirm & Add Balance"
+        rejectLabel="Reject Deposit"
+        onConfirm={
+          canConfirmDeposits && inspectingTx?.type === 'deposit' && inspectingTx.status === 'pending'
+            ? () => void handleReviewDeposit(inspectingTx, 'confirm')
+            : undefined
+        }
+        onReject={
+          canConfirmDeposits && inspectingTx?.type === 'deposit' && inspectingTx.status === 'pending'
+            ? () => void handleReviewDeposit(inspectingTx, 'reject')
+            : undefined
+        }
       />
     </div>
   );

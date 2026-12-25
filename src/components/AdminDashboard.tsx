@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Compass,
   Cpu,
   CreditCard,
@@ -19,6 +20,7 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  EyeOff,
   FileCheck2,
   FileText,
   Globe,
@@ -51,6 +53,7 @@ import {
   Users,
   Wallet,
   X,
+  XCircle,
   Zap,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -64,6 +67,8 @@ import {
 import { AccountIdentityBadge } from './AccountIdentityBadge.tsx';
 import { DeskTicketServiceModal } from './DeskTicketServiceModal.tsx';
 import { DeskWalletAdjustModal, DeskWalletPanel } from './DeskWalletPanel.tsx';
+import { PassengerTicketsEditor } from './PassengerTicketsEditor.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 import { MTILogo } from './TopNav.tsx';
 import { AirlineLogo, CountryFlag } from './AirlineLogo.tsx';
 import {
@@ -89,20 +94,27 @@ import {
 import { buildGdsClassesForFlight } from '../lib/travelNormalizers.ts';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
+  buildNormalizedPassengerTicketRows,
   canAdminRefundBooking,
   computeAdminMetrics,
   computePaymentLedgerSummary,
   computeTicketServiceAnalytics,
   DEFAULT_BUSINESS_SETTINGS,
+  extractPaymentReference,
   extractPaymentTransactionRef,
   filterAndPaginate,
+  formatCombinedPassengerTickets,
   formatUserFacingError,
   generateBookingRef,
+  generateSequentialPassengerTickets,
+  getPaymentVerificationStatusMeta,
   getTicketServiceSummaryMeta,
   hasActiveTicketService,
   isBookingTicketProcessing,
   resolveAccountAttribution,
+  resolvePassengerTicketNumber,
   resolvePaymentBrandKey,
+  sanitizeBookingPassengers,
   validateBookingInput,
   validateManualFlightInput,
   validatePackageInput,
@@ -111,7 +123,7 @@ import {
 import { encodeSlotPreferences } from '../lib/apiPool.ts';
 import { downloadETicketPdf } from '../lib/eticketPdf.ts';
 import { triggerSmartPrint } from '../lib/pdfDelivery.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser } from '../lib/serverAuthSession.ts';
 import { upsertLocalBooking } from '../lib/localBookings.ts';
 import {
   createBookingDoc,
@@ -151,6 +163,7 @@ import {
   updatePromotionDoc,
   updateReviewStatusAdmin,
   updateUserRoleAndStatusAdmin,
+  verifyDeskBookingPayment,
 } from '../lib/firestoreService.ts';
 import type {
   AgentApprovalStatus,
@@ -161,6 +174,7 @@ import type {
   ApiRoutingMode,
   AuditLog,
   Booking,
+  BookingPassenger,
   BookingStatus,
   BusinessSettings,
   FlightScope,
@@ -244,8 +258,11 @@ export function AdminDashboard() {
     displayName: '',
     role: 'staff' as 'staff' | 'manager',
     department: '',
+    password: '',
     active: true,
   });
+  const [showInvitePass, setShowInvitePass] = useState(false);
+  const [staffViewMode, setStaffViewMode] = useState<PortalViewMode>('grid');
 
   const [apiReport, setApiReport] = useState<ApiHiverAdminReport | null>(null);
   const [apiPoolSummary, setApiPoolSummary] = useState<ApiPoolSummary | null>(null);
@@ -264,20 +281,20 @@ export function AdminDashboard() {
   const [bkPayStatus, setBkPayStatus] = useState<string>('all');
   const [bkTicketDelivery, setBkTicketDelivery] = useState<string>('all');
   const [bkPage, setBkPage] = useState(1);
-  const [bkViewMode, setBkViewMode] = useState<PortalViewMode>('table');
+  const [bkViewMode, setBkViewMode] = useState<PortalViewMode>('grid');
 
   const [paySearch, setPaySearch] = useState('');
-  const [payStatusFilter, setPayStatusFilter] = useState<'all' | 'paid' | 'unpaid' | 'refunded'>('all');
+  const [payStatusFilter, setPayStatusFilter] = useState<'all' | 'paid' | 'unpaid' | 'refunded' | 'processing'>('all');
   const [payChannelFilter, setPayChannelFilter] = useState<string>('all');
   const [payPage, setPayPage] = useState(1);
-  const [payViewMode, setPayViewMode] = useState<PortalViewMode>('table');
+  const [payViewMode, setPayViewMode] = useState<PortalViewMode>('grid');
 
   const [fltSearch, setFltSearch] = useState('');
   const [fltScope, setFltScope] = useState<'all' | FlightScope>('all');
   const [fltAirline, setFltAirline] = useState('all');
   const [fltCabin, setFltCabin] = useState('all');
   const [fltPage, setFltPage] = useState(1);
-  const [fltViewMode, setFltViewMode] = useState<PortalViewMode>('table');
+  const [fltViewMode, setFltViewMode] = useState<PortalViewMode>('grid');
 
   const [pkgSearch, setPkgSearch] = useState('');
   const [pkgCategory, setPkgCategory] = useState<string>('all');
@@ -345,6 +362,7 @@ export function AdminDashboard() {
     reservationPnr: '',
     airlinePnr: '',
     ticketNumber: '',
+    passengers: [] as BookingPassenger[],
     notes: '',
   });
 
@@ -354,6 +372,7 @@ export function AdminDashboard() {
     reservationPnr: '',
     airlinePnr: '',
     ticketNumber: '',
+    passengers: [] as BookingPassenger[],
     ticketDeliveryStatus: 'delivered' as NonNullable<Booking['ticketDeliveryStatus']>,
     status: 'confirmed' as BookingStatus,
     paymentStatus: 'paid' as Booking['paymentStatus'],
@@ -363,6 +382,8 @@ export function AdminDashboard() {
   });
   const [ticketBooking, setTicketBooking] = useState<Booking | null>(null);
   const [afterSalesBooking, setAfterSalesBooking] = useState<Booking | null>(null);
+  const [inspectingBookingSlip, setInspectingBookingSlip] = useState<Booking | null>(null);
+  const [verifyingBookingId, setVerifyingBookingId] = useState<string | null>(null);
   const [inspectingInquiry, setInspectingInquiry] = useState<Inquiry | null>(null);
   const [inquiryNotesDraft, setInquiryNotesDraft] = useState('');
   const [inquiryStatusDraft, setInquiryStatusDraft] = useState<Inquiry['status']>('new');
@@ -522,7 +543,7 @@ export function AdminDashboard() {
       if (withJson) {
         headers['Content-Type'] = 'application/json';
       }
-      const activeUser = firebaseUser ?? auth.currentUser;
+      const activeUser = firebaseUser ?? getActiveClientUser();
       if (activeUser) {
         const token = await activeUser.getIdToken();
         if (token) {
@@ -559,7 +580,7 @@ export function AdminDashboard() {
   }, [isAdmin, loadAll]);
 
   useEffect(() => {
-    if (isAdmin && (firebaseUser || auth.currentUser)) {
+    if (isAdmin && (firebaseUser || getActiveClientUser())) {
       void loadApiPoolStatus();
     }
   }, [isAdmin, firebaseUser, tab, loadApiPoolStatus]);
@@ -581,6 +602,33 @@ export function AdminDashboard() {
 
   const usersByUid = useMemo(() => new Map(users.map((u) => [u.uid, u])), [users]);
 
+  const processingProofBookings = useMemo(
+    () => bookings.filter((b) => getPaymentVerificationStatusMeta(b).isProcessing),
+    [bookings],
+  );
+
+  const handleVerifyBookingProof = async (booking: Booking, decision: 'confirm' | 'reject') => {
+    setVerifyingBookingId(booking.id);
+    setError('');
+    try {
+      const updated = await verifyDeskBookingPayment({ booking, decision });
+      setBookings((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      if (inspectingBookingSlip?.id === booking.id) {
+        setInspectingBookingSlip(null);
+      }
+      setNotice(
+        decision === 'confirm'
+          ? `Confirmed payment proof for ${booking.bookingRef} (${booking.paymentTrxId || 'Gateway'}). Booking is now Confirmed & Paid.`
+          : `Rejected payment proof for ${booking.bookingRef}. Customer must resubmit a valid TrxID & slip.`,
+      );
+      await loadAll();
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to verify booking payment proof.'));
+    } finally {
+      setVerifyingBookingId(null);
+    }
+  };
+
   const pagedPayments = useMemo(
     () =>
       filterAndPaginate({
@@ -598,13 +646,19 @@ export function AdminDashboard() {
             b.customerName,
             b.customerEmail,
             b.paymentMethod ?? '',
+            b.paymentTrxId ?? '',
             b.promoCode ?? '',
             extractPaymentTransactionRef(b.notes),
             b.notes ?? '',
           ];
         },
         filterFn: (b) => {
-          const matchesStatus = payStatusFilter === 'all' || b.paymentStatus === payStatusFilter;
+          const matchesStatus =
+            payStatusFilter === 'all'
+              ? true
+              : payStatusFilter === 'processing'
+                ? getPaymentVerificationStatusMeta(b).isProcessing
+                : b.paymentStatus === payStatusFilter;
           if (!matchesStatus) return false;
           if (payChannelFilter === 'all') return true;
           const brand = resolvePaymentBrandKey(b.paymentMethod);
@@ -649,6 +703,8 @@ export function AdminDashboard() {
             b.reservationPnr ?? '',
             b.airlinePnr ?? '',
             b.ticketNumber ?? '',
+            b.paymentTrxId ?? '',
+            extractPaymentTransactionRef(b.notes),
             b.ticketServiceReason ?? '',
             b.ticketServiceDeskNote ?? '',
           ];
@@ -658,7 +714,9 @@ export function AdminDashboard() {
             ? true
             : bkStatus === 'after_sales'
               ? hasActiveTicketService(b)
-              : b.status === bkStatus) &&
+              : bkStatus === 'payment_processing'
+                ? getPaymentVerificationStatusMeta(b).isProcessing
+                : b.status === bkStatus) &&
           (bkType === 'all' || b.bookingType === bkType) &&
           (bkPayStatus === 'all' || b.paymentStatus === bkPayStatus) &&
           (bkTicketDelivery === 'all' || (b.ticketDeliveryStatus ?? 'pending') === bkTicketDelivery),
@@ -1126,11 +1184,13 @@ export function AdminDashboard() {
   };
 
   const openDeliveryModal = (b: Booking) => {
+    const normalizedPax = buildNormalizedPassengerTicketRows(b);
     setDeliveringBooking(b);
     setDeliveryForm({
       reservationPnr: b.reservationPnr || '',
       airlinePnr: b.airlinePnr || '',
-      ticketNumber: b.ticketNumber || '',
+      ticketNumber: formatCombinedPassengerTickets(normalizedPax, b.ticketNumber || '', 400),
+      passengers: normalizedPax,
       ticketDeliveryStatus:
         b.ticketDeliveryStatus === 'issued' || b.ticketDeliveryStatus === 'delivered'
           ? b.ticketDeliveryStatus
@@ -1152,7 +1212,8 @@ export function AdminDashboard() {
     try {
       const resPnr = deliveryForm.reservationPnr.trim().toUpperCase();
       const airPnr = deliveryForm.airlinePnr.trim().toUpperCase();
-      const tktNum = deliveryForm.ticketNumber.trim();
+      const cleanedPax = sanitizeBookingPassengers(deliveryForm.passengers);
+      const tktNum = formatCombinedPassengerTickets(cleanedPax, deliveryForm.ticketNumber, 400);
       const deliveredAt =
         deliveryForm.ticketDeliveryStatus === 'delivered' || deliveryForm.ticketDeliveryStatus === 'issued'
           ? deliveringBooking.ticketDeliveredAt || new Date().toISOString()
@@ -1162,6 +1223,7 @@ export function AdminDashboard() {
         reservationPnr: resPnr,
         airlinePnr: airPnr,
         ticketNumber: tktNum,
+        passengers: cleanedPax,
         ticketDeliveryStatus: deliveryForm.ticketDeliveryStatus,
         ticketDeliveredAt: deliveredAt,
         externalRef: combinedRef,
@@ -1197,7 +1259,8 @@ export function AdminDashboard() {
       const prevBooking = bookings.find((x) => x.id === editingBooking.id) ?? editingBooking;
       const resPnr = (editingBooking.reservationPnr ?? '').trim().toUpperCase();
       const airPnr = (editingBooking.airlinePnr ?? '').trim().toUpperCase();
-      const tktNum = (editingBooking.ticketNumber ?? '').trim();
+      const cleanedPax = sanitizeBookingPassengers(editingBooking.passengers);
+      const tktNum = formatCombinedPassengerTickets(cleanedPax, editingBooking.ticketNumber ?? '', 400);
       const deliverySts = editingBooking.ticketDeliveryStatus ?? 'pending';
       const deliveredAt =
         deliverySts === 'delivered' || deliverySts === 'issued'
@@ -1214,7 +1277,8 @@ export function AdminDashboard() {
         destination: editingBooking.destination,
         checkInDate: editingBooking.checkInDate,
         checkOutDate: editingBooking.checkOutDate ?? '',
-        travelersCount: Number(editingBooking.travelersCount) || 1,
+        travelersCount: Math.max(Number(editingBooking.travelersCount) || 1, cleanedPax.length || 1),
+        passengers: cleanedPax,
         baseAmount: Number(editingBooking.baseAmount) || 0,
         markupAmount: Number(editingBooking.markupAmount) || 0,
         taxAmount: Number(editingBooking.taxAmount) || 0,
@@ -2311,6 +2375,89 @@ export function AdminDashboard() {
               </button>
             </motion.div>
 
+            {/* Pending Booking Payment Proof Verification Queue */}
+            {processingProofBookings.length > 0 && (
+              <motion.div
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                className="rounded-2xl border-2 border-amber-300 bg-gradient-to-br from-amber-50/90 via-white to-orange-50/60 p-4 space-y-3 shadow-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="h-9 w-9 rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-white flex items-center justify-center shrink-0">
+                      <Clock className="h-4 w-4" />
+                    </span>
+                    <div>
+                      <p className="text-xs font-extrabold text-[#00026E]">
+                        Booking Payment Proof Queue ({processingProofBookings.length} Processing)
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Verify TrxID &amp; uploaded Transaction Slip before confirming booking payment.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBkStatus((prev) => (prev === 'payment_processing' ? 'all' : 'payment_processing'));
+                      setBkPage(1);
+                    }}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-extrabold cursor-pointer transition-colors ${
+                      bkStatus === 'payment_processing'
+                        ? 'bg-[#00026E] text-white'
+                        : 'bg-white border border-amber-300 text-amber-900 hover:bg-amber-50'
+                    }`}
+                  >
+                    {bkStatus === 'payment_processing'
+                      ? 'Show All Bookings'
+                      : `Filter Payment Proofs (${processingProofBookings.length})`}
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+                  {processingProofBookings.slice(0, 6).map((b) => {
+                    const isBusy = verifyingBookingId === b.id;
+                    return (
+                      <div key={`adm-q-${b.id}`} className="rounded-xl bg-white border border-amber-200 p-3 space-y-2 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-extrabold text-[#00026E]">{b.bookingRef}</span>
+                          <span className="font-extrabold text-amber-800 tabular-nums">{formatPrice(b.totalAmount, b.currency)}</span>
+                        </div>
+                        <p className="font-semibold text-slate-800 truncate">{b.customerName} · {b.title}</p>
+                        <p className="font-mono text-[11px] font-bold text-indigo-800 truncate">
+                          {b.paymentMethod || 'Gateway'} · TrxID: {b.paymentTrxId || extractPaymentReference(b.paymentMethod, b.paymentTrxId) || 'Submitted'}
+                        </p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => setInspectingBookingSlip(b)}
+                            className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="h-3 w-3" /> View Slip
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                            className="mti-btn-colorful flex-1 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1 text-[10px] font-extrabold text-white inline-flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                            className="rounded-lg bg-rose-600 hover:bg-rose-700 px-2.5 py-1 text-[10px] font-extrabold text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" /> Reject
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </motion.div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <div className="relative">
@@ -2319,7 +2466,7 @@ export function AdminDashboard() {
                     type="text"
                     value={bkSearch}
                     onChange={(e) => { setBkSearch(e.target.value); setBkPage(1); }}
-                    placeholder="Search INVWE ref, PNR, Account ID, name..."
+                    placeholder="Search INVWE ref, PNR, TrxID, Account..."
                     className="mti-search-box rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-xs w-64"
                   />
                 </div>
@@ -2330,6 +2477,7 @@ export function AdminDashboard() {
                   onChange={(val) => { setBkStatus(val); setBkPage(1); }}
                   options={[
                     { value: 'all', label: 'All Statuses' },
+                    { value: 'payment_processing', label: `Processing Payment Proofs (${processingProofBookings.length})` },
                     { value: 'after_sales', label: `Void / Refund / Reissue (${afterSalesStats.totalRequests})` },
                     { value: 'pending', label: 'Pending' },
                     { value: 'confirmed', label: 'Confirmed' },
@@ -2427,7 +2575,7 @@ export function AdminDashboard() {
                   setSaving(true);
                   try {
                     const cleanEmail = newBk.customerEmail.trim().toLowerCase();
-                    const actorUid = auth.currentUser?.uid ?? firebaseUser?.uid ?? userProfile?.uid ?? 'guest';
+                    const actorUid = getActiveClientUser()?.uid ?? firebaseUser?.uid ?? userProfile?.uid ?? 'guest';
                     const matchedUser = users.find((u) => u.email.trim().toLowerCase() === cleanEmail);
                     const resolvedUid =
                       newBk.targetUserId.trim() ||
@@ -2436,7 +2584,8 @@ export function AdminDashboard() {
                       actorUid;
                     const resPnr = newBk.reservationPnr.trim().toUpperCase();
                     const airPnr = newBk.airlinePnr.trim().toUpperCase();
-                    const tktNum = newBk.ticketNumber.trim();
+                    const cleanedPax = sanitizeBookingPassengers(newBk.passengers);
+                    const tktNum = formatCombinedPassengerTickets(cleanedPax, newBk.ticketNumber, 400);
                     const hasTicketInfo = Boolean(resPnr || airPnr || tktNum);
                     const nowIso = new Date().toISOString();
                     const ref = generateBookingRef();
@@ -2462,6 +2611,7 @@ export function AdminDashboard() {
                       ...(resPnr ? { reservationPnr: resPnr } : {}),
                       ...(airPnr ? { airlinePnr: airPnr } : {}),
                       ...(tktNum ? { ticketNumber: tktNum } : {}),
+                      ...(cleanedPax.length > 0 ? { passengers: cleanedPax } : {}),
                       ...(hasTicketInfo
                         ? { ticketDeliveryStatus: 'delivered' as const, ticketDeliveredAt: nowIso }
                         : { ticketDeliveryStatus: 'pending' as const }),
@@ -2500,6 +2650,7 @@ export function AdminDashboard() {
                       reservationPnr: '',
                       airlinePnr: '',
                       ticketNumber: '',
+                      passengers: [],
                       notes: '',
                     });
                     await loadAll();
@@ -2588,7 +2739,22 @@ export function AdminDashboard() {
                 />
                 <input placeholder="Reservation PNR (optional)" value={newBk.reservationPnr} onChange={(e) => setNewBk({ ...newBk, reservationPnr: e.target.value.toUpperCase() })} className="mti-field-box mti-input-colorful rounded-xl border px-3 py-2 bg-white font-mono uppercase" />
                 <input placeholder="Airline PNR (optional)" value={newBk.airlinePnr} onChange={(e) => setNewBk({ ...newBk, airlinePnr: e.target.value.toUpperCase() })} className="mti-field-box mti-input-colorful rounded-xl border px-3 py-2 bg-white font-mono uppercase" />
-                <input placeholder="E-Ticket # (optional)" value={newBk.ticketNumber} onChange={(e) => setNewBk({ ...newBk, ticketNumber: e.target.value })} className="mti-field-box mti-input-colorful rounded-xl border px-3 py-2 bg-white font-mono" />
+                <input
+                  placeholder="E-Ticket #(s) (optional)"
+                  value={newBk.ticketNumber}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setNewBk((prev) => ({
+                      ...prev,
+                      ticketNumber: val,
+                      passengers:
+                        prev.passengers.length === 1
+                          ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                          : prev.passengers,
+                    }));
+                  }}
+                  className="mti-field-box mti-input-colorful rounded-xl border px-3 py-2 bg-white font-mono"
+                />
                 <AnimatedSelectField
                   size="sm"
                   ariaLabel="Payment status"
@@ -2599,6 +2765,22 @@ export function AdminDashboard() {
                     { value: 'unpaid', label: 'Payment: Unpaid' },
                   ]}
                 />
+                {(newBk.bookingType === 'flight' || newBk.travelersCount > 1) && (
+                  <div className="sm:col-span-4">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames
+                      travelersCount={newBk.travelersCount}
+                      passengers={newBk.passengers}
+                      customerName={newBk.customerName}
+                      sharedTicketNumber={newBk.ticketNumber}
+                      airlineHint={newBk.title}
+                      onChange={(nextPax, combined) =>
+                        setNewBk((prev) => ({ ...prev, passengers: nextPax, ticketNumber: combined }))
+                      }
+                    />
+                  </div>
+                )}
                 <input placeholder="Internal Notes / TrxID" value={newBk.notes} onChange={(e) => setNewBk({ ...newBk, notes: e.target.value })} className="mti-field-box mti-input-colorful rounded-xl border px-3 py-2 bg-white sm:col-span-4" />
                 <div className="sm:col-span-4 flex justify-end gap-2 pt-2 border-t border-indigo-200/70">
                   <button type="button" onClick={() => setShowNewBooking(false)} className="rounded-xl border border-slate-300 px-4 py-2 cursor-pointer bg-white font-semibold hover:bg-slate-50">Cancel</button>
@@ -2642,6 +2824,9 @@ export function AdminDashboard() {
                     const afterSalesMeta = getTicketServiceSummaryMeta(b);
                     const ticketProcessing = isBookingTicketProcessing(b);
                     const refundAllowed = canAdminRefundBooking(b);
+                    const verifyMeta = getPaymentVerificationStatusMeta(b);
+                    const trxText = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                    const isBusyVerify = verifyingBookingId === b.id;
                     return (
                     <tr key={b.id}>
                       <td className="p-2.5 align-top">
@@ -2675,6 +2860,11 @@ export function AdminDashboard() {
                         >
                           {deliveryState === 'delivered' ? 'Ticket Delivered' : deliveryState === 'issued' ? 'PNR Issued' : 'Ticket Pending'}
                         </span>
+                        {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                          <span className={`inline-block ml-1 mt-1 px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                            {verifyMeta.label}
+                          </span>
+                        )}
                         {ticketProcessing && (
                           <span className="inline-flex items-center gap-1 ml-1 mt-1 px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[9px] font-extrabold uppercase">
                             <span className="mti-processing-dot" aria-hidden="true" />
@@ -2785,9 +2975,9 @@ export function AdminDashboard() {
                             {b.paymentMethod}
                           </span>
                         )}
-                        {extractPaymentTransactionRef(b.notes) && (
-                          <span className="block text-[10px] font-mono text-emerald-700 font-bold">
-                            {extractPaymentTransactionRef(b.notes)}
+                        {trxText && (
+                          <span className="block text-[10px] font-mono text-indigo-700 font-bold">
+                            TrxID: {trxText}
                           </span>
                         )}
                         {b.promoCode && (
@@ -2797,6 +2987,47 @@ export function AdminDashboard() {
                         )}
                       </td>
                       <td className="p-2.5 text-right space-x-2 whitespace-nowrap align-top">
+                        {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                          <button
+                            type="button"
+                            onClick={() => setInspectingBookingSlip(b)}
+                            className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Eye className="h-3 w-3" /> Slip
+                          </button>
+                        )}
+                        {verifyMeta.isProcessing ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusyVerify}
+                              onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                              className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusyVerify}
+                              onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                              className="rounded-md bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <XCircle className="h-3 w-3" /> Reject
+                            </button>
+                          </>
+                        ) : b.paymentStatus === 'unpaid' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void persistDeskBookingUpdate(b, { status: 'confirmed', paymentStatus: 'paid' })
+                                .then(loadAll)
+                                .catch((err) => setError(formatUserFacingError(err, 'Failed to approve booking.')))
+                            }
+                            className="text-emerald-700 font-bold hover:underline cursor-pointer"
+                          >
+                            Approve
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openDeliveryModal(b)}
@@ -2817,22 +3048,9 @@ export function AdminDashboard() {
                         >
                           <RotateCcw className="h-3 w-3" /> {afterSalesMeta ? 'Review Service' : 'Void / Refund / Reissue'}
                         </button>
-                        {b.paymentStatus === 'unpaid' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void persistDeskBookingUpdate(b, { status: 'confirmed', paymentStatus: 'paid' })
-                                .then(loadAll)
-                                .catch((err) => setError(formatUserFacingError(err, 'Failed to approve booking.')))
-                            }
-                            className="text-emerald-700 font-bold hover:underline cursor-pointer"
-                          >
-                            Approve
-                          </button>
-                        )}
                         <button
                           type="button"
-                          onClick={() => setEditingBooking({ ...b })}
+                          onClick={() => setEditingBooking({ ...b, passengers: buildNormalizedPassengerTicketRows(b) })}
                           className="text-blue-700 font-bold hover:underline cursor-pointer inline-flex items-center gap-0.5"
                           title="Edit Booking"
                         >
@@ -2911,6 +3129,9 @@ export function AdminDashboard() {
                 const afterSalesMeta = getTicketServiceSummaryMeta(b);
                 const ticketProcessing = isBookingTicketProcessing(b);
                 const refundAllowed = canAdminRefundBooking(b);
+                const verifyMeta = getPaymentVerificationStatusMeta(b);
+                const trxText = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                const isBusyVerify = verifyingBookingId === b.id;
                 return (
                   <motion.div
                     key={b.id}
@@ -2935,6 +3156,11 @@ export function AdminDashboard() {
                             >
                               {deliveryState === 'delivered' ? 'Ticket Delivered' : deliveryState === 'issued' ? 'PNR Issued' : 'Ticket Pending'}
                             </span>
+                            {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                              <span className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                {verifyMeta.label}
+                              </span>
+                            )}
                             {ticketProcessing && (
                               <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-100 text-sky-900 border border-sky-200 text-[9px] font-extrabold uppercase">
                                 <span className="mti-processing-dot" aria-hidden="true" />
@@ -3044,15 +3270,44 @@ export function AdminDashboard() {
                           <PaymentLogo id={resolvePaymentBrandKey(b.paymentMethod)} size="sm" />
                           <span className="text-[11px] font-semibold text-slate-600 truncate">{b.paymentMethod || 'Pending'}</span>
                         </div>
-                        {extractPaymentTransactionRef(b.notes) && (
-                          <span className="font-mono text-[10px] font-bold text-emerald-700 shrink-0">
-                            {extractPaymentTransactionRef(b.notes)}
+                        {trxText && (
+                          <span className="font-mono text-[10px] font-bold text-indigo-700 shrink-0">
+                            TrxID: {trxText}
                           </span>
                         )}
                       </div>
                     </div>
 
                     <div className="pt-2.5 border-t border-slate-100 flex flex-wrap gap-1.5">
+                      {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                        <button
+                          type="button"
+                          onClick={() => setInspectingBookingSlip(b)}
+                          className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Eye className="h-3 w-3" /> View Slip
+                        </button>
+                      )}
+                      {verifyMeta.isProcessing && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusyVerify}
+                            onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                            className="rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusyVerify}
+                            onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                            className="rounded-md bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <XCircle className="h-3 w-3" /> Reject
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => openDeliveryModal(b)}
@@ -3073,7 +3328,7 @@ export function AdminDashboard() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setEditingBooking({ ...b })}
+                        onClick={() => setEditingBooking({ ...b, passengers: buildNormalizedPassengerTicketRows(b) })}
                         className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-bold text-blue-700 hover:bg-slate-50 cursor-pointer inline-flex items-center gap-1"
                       >
                         <Edit3 className="h-3 w-3" /> Edit
@@ -3271,9 +3526,10 @@ export function AdminDashboard() {
                     size="sm"
                     ariaLabel="Filter payment ledger status"
                     value={payStatusFilter}
-                    onChange={(val) => { setPayStatusFilter(val as 'all' | 'paid' | 'unpaid' | 'refunded'); setPayPage(1); }}
+                    onChange={(val) => { setPayStatusFilter(val as 'all' | 'paid' | 'unpaid' | 'refunded' | 'processing'); setPayPage(1); }}
                     options={[
                       { value: 'all', label: 'All Payment Statuses' },
+                      { value: 'processing', label: `Processing Review (${processingProofBookings.length})` },
                       { value: 'paid', label: 'Paid' },
                       { value: 'unpaid', label: 'Unpaid' },
                       { value: 'refunded', label: 'Refunded' },
@@ -3331,7 +3587,9 @@ export function AdminDashboard() {
                   <tbody className="divide-y divide-slate-100">
                     {pagedPayments.items.map((b) => {
                       const brandKey = resolvePaymentBrandKey(b.paymentMethod);
-                      const trxRef = extractPaymentTransactionRef(b.notes);
+                      const trxRef = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                      const verifyMeta = getPaymentVerificationStatusMeta(b);
+                      const isBusyVerify = verifyingBookingId === b.id;
                       return (
                         <tr key={b.id}>
                           <td className="p-2.5 align-top">
@@ -3353,7 +3611,7 @@ export function AdminDashboard() {
                               <PaymentLogo id={brandKey} size="sm" />
                               <div>
                                 <p className="font-bold text-[#00026E]">{b.paymentMethod || 'Pending Selection'}</p>
-                                {trxRef && <p className="font-mono text-[10px] font-bold text-emerald-700">{trxRef}</p>}
+                                {trxRef && <p className="font-mono text-[10px] font-bold text-indigo-700">TrxID: {trxRef}</p>}
                               </div>
                             </div>
                           </td>
@@ -3368,7 +3626,7 @@ export function AdminDashboard() {
                               </p>
                             )}
                           </td>
-                          <td className="p-2.5 align-top">
+                          <td className="p-2.5 align-top space-y-1">
                             <span
                               className={`inline-block px-2 py-0.5 rounded font-extrabold uppercase text-[10px] ${
                                 b.paymentStatus === 'paid'
@@ -3380,9 +3638,42 @@ export function AdminDashboard() {
                             >
                               {b.paymentStatus}
                             </span>
+                            {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                              <span className={`block w-fit px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                {verifyMeta.label}
+                              </span>
+                            )}
                           </td>
                           <td className="p-2.5 text-right space-x-2 whitespace-nowrap align-top">
-                            {b.paymentStatus === 'unpaid' && (
+                            {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                              <button
+                                type="button"
+                                onClick={() => setInspectingBookingSlip(b)}
+                                className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Eye className="h-3 w-3" /> Slip
+                              </button>
+                            )}
+                            {verifyMeta.isProcessing ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={isBusyVerify}
+                                  onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                                  className="rounded bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusyVerify}
+                                  onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                                  className="rounded bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <XCircle className="h-3 w-3" /> Reject
+                                </button>
+                              </>
+                            ) : b.paymentStatus === 'unpaid' && (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -3460,7 +3751,9 @@ export function AdminDashboard() {
               >
                 {pagedPayments.items.map((b, idx) => {
                   const brandKey = resolvePaymentBrandKey(b.paymentMethod);
-                  const trxRef = extractPaymentTransactionRef(b.notes);
+                  const trxRef = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                  const verifyMeta = getPaymentVerificationStatusMeta(b);
+                  const isBusyVerify = verifyingBookingId === b.id;
                   return (
                     <motion.div
                       key={b.id}
@@ -3475,17 +3768,24 @@ export function AdminDashboard() {
                             <span className="font-mono text-sm font-extrabold text-[#00026E] block">{b.bookingRef}</span>
                             <span className="text-[10px] text-slate-500 uppercase font-bold">{b.bookingType} · {b.checkInDate}</span>
                           </div>
-                          <span
-                            className={`px-2 py-0.5 rounded font-extrabold uppercase text-[10px] ${
-                              b.paymentStatus === 'paid'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : b.paymentStatus === 'refunded'
-                                  ? 'bg-rose-100 text-rose-800'
-                                  : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {b.paymentStatus}
-                          </span>
+                          <div className="flex flex-col items-end gap-1">
+                            <span
+                              className={`px-2 py-0.5 rounded font-extrabold uppercase text-[10px] ${
+                                b.paymentStatus === 'paid'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : b.paymentStatus === 'refunded'
+                                    ? 'bg-rose-100 text-rose-800'
+                                    : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {b.paymentStatus}
+                            </span>
+                            {(verifyMeta.isProcessing || verifyMeta.isRejected) && (
+                              <span className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                {verifyMeta.label}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="flex items-center justify-between gap-2">
@@ -3493,7 +3793,7 @@ export function AdminDashboard() {
                             <PaymentLogo id={brandKey} size="sm" />
                             <div className="min-w-0">
                               <p className="font-bold text-[#00026E] truncate">{b.paymentMethod || 'Pending Selection'}</p>
-                              {trxRef && <p className="font-mono text-[10px] font-bold text-emerald-700">{trxRef}</p>}
+                              {trxRef && <p className="font-mono text-[10px] font-bold text-indigo-700">TrxID: {trxRef}</p>}
                             </div>
                           </div>
                           <div className="text-right tabular-nums shrink-0">
@@ -3519,7 +3819,35 @@ export function AdminDashboard() {
                       </div>
 
                       <div className="pt-2.5 border-t border-slate-100 flex flex-wrap gap-1.5">
-                        {b.paymentStatus === 'unpaid' && (
+                        {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                          <button
+                            type="button"
+                            onClick={() => setInspectingBookingSlip(b)}
+                            className="rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[10px] font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                          >
+                            <Eye className="h-3 w-3" /> View Slip
+                          </button>
+                        )}
+                        {verifyMeta.isProcessing ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isBusyVerify}
+                              onClick={() => void handleVerifyBookingProof(b, 'confirm')}
+                              className="rounded bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="h-3 w-3" /> Confirm Pay
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isBusyVerify}
+                              onClick={() => void handleVerifyBookingProof(b, 'reject')}
+                              className="rounded bg-rose-600 hover:bg-rose-700 text-white px-2 py-1 text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 disabled:opacity-50"
+                            >
+                              <XCircle className="h-3 w-3" /> Reject
+                            </button>
+                          </>
+                        ) : b.paymentStatus === 'unpaid' && (
                           <button
                             type="button"
                             onClick={() =>
@@ -5761,163 +6089,366 @@ export function AdminDashboard() {
                     Admin-Only Staff &amp; Manager Account Provisioning
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Create pre-authorized Staff Desk or Operations Manager roles here. Self sign-ups always open as Customer or Travel Agent; invited emails unlock their workspace automatically.
+                    Create Staff Desk or Operations Manager accounts with a direct login password so they can sign in immediately from the normal Login screen.
                   </p>
                 </div>
-                <span className="rounded-full bg-[#00026E]/8 px-3 py-1 text-[11px] font-bold text-[#00026E]">
-                  {staffInvites.length} Provisioned Accounts
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {staffInvites.length > 0 && (
+                    <ViewModeToggle
+                      value={staffViewMode}
+                      onChange={setStaffViewMode}
+                      layoutId="adm_staff_view_mode"
+                    />
+                  )}
+                  <span className="rounded-full bg-[#00026E]/8 px-3 py-1 text-[11px] font-bold text-[#00026E]">
+                    {staffInvites.length} Provisioned Accounts
+                  </span>
+                </div>
               </div>
 
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  setError('');
-                  setNotice('');
-                  setSaving(true);
-                  try {
-                    const key = await saveStaffInviteAdmin(inviteForm);
-                    setInviteForm({
-                      email: '',
-                      displayName: '',
-                      role: 'staff',
-                      department: '',
-                      active: true,
-                    });
-                    await loadAll();
-                    setNotice(`Provisioned ${inviteForm.role} account invite for ${key}.`);
-                  } catch (err) {
-                    setError(formatUserFacingError(err, 'Failed to create staff/manager invite.'));
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-                className="rounded-xl bg-white/80 border border-blue-200/70 p-4 grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs"
-              >
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-slate-600 mb-1">Work Email *</label>
-                  <input
-                    type="email"
-                    required
-                    value={inviteForm.email}
-                    onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
-                    placeholder="desk@malihatravels.com"
-                    className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Full Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={inviteForm.displayName}
-                    onChange={(e) => setInviteForm({ ...inviteForm, displayName: e.target.value })}
-                    placeholder="Ayesha Rahman"
-                    className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Assigned Role</label>
-                  <AnimatedSelectField
-                    size="sm"
-                    ariaLabel="Assigned staff or manager role"
-                    value={inviteForm.role}
-                    onChange={(val) => setInviteForm({ ...inviteForm, role: val as 'staff' | 'manager' })}
-                    options={[
-                      { value: 'staff', label: 'Staff (Ticketing & Support Desk)' },
-                      { value: 'manager', label: 'Manager (Operations & Catalog)' },
-                    ]}
-                  />
-                </div>
-                <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Branch / Dept</label>
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={inviteForm.department}
-                    onChange={(e) => setInviteForm({ ...inviteForm, department: e.target.value })}
-                    placeholder="Dhaka GDS Desk"
-                    className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                  />
-                </div>
-                <div className="flex items-end gap-2">
-                  <button
-                    type="submit"
-                    disabled={saving}
-                    className="mti-btn-colorful w-full inline-flex items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 font-extrabold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+              {(() => {
+                const normalizedFormEmail = inviteForm.email.trim().toLowerCase();
+                const isEditingExistingStaff = Boolean(
+                  normalizedFormEmail &&
+                    (staffInvites.some((s) => s.email.toLowerCase() === normalizedFormEmail) ||
+                      users.some((u) => u.email.toLowerCase() === normalizedFormEmail)),
+                );
+                return (
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      setError('');
+                      setNotice('');
+                      const submittedRole = inviteForm.role;
+                      const trimmedPassword = inviteForm.password;
+                      if (!isEditingExistingStaff && trimmedPassword.length < 6) {
+                        setError('Please set a direct login password of at least 6 characters for the new Staff or Manager account.');
+                        return;
+                      }
+                      if (trimmedPassword.length > 0 && trimmedPassword.length < 6) {
+                        setError('Password must be at least 6 characters long.');
+                        return;
+                      }
+                      setSaving(true);
+                      try {
+                        const key = await saveStaffInviteAdmin(inviteForm);
+                        setInviteForm({
+                          email: '',
+                          displayName: '',
+                          role: 'staff',
+                          department: '',
+                          password: '',
+                          active: true,
+                        });
+                        setShowInvitePass(false);
+                        await loadAll();
+                        setNotice(
+                          trimmedPassword.length >= 6
+                            ? `Provisioned ${submittedRole} account for ${key}. They can now sign in directly using Email & Password.`
+                            : `Updated ${submittedRole} account settings for ${key}.`,
+                        );
+                      } catch (err) {
+                        setError(formatUserFacingError(err, 'Failed to create staff/manager account.'));
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                    className="rounded-xl bg-white/85 border border-blue-200/70 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 text-xs"
                   >
-                    <Plus className="h-3.5 w-3.5" /> Provision
-                  </button>
-                </div>
-              </form>
+                    <div className="lg:col-span-3">
+                      <label className="block font-semibold text-slate-600 mb-1">Work Email *</label>
+                      <input
+                        type="email"
+                        required
+                        value={inviteForm.email}
+                        onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
+                        placeholder="desk@malihatravels.com"
+                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        value={inviteForm.displayName}
+                        onChange={(e) => setInviteForm({ ...inviteForm, displayName: e.target.value })}
+                        placeholder="Ayesha Rahman"
+                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">Assigned Role</label>
+                      <AnimatedSelectField
+                        size="sm"
+                        ariaLabel="Assigned staff or manager role"
+                        value={inviteForm.role}
+                        onChange={(val) => setInviteForm({ ...inviteForm, role: val as 'staff' | 'manager' })}
+                        options={[
+                          { value: 'staff', label: 'Staff (Ticketing Desk)' },
+                          { value: 'manager', label: 'Manager (Operations)' },
+                        ]}
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">Branch / Dept</label>
+                      <input
+                        type="text"
+                        maxLength={80}
+                        value={inviteForm.department}
+                        onChange={(e) => setInviteForm({ ...inviteForm, department: e.target.value })}
+                        placeholder="Dhaka GDS Desk"
+                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
+                      />
+                    </div>
+                    <div className="lg:col-span-2">
+                      <label className="block font-semibold text-slate-600 mb-1">
+                        {isEditingExistingStaff ? 'New Password (Optional)' : 'Login Password *'}
+                      </label>
+                      <div className="relative">
+                        <input
+                          type={showInvitePass ? 'text' : 'password'}
+                          required={!isEditingExistingStaff}
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={inviteForm.password}
+                          onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })}
+                          placeholder={isEditingExistingStaff ? 'Leave blank to keep' : 'Min 6 characters'}
+                          className="mti-field-box mti-input-colorful w-full rounded-xl pl-3 pr-8 py-2"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowInvitePass((v) => !v)}
+                          aria-label={showInvitePass ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00026E] cursor-pointer"
+                        >
+                          {showInvitePass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div className="lg:col-span-1 flex items-end gap-1.5">
+                      <button
+                        type="submit"
+                        disabled={saving}
+                        className="mti-btn-colorful mti-cta-sheen w-full inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 px-3 py-2.5 font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 shadow-xs"
+                      >
+                        <Plus className="h-3.5 w-3.5 text-[#FCCD03]" />
+                        <span>{isEditingExistingStaff ? 'Save' : 'Create'}</span>
+                      </button>
+                    </div>
+                  </form>
+                );
+              })()}
 
               {staffInvites.length > 0 && (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-[#F5F7FA] text-slate-500">
-                      <tr>
-                        <th className="p-2.5">Invited Email</th>
-                        <th className="p-2.5">Name &amp; Department</th>
-                        <th className="p-2.5">Role</th>
-                        <th className="p-2.5">Status</th>
-                        <th className="p-2.5 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {staffInvites.map((inv) => (
-                        <tr key={inv.id}>
-                          <td className="p-2.5 font-mono font-bold text-[#00026E]">{inv.email}</td>
-                          <td className="p-2.5">
-                            <p className="font-bold text-slate-900">{inv.displayName}</p>
-                            {inv.department && <p className="text-[11px] text-slate-500">{inv.department}</p>}
-                          </td>
-                          <td className="p-2.5">
-                            <span className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
-                              inv.role === 'manager' ? 'bg-indigo-100 text-indigo-800' : 'bg-blue-100 text-blue-800'
-                            }`}>
-                              {inv.role}
-                            </span>
-                          </td>
-                          <td className="p-2.5">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void saveStaffInviteAdmin({
-                                  email: inv.email,
-                                  displayName: inv.displayName,
-                                  role: inv.role,
-                                  department: inv.department,
-                                  active: !inv.active,
-                                }).then(loadAll)
-                              }
-                              className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
-                                inv.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
-                              }`}
-                            >
-                              {inv.active ? 'Active' : 'Paused'}
-                            </button>
-                          </td>
-                          <td className="p-2.5 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void deleteStaffInviteAdmin(inv.id)
-                                  .then(() => {
-                                    setNotice(`Revoked invite for ${inv.email}.`);
-                                    return loadAll();
-                                  })
-                                  .catch((err) => setError(formatUserFacingError(err, 'Failed to revoke invite.')))
-                              }
-                              className="text-rose-600 font-bold hover:underline cursor-pointer"
-                            >
-                              Revoke
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <AnimatePresence mode="wait">
+                  {staffViewMode === 'table' ? (
+                    <motion.div
+                      key="adm-staff-table"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.16 }}
+                      className="overflow-x-auto"
+                    >
+                      <table className="w-full text-xs text-left">
+                        <thead className="bg-[#F5F7FA] text-slate-500">
+                          <tr>
+                            <th className="p-2.5">Account Email</th>
+                            <th className="p-2.5">Name &amp; Department</th>
+                            <th className="p-2.5">Role &amp; Login</th>
+                            <th className="p-2.5">Status</th>
+                            <th className="p-2.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {staffInvites.map((inv) => {
+                            const matchedUser = users.find((u) => u.email.toLowerCase() === inv.email.toLowerCase());
+                            return (
+                              <tr key={inv.id}>
+                                <td className="p-2.5 font-mono font-bold text-[#00026E]">{inv.email}</td>
+                                <td className="p-2.5">
+                                  <p className="font-bold text-slate-900">{inv.displayName}</p>
+                                  {inv.department && <p className="text-[11px] text-slate-500">{inv.department}</p>}
+                                </td>
+                                <td className="p-2.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className={`px-2 py-0.5 rounded font-bold uppercase text-[10px] ${
+                                      inv.role === 'manager' ? 'bg-indigo-100 text-indigo-800' : 'bg-blue-100 text-blue-800'
+                                    }`}>
+                                      {inv.role}
+                                    </span>
+                                    {matchedUser && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 font-bold text-[10px]">
+                                        Direct Login Ready
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="p-2.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void saveStaffInviteAdmin({
+                                        email: inv.email,
+                                        displayName: inv.displayName,
+                                        role: inv.role,
+                                        department: inv.department,
+                                        active: !inv.active,
+                                      }).then(loadAll)
+                                    }
+                                    className={`px-2 py-0.5 rounded font-bold cursor-pointer ${
+                                      inv.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {inv.active ? 'Active' : 'Paused'}
+                                  </button>
+                                </td>
+                                <td className="p-2.5 text-right whitespace-nowrap space-x-2">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setInviteForm({
+                                        email: inv.email,
+                                        displayName: inv.displayName,
+                                        role: inv.role,
+                                        department: inv.department || '',
+                                        password: '',
+                                        active: inv.active,
+                                      })
+                                    }
+                                    className="text-blue-700 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Edit / Password
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void deleteStaffInviteAdmin(inv.id)
+                                        .then(() => {
+                                          setNotice(`Revoked account access for ${inv.email}.`);
+                                          return loadAll();
+                                        })
+                                        .catch((err) => setError(formatUserFacingError(err, 'Failed to revoke account.')))
+                                    }
+                                    className="text-rose-600 font-bold hover:underline cursor-pointer"
+                                  >
+                                    Revoke
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </motion.div>
+                  ) : (
+                    <motion.div
+                      key="adm-staff-grid"
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -4 }}
+                      transition={{ duration: 0.16 }}
+                      className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3.5"
+                    >
+                      {staffInvites.map((inv, idx) => {
+                        const matchedUser = users.find((u) => u.email.toLowerCase() === inv.email.toLowerCase());
+                        return (
+                          <motion.div
+                            key={inv.id}
+                            initial={{ opacity: 0, y: 8 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.2) }}
+                            className={`mti-card-interactive rounded-2xl border p-4 flex flex-col justify-between gap-3 text-xs bg-gradient-to-br ${
+                              inv.role === 'manager'
+                                ? 'from-indigo-50/75 via-white to-violet-50/75 border-indigo-200/80'
+                                : 'from-sky-50/75 via-white to-cyan-50/75 border-sky-200/80'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-[#00026E] text-sm truncate">{inv.displayName}</p>
+                                  <p className="font-mono text-[11px] text-slate-600 truncate">{inv.email}</p>
+                                </div>
+                                <span className={`px-2 py-0.5 rounded-lg font-extrabold uppercase text-[10px] shrink-0 ${
+                                  inv.role === 'manager'
+                                    ? 'bg-gradient-to-r from-indigo-600 to-violet-600 text-white'
+                                    : 'bg-gradient-to-r from-blue-600 to-cyan-600 text-white'
+                                }`}>
+                                  {inv.role}
+                                </span>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {inv.department && (
+                                  <span className="rounded-md bg-white/90 border border-slate-200 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                    {inv.department}
+                                  </span>
+                                )}
+                                {matchedUser && (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    <KeyRound className="h-2.5 w-2.5" /> Direct Login Ready
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="pt-2.5 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void saveStaffInviteAdmin({
+                                    email: inv.email,
+                                    displayName: inv.displayName,
+                                    role: inv.role,
+                                    department: inv.department,
+                                    active: !inv.active,
+                                  }).then(loadAll)
+                                }
+                                className={`px-2.5 py-1 rounded-lg font-bold cursor-pointer ${
+                                  inv.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                                }`}
+                              >
+                                {inv.active ? 'Active' : 'Paused'}
+                              </button>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setInviteForm({
+                                      email: inv.email,
+                                      displayName: inv.displayName,
+                                      role: inv.role,
+                                      department: inv.department || '',
+                                      password: '',
+                                      active: inv.active,
+                                    })
+                                  }
+                                  className="rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 font-bold text-blue-700 cursor-pointer whitespace-nowrap"
+                                >
+                                  Set Password
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void deleteStaffInviteAdmin(inv.id)
+                                      .then(() => {
+                                        setNotice(`Revoked account access for ${inv.email}.`);
+                                        return loadAll();
+                                      })
+                                      .catch((err) => setError(formatUserFacingError(err, 'Failed to revoke account.')))
+                                  }
+                                  className="rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1 font-bold text-rose-600 cursor-pointer whitespace-nowrap"
+                                >
+                                  Revoke
+                                </button>
+                              </div>
+                            </div>
+                          </motion.div>
+                        );
+                      })}
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               )}
             </div>
 
@@ -6367,7 +6898,7 @@ export function AdminDashboard() {
                         Multi-API Key Pool &amp; Credit-Exhaustion Auto-Failover Console
                       </h2>
                       <p className="text-xs text-slate-500">
-                        Manage server-secured credential slots across APIHiver, Booking, and Priceline with zero-downtime failover.
+                        Manage server-secured credential slots across Duffel API v2, APIHiver, and Booking with zero-downtime failover.
                       </p>
                     </div>
                   </div>
@@ -6403,7 +6934,7 @@ export function AdminDashboard() {
                       type="button"
                       disabled={probingApis}
                       onClick={() => void runApiProbe({ fresh: true })}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#00026E] hover:bg-[#05088f] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 shadow-xs"
+                      className="mti-btn-colorful mti-cta-sheen inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 shadow-xs"
                     >
                       {probingApis ? <InlineSpinner size="xs" tone="gold" /> : <Zap className="h-4 w-4 text-[#FCCD03]" />}
                       <span>{probingApis ? 'Running Engine...' : 'Run Live Test'}</span>
@@ -6456,8 +6987,8 @@ export function AdminDashboard() {
                         {(
                           [
                             ['auto', 'Auto Cascade'],
-                            ['apihiver', 'APIHiver Primary'],
-                            ['priceline', 'Priceline + APIHiver'],
+                            ['duffel', 'Duffel Flight API v2'],
+                            ['apihiver', 'APIHiver Telemetry'],
                           ] as Array<[ApiPreferProvider, string]>
                         ).map(([provId, provLabel]) => {
                           const selected = (settingsDraft.apiPreferProvider ?? 'auto') === provId;
@@ -6659,11 +7190,10 @@ export function AdminDashboard() {
 
                 <p className="text-xs text-slate-500">
                   Security note: Raw API secrets are read exclusively on the backend from environment variables (for example{' '}
+                  <code className="font-mono text-[#00026E]">DUFFEL_ACCESS_TOKEN</code>,{' '}
+                  <code className="font-mono text-[#00026E]">DUFFEL_ACCESS_TOKEN_2</code>,{' '}
                   <code className="font-mono text-[#00026E]">APIHIVER_API_KEY</code>,{' '}
-                  <code className="font-mono text-[#00026E]">APIHIVER_API_KEY_2</code>,{' '}
-                  <code className="font-mono text-[#00026E]">APIHIVER_API_KEY_3</code>,{' '}
-                  <code className="font-mono text-[#00026E]">BOOKING_RAPIDAPI_KEY_2</code>,{' '}
-                  <code className="font-mono text-[#00026E]">PRICELINE_RAPIDAPI_KEY_2</code>) and never enter browser storage.
+                  <code className="font-mono text-[#00026E]">BOOKING_RAPIDAPI_KEY_2</code>) and never enter browser storage.
                 </p>
               </div>
 
@@ -6883,8 +7413,9 @@ export function AdminDashboard() {
                     <input type="number" step="0.5" min={0} value={settingsDraft.serviceFeeFlat} onChange={(e) => setSettingsDraft({ ...settingsDraft, serviceFeeFlat: Number(e.target.value) })} className="mti-field-box mti-input-colorful w-full rounded-xl px-4 py-3 text-sm" />
                   </div>
                   <div>
-                    <label className="block text-xs sm:text-sm font-bold text-emerald-800 mb-1.5">Default Agent Flight Discount (%)</label>
+                    <label className="block text-xs sm:text-sm font-bold text-emerald-800 mb-1.5">Default Agent Base Discount (% — Flights &amp; Hotels)</label>
                     <input type="number" step="0.5" min={0} max={50} value={settingsDraft.agentDiscountPercent ?? 6} onChange={(e) => setSettingsDraft({ ...settingsDraft, agentDiscountPercent: Number(e.target.value) })} className="mti-field-box mti-input-colorful w-full rounded-xl px-4 py-3 text-sm font-bold" />
+                    <p className="mt-1 text-[11px] font-medium text-emerald-700">Applies to Base Fare / Room Rate only. Taxes &amp; Fees remain unchanged.</p>
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-6 pt-2 text-sm">
@@ -6998,6 +7529,7 @@ export function AdminDashboard() {
         {tab === 'wallet' && (
           <DeskWalletPanel
             roleLabel="MTI Super Admin Desk"
+            canConfirmDeposits={true}
             users={users}
             bookings={bookings}
             walletTxs={walletTxs}
@@ -7066,10 +7598,28 @@ export function AdminDashboard() {
                   onClick={() => {
                     const randCode = (len: number) =>
                       Array.from({ length: len }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join('');
-                    const randDigits = (len: number) =>
-                      Array.from({ length: len }, () => Math.floor(Math.random() * 10)).join('');
                     const nextAirPnr = deliveryForm.airlinePnr || randCode(6);
-                    const nextTicket = deliveryForm.ticketNumber || `176-${randDigits(10)}`;
+                    const baseRows = buildNormalizedPassengerTicketRows({
+                      ...deliveringBooking,
+                      passengers:
+                        deliveryForm.passengers.length > 0
+                          ? deliveryForm.passengers
+                          : deliveringBooking.passengers,
+                      ticketNumber: deliveryForm.ticketNumber || deliveringBooking.ticketNumber,
+                    });
+                    const firstSeed =
+                      baseRows[0]?.ticketNumber?.trim() ||
+                      deliveryForm.ticketNumber.split(',')[0]?.trim() ||
+                      '';
+                    const generatedList = generateSequentialPassengerTickets(baseRows.length, {
+                      seedTicket: firstSeed,
+                      airlineHint: deliveringBooking.title,
+                    });
+                    const updatedRows = baseRows.map((row, idx) => ({
+                      ...row,
+                      ticketNumber: generatedList[idx] || row.ticketNumber || '',
+                    }));
+                    const nextTicket = formatCombinedPassengerTickets(updatedRows, deliveryForm.ticketNumber, 400);
                     const resolved = resolveAirlineOfficialLinks({
                       ...deliveringBooking,
                       airlinePnr: nextAirPnr,
@@ -7080,6 +7630,7 @@ export function AdminDashboard() {
                       reservationPnr: prev.reservationPnr || randCode(6),
                       airlinePnr: nextAirPnr,
                       ticketNumber: nextTicket,
+                      passengers: updatedRows,
                       ticketDeliveryStatus: 'delivered',
                       status: 'confirmed',
                       airlineManageUrl: prev.airlineManageUrl || resolved.manageBookingUrl,
@@ -7114,15 +7665,47 @@ export function AdminDashboard() {
                   />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">E-Ticket Number(s)</label>
+                  <label className="block font-semibold text-slate-600 mb-1">Combined E-Ticket Number(s)</label>
                   <input
                     required
                     value={deliveryForm.ticketNumber}
-                    onChange={(e) => setDeliveryForm({ ...deliveryForm, ticketNumber: e.target.value })}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setDeliveryForm((prev) => ({
+                        ...prev,
+                        ticketNumber: val,
+                        passengers:
+                          prev.passengers.length === 1
+                            ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                            : prev.passengers,
+                      }));
+                    }}
                     placeholder="e.g. 176-2489103452"
                     className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2 font-mono font-bold text-emerald-700"
                   />
                 </div>
+                {(deliveringBooking.bookingType === 'flight' ||
+                  deliveringBooking.travelersCount > 1 ||
+                  deliveryForm.passengers.length > 1) && (
+                  <div className="sm:col-span-3">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames={!deliveringBooking.passengers || deliveringBooking.passengers.length === 0}
+                      travelersCount={deliveringBooking.travelersCount}
+                      passengers={deliveryForm.passengers}
+                      customerName={deliveringBooking.customerName}
+                      sharedTicketNumber={deliveryForm.ticketNumber}
+                      airlineHint={deliveringBooking.title}
+                      onChange={(nextPax, combined) =>
+                        setDeliveryForm((prev) => ({
+                          ...prev,
+                          passengers: nextPax,
+                          ticketNumber: combined,
+                        }))
+                      }
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block font-semibold text-slate-600 mb-1">Ticket Delivery Status</label>
                   <AnimatedSelectField
@@ -7211,7 +7794,7 @@ export function AdminDashboard() {
                           airlineTicketUrl: resolved.ticketReceiptUrl,
                         }));
                       }}
-                      className="rounded-lg bg-[#00026E] text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer"
+                      className="mti-btn-colorful rounded-lg bg-gradient-to-r from-[#00026E] via-blue-700 to-indigo-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer shadow-2xs"
                     >
                       Auto-Fill Official Carrier Links
                     </button>
@@ -7334,9 +7917,48 @@ export function AdminDashboard() {
                   <input value={editingBooking.airlinePnr || ''} placeholder="e.g. EK4B8P" onChange={(e) => setEditingBooking({ ...editingBooking, airlinePnr: e.target.value.toUpperCase() })} className="mti-field-box mti-input-colorful w-full rounded-xl px-2.5 py-1.5 font-mono uppercase" />
                 </div>
                 <div>
-                  <label className="block font-semibold text-slate-600 mb-1">Ticket Number</label>
-                  <input value={editingBooking.ticketNumber || ''} placeholder="e.g. 176-2489103452" onChange={(e) => setEditingBooking({ ...editingBooking, ticketNumber: e.target.value })} className="mti-field-box mti-input-colorful w-full rounded-xl px-2.5 py-1.5 font-mono" />
+                  <label className="block font-semibold text-slate-600 mb-1">Combined E-Ticket #(s)</label>
+                  <input
+                    value={editingBooking.ticketNumber || ''}
+                    placeholder="e.g. 176-2489103452"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEditingBooking((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              ticketNumber: val,
+                              passengers:
+                                prev.passengers && prev.passengers.length === 1
+                                  ? [{ ...prev.passengers[0], ticketNumber: val.toUpperCase() }]
+                                  : prev.passengers,
+                            }
+                          : prev,
+                      );
+                    }}
+                    className="mti-field-box mti-input-colorful w-full rounded-xl px-2.5 py-1.5 font-mono"
+                  />
                 </div>
+                {(editingBooking.bookingType === 'flight' ||
+                  editingBooking.travelersCount > 1 ||
+                  (editingBooking.passengers?.length ?? 0) > 1) && (
+                  <div className="sm:col-span-3">
+                    <PassengerTicketsEditor
+                      compact
+                      allowEditNames
+                      travelersCount={editingBooking.travelersCount}
+                      passengers={editingBooking.passengers}
+                      customerName={editingBooking.customerName}
+                      sharedTicketNumber={editingBooking.ticketNumber}
+                      airlineHint={editingBooking.title}
+                      onChange={(nextPax, combined) =>
+                        setEditingBooking((prev) =>
+                          prev ? { ...prev, passengers: nextPax, ticketNumber: combined } : prev,
+                        )
+                      }
+                    />
+                  </div>
+                )}
                 <div className="sm:col-span-2">
                   <label className="block font-semibold text-slate-600 mb-1">Flight / Fare Subtitle</label>
                   <input value={editingBooking.subtitle || ''} onChange={(e) => setEditingBooking({ ...editingBooking, subtitle: e.target.value })} className="mti-field-box mti-input-colorful w-full rounded-xl px-2.5 py-1.5" />
@@ -7460,7 +8082,7 @@ export function AdminDashboard() {
                           airlineTicketUrl: resolved.ticketReceiptUrl,
                         });
                       }}
-                      className="rounded-lg bg-[#00026E] text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer"
+                      className="mti-btn-colorful rounded-lg bg-gradient-to-r from-[#00026E] via-blue-700 to-indigo-700 text-white px-2.5 py-1 text-[10px] font-bold cursor-pointer shadow-2xs"
                     >
                       Auto-Fill Official Carrier Links
                     </button>
@@ -7556,9 +8178,45 @@ export function AdminDashboard() {
                 </div>
                 <div className="sm:col-span-2">
                   <span className="text-[10px] font-bold uppercase text-slate-400 block">E-Ticket Number(s)</span>
-                  <strong className="font-mono text-sm text-emerald-700">{ticketBooking.ticketNumber || 'Awaiting Issuance'}</strong>
+                  <strong className="font-mono text-sm text-emerald-700 break-all">
+                    {formatCombinedPassengerTickets(ticketBooking.passengers, ticketBooking.ticketNumber || '', 400) || 'Awaiting Issuance'}
+                  </strong>
                 </div>
               </div>
+
+              {ticketBooking.passengers && ticketBooking.passengers.length > 0 && (
+                <div className="rounded-xl border border-slate-200 overflow-hidden bg-white">
+                  <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
+                    Per-Passenger Ticket Manifest (Shared PNR)
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-slate-50/60 text-slate-500">
+                        <tr>
+                          <th className="py-1.5 px-3">Traveler</th>
+                          <th className="py-1.5 px-3">Type</th>
+                          <th className="py-1.5 px-3">Passport</th>
+                          <th className="py-1.5 px-3">E-Ticket #</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {ticketBooking.passengers.map((p, idx) => (
+                          <tr key={idx}>
+                            <td className="py-1.5 px-3 font-bold text-[#00026E]">
+                              {[p.title, p.firstName, p.lastName].filter(Boolean).join(' ')}
+                            </td>
+                            <td className="py-1.5 px-3 text-slate-600 font-semibold">{p.paxType}</td>
+                            <td className="py-1.5 px-3 font-mono text-slate-600">{p.passportNumber || 'N/A'}</td>
+                            <td className="py-1.5 px-3 font-mono font-extrabold text-emerald-700">
+                              {resolvePassengerTicketNumber(ticketBooking, idx, { forceShowUnmasked: true, fallback: 'Pending' })}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               <AirlineVerificationPanel booking={ticketBooking} forceShowUnmasked compact />
 
@@ -7768,6 +8426,46 @@ export function AdminDashboard() {
             void loadAll();
           }}
           onError={setError}
+        />
+
+        <PaymentSlipViewerModal
+          slip={
+            inspectingBookingSlip
+              ? ({
+                  title: `Booking Payment Slip (${inspectingBookingSlip.bookingRef})`,
+                  subtitle: `${inspectingBookingSlip.customerName} · ${inspectingBookingSlip.title}`,
+                  referenceCode: inspectingBookingSlip.bookingRef,
+                  paymentMethod: inspectingBookingSlip.paymentMethod || 'Gateway',
+                  paymentTrxId:
+                    inspectingBookingSlip.paymentTrxId ||
+                    extractPaymentTransactionRef(inspectingBookingSlip.notes) ||
+                    extractPaymentReference(inspectingBookingSlip.paymentMethod, inspectingBookingSlip.paymentTrxId),
+                  slipDataUrl: inspectingBookingSlip.paymentSlipDataUrl,
+                  slipName: inspectingBookingSlip.paymentSlipName,
+                  amountLabel: formatPrice(inspectingBookingSlip.totalAmount, inspectingBookingSlip.currency),
+                  verificationStatus: getPaymentVerificationStatusMeta(inspectingBookingSlip).status,
+                  submittedBy: inspectingBookingSlip.customerEmail,
+                  submittedAt: inspectingBookingSlip.paymentSubmittedAt,
+                  verifiedByEmail: inspectingBookingSlip.paymentVerifiedByEmail,
+                  verifiedAt: inspectingBookingSlip.paymentVerifiedAt,
+                  verificationNote: inspectingBookingSlip.paymentVerificationNote,
+                } as PaymentSlipModalData)
+              : null
+          }
+          onClose={() => setInspectingBookingSlip(null)}
+          actionLoading={Boolean(inspectingBookingSlip && verifyingBookingId === inspectingBookingSlip.id)}
+          confirmLabel="Confirm Payment & Mark Paid"
+          rejectLabel="Reject Proof"
+          onConfirm={
+            inspectingBookingSlip && getPaymentVerificationStatusMeta(inspectingBookingSlip).isProcessing
+              ? () => void handleVerifyBookingProof(inspectingBookingSlip, 'confirm')
+              : undefined
+          }
+          onReject={
+            inspectingBookingSlip && getPaymentVerificationStatusMeta(inspectingBookingSlip).isProcessing
+              ? () => void handleVerifyBookingProof(inspectingBookingSlip, 'reject')
+              : undefined
+          }
         />
       </div>
     </div>

@@ -13,15 +13,19 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  buildNormalizedPassengerTicketRows,
+  formatCombinedPassengerTickets,
   formatUserFacingError,
   getCustomerTicketDisplay,
   getTicketServiceSummaryMeta,
   hasBookingTicketAndPnr,
+  sanitizeBookingPassengers,
 } from '../lib/businessLogic.ts';
 import { persistDeskBookingUpdate } from '../lib/firestoreService.ts';
 import { resolveAirlineCodeForBooking } from '../lib/iataDirectory.ts';
 import type {
   Booking,
+  BookingPassenger,
   CurrencyCode,
   TicketServiceStatus,
   TicketServiceType,
@@ -29,6 +33,7 @@ import type {
 import { AirlineLogo } from './AirlineLogo.tsx';
 import { AnimatedSelectField, FieldDatePicker } from './AnimatedFormControls.tsx';
 import { InlineSpinner } from './BrandEmblems.tsx';
+import { PassengerTicketsEditor } from './PassengerTicketsEditor.tsx';
 
 function formatReadableDate(raw?: string): string {
   if (!raw) return 'TBD';
@@ -68,6 +73,7 @@ export function DeskTicketServiceModal({
   const [resPnr, setResPnr] = useState('');
   const [airPnr, setAirPnr] = useState('');
   const [ticketNum, setTicketNum] = useState('');
+  const [passengersDraft, setPassengersDraft] = useState<BookingPassenger[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -81,6 +87,7 @@ export function DeskTicketServiceModal({
       booking.ticketServiceStatus && booking.ticketServiceStatus !== 'none'
         ? booking.ticketServiceStatus
         : 'processing';
+    const normalizedPax = buildNormalizedPassengerTicketRows(booking);
     setServiceType(nextType);
     setServiceStatus(nextStatus);
     setServiceFee(Number(booking.ticketServiceFee ?? 0));
@@ -89,7 +96,8 @@ export function DeskTicketServiceModal({
     setReissueReturnDate(booking.ticketServiceReissueReturnDate || booking.checkOutDate || '');
     setResPnr(booking.reservationPnr ?? '');
     setAirPnr(booking.airlinePnr ?? '');
-    setTicketNum(booking.ticketNumber ?? '');
+    setPassengersDraft(normalizedPax);
+    setTicketNum(formatCombinedPassengerTickets(normalizedPax, booking.ticketNumber ?? '', 400));
     setApplyToSchedule(true);
     setSettleAsRefunded(true);
     setError('');
@@ -109,6 +117,7 @@ export function DeskTicketServiceModal({
       booking.paymentStatus === 'paid' &&
       hasBookingTicketAndPnr({
         ticketNumber: ticketNum.trim() || booking.ticketNumber,
+        passengers: passengersDraft.length > 0 ? passengersDraft : booking.passengers,
         reservationPnr: resPnr.trim() || booking.reservationPnr,
         airlinePnr: airPnr.trim() || booking.airlinePnr,
       }),
@@ -161,8 +170,13 @@ export function DeskTicketServiceModal({
         }
         if (resPnr.trim()) updates.reservationPnr = resPnr.trim().toUpperCase();
         if (airPnr.trim()) updates.airlinePnr = airPnr.trim().toUpperCase();
-        if (ticketNum.trim()) {
-          updates.ticketNumber = ticketNum.trim();
+        const cleanedPax = sanitizeBookingPassengers(passengersDraft);
+        const combinedTkt = formatCombinedPassengerTickets(cleanedPax, ticketNum, 400);
+        if (cleanedPax.some((p) => Boolean(p.ticketNumber?.trim()))) {
+          updates.passengers = cleanedPax;
+        }
+        if (combinedTkt) {
+          updates.ticketNumber = combinedTkt;
           updates.ticketDeliveryStatus = 'delivered';
           updates.ticketDeliveredAt = booking.ticketDeliveredAt || nowIso;
         }
@@ -441,16 +455,36 @@ export function DeskTicketServiceModal({
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-bold text-slate-600 mb-1">New E-Ticket #</label>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">Combined E-Ticket #(s)</label>
                       <input
                         type="text"
                         value={ticketNum}
-                        onChange={(e) => setTicketNum(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setTicketNum(val);
+                          if (passengersDraft.length === 1) {
+                            setPassengersDraft([{ ...passengersDraft[0], ticketNumber: val.toUpperCase() }]);
+                          }
+                        }}
                         placeholder="e.g. 176-9988123456"
                         className="mti-field-box w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono font-bold"
                       />
                     </div>
                   </div>
+                  {(booking.bookingType === 'flight' || booking.travelersCount > 1 || passengersDraft.length > 1) && (
+                    <PassengerTicketsEditor
+                      compact
+                      travelersCount={booking.travelersCount}
+                      passengers={passengersDraft}
+                      customerName={booking.customerName}
+                      sharedTicketNumber={ticketNum}
+                      airlineHint={booking.title}
+                      onChange={(nextPax, combined) => {
+                        setPassengersDraft(nextPax);
+                        setTicketNum(combined);
+                      }}
+                    />
+                  )}
                   {serviceStatus === 'completed' && (
                     <label className="inline-flex items-center gap-2 font-semibold text-[#00026E] cursor-pointer pt-1">
                       <input

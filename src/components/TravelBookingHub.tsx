@@ -1,7 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ArrowRightLeft, Building2, Calendar, Check, MapPin, Plane, Search, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
-import { calculateBookingPricing, filterAndPaginate, formatCurrency } from '../lib/businessLogic.ts';
+import {
+  calculateBookingPricing,
+  excludeDuffelAirwaysFlights,
+  filterAndPaginate,
+  formatCurrency,
+} from '../lib/businessLogic.ts';
 import { fetchActivePackages } from '../lib/firestoreService.ts';
 import { formatDurationMinutes, MAJOR_AIRPORTS } from '../lib/travelNormalizers.ts';
 import type { FlightResult, HotelResult, TravelPackage } from '../lib/types.ts';
@@ -168,7 +173,7 @@ export function TravelBookingHub({ sectionFocus, onSelectBooking }: TravelBookin
         setSearchError(json.error || 'Flight search failed.');
         setFlights([]);
       } else {
-        setFlights(json.results || []);
+        setFlights(excludeDuffelAirwaysFlights(Array.isArray(json.results) ? json.results : []));
         setIsLiveSource(Boolean(json.live));
         setSourceNote(null);
         setHasSearchedFlights(true);

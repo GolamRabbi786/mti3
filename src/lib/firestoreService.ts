@@ -29,6 +29,7 @@ import {
   DEFAULT_BUSINESS_SETTINGS,
   filterBookingsForAccount,
   filterWalletTransactionsForAccount,
+  formatCombinedPassengerTickets,
   isSyntheticGuestOrDeskUserId,
   sanitizeBookingCreatePayload,
   sanitizeBookingPassengers,
@@ -38,6 +39,7 @@ import {
   sanitizeInquiryCreatePayload,
   sanitizeManualFlightPayload,
   sanitizePackagePayload,
+  sanitizePaymentSlipDataUrl,
   sanitizePromotionPayload,
   sanitizeReviewCreatePayload,
   sanitizeSavedItemPayload,
@@ -55,6 +57,7 @@ import {
   VALID_LOYALTY_TIERS,
   VALID_PACKAGE_CATEGORIES,
   VALID_PAYMENT_STATUSES,
+  VALID_PAYMENT_VERIFICATION_STATUSES,
   VALID_PROMOTION_CATEGORIES,
   VALID_PROMOTION_DISCOUNT_TYPES,
   VALID_PROMOTION_SECTIONS,
@@ -84,6 +87,7 @@ import type {
   LoyaltyTier,
   ManualFlight,
   PaymentStatus,
+  PaymentVerificationStatus,
   Promotion,
   Review,
   SavedItem,
@@ -107,6 +111,59 @@ import {
   upsertLocalBooking,
 } from './localBookings.ts';
 import { saveLocalInquiry } from './localInquiries.ts';
+import { getActiveClientUser, isServerAuthUid } from './serverAuthSession.ts';
+import {
+  adjustServerWallet,
+  autoRefundServerBooking,
+  cancelServerBooking,
+  createServerBooking,
+  ApiRequestError,
+  createServerInquiry,
+  createServerReview,
+  deleteServerAdminBooking,
+  deleteServerAdminInquiry,
+  deleteServerAdminReview,
+  deleteServerAdminUser,
+  deleteServerItem,
+  deleteServerManualFlight,
+  deleteServerPackage,
+  deleteServerPromotion,
+  deleteServerReview,
+  deleteServerStaffInvite,
+  deleteServerTraveler,
+  deleteServerVisaCountry,
+  fetchServerAdminSnapshot,
+  fetchServerBookings,
+  fetchServerDeskSnapshot,
+  fetchServerPublicBootstrap,
+  fetchServerReviews,
+  fetchServerSavedItems,
+  fetchServerTravelers,
+  fetchServerWalletTransactions,
+  findServerUserUidByEmail,
+  mirrorEntityToServer,
+  patchServerProfile,
+  payServerBookingWithWallet,
+  requestServerTicketService,
+  reviewServerAgentApplication,
+  reviewServerDeskWalletDeposit,
+  saveServerItem,
+  saveServerManualFlight,
+  saveServerPackage,
+  saveServerPromotion,
+  saveServerSettings,
+  saveServerStaffInvite,
+  saveServerTraveler,
+  saveServerVisaCountry,
+  seedServerStarterCatalog,
+  submitServerDeposit,
+  updateServerAdminUserRole,
+  updateServerBookingPaymentMethod,
+  updateServerDeskBooking,
+  updateServerDeskInquiry,
+  updateServerReviewStatus,
+  verifyServerDeskBookingPayment,
+} from './serverAppApi.ts';
 
 function normalizeTimestamp(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -125,6 +182,85 @@ function clampStr(value: string | undefined, max: number): string {
 export function makeSafeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now()}_${rand}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function isUsingServerSession(): boolean {
+  const active = getActiveClientUser();
+  if (active && isServerAuthUid(active.uid)) return true;
+  return !auth.currentUser;
+}
+
+function hasServerUid(uid: string | null | undefined): boolean {
+  return isServerAuthUid(uid);
+}
+
+function tsMs(val: string | number | undefined): number {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+  if (typeof val === 'string' && val) {
+    const ms = Date.parse(val);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  return 0;
+}
+
+function mergeByIdPreferNewer<
+  T extends { id: string; updatedAt?: string | number; createdAt?: string | number },
+>(primary: T[], secondary: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of [...secondary, ...primary]) {
+    if (!item?.id) continue;
+    const prev = map.get(item.id);
+    if (!prev) {
+      map.set(item.id, item);
+      continue;
+    }
+    const prevT = Math.max(tsMs(prev.updatedAt), tsMs(prev.createdAt));
+    const nextT = Math.max(tsMs(item.updatedAt), tsMs(item.createdAt));
+    if (nextT >= prevT) {
+      map.set(item.id, item);
+    }
+  }
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      Math.max(tsMs(b.updatedAt), tsMs(b.createdAt)) -
+      Math.max(tsMs(a.updatedAt), tsMs(a.createdAt)),
+  );
+}
+
+function mergeUsersPreferServerOverrides(
+  firestoreUsers: UserProfile[],
+  serverUsers: UserProfile[],
+): UserProfile[] {
+  const map = new Map<string, UserProfile>();
+  for (const u of firestoreUsers) {
+    if (u?.uid) map.set(u.uid, u);
+  }
+  for (const su of serverUsers) {
+    if (!su?.uid) continue;
+    const fu = map.get(su.uid);
+    if (!fu) {
+      map.set(su.uid, su);
+      continue;
+    }
+    const serverNewer = tsMs(su.updatedAt) >= tsMs(fu.updatedAt);
+    const serverLocked = Boolean(su.roleLockedByAdmin);
+    map.set(su.uid, {
+      ...fu,
+      ...(serverNewer ? su : {}),
+      ...(serverLocked
+        ? {
+            role: su.role,
+            accountStatus: su.accountStatus,
+            agentStatus: su.agentStatus,
+            roleLockedByAdmin: true,
+            agentCommissionPercent: su.agentCommissionPercent ?? fu.agentCommissionPercent,
+            agentReviewNote: su.agentReviewNote ?? fu.agentReviewNote,
+          }
+        : {}),
+      walletBalance: serverNewer ? (su.walletBalance ?? fu.walletBalance ?? 0) : (fu.walletBalance ?? su.walletBalance ?? 0),
+    });
+  }
+  return Array.from(map.values()).sort((a, b) => tsMs(b.createdAt) - tsMs(a.createdAt));
 }
 
 function mapUserProfile(uid: string, data: Record<string, unknown>, fallbackEmail = '', fallbackName = 'Traveler'): UserProfile {
@@ -437,6 +573,9 @@ export async function ensureUserProfile(
 }
 
 export async function checkIsAdmin(uid: string): Promise<boolean> {
+  if (hasServerUid(uid)) {
+    return uid === 'srv_admin_786';
+  }
   const path = `admins/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', uid));
@@ -448,15 +587,21 @@ export async function checkIsAdmin(uid: string): Promise<boolean> {
 
 export async function fetchGlobalSettings(): Promise<BusinessSettings> {
   const path = 'settings/global';
+  const [fsSnapResult, serverBootstrap] = await Promise.all([
+    getDoc(doc(db, 'settings', 'global')).catch(() => null),
+    fetchServerPublicBootstrap(),
+  ]);
+
+  const serverSettings = serverBootstrap?.settings ?? null;
+
   try {
-    const snap = await getDoc(doc(db, 'settings', 'global'));
-    if (!snap.exists()) {
-      return DEFAULT_BUSINESS_SETTINGS;
+    if (!fsSnapResult || !fsSnapResult.exists()) {
+      return serverSettings ?? DEFAULT_BUSINESS_SETTINGS;
     }
-    const d = snap.data();
+    const d = fsSnapResult.data();
     const rawCompany = String(d.companyName ?? '');
     const rawEmail = String(d.supportEmail ?? '');
-    return {
+    const fsSettings: BusinessSettings = {
       id: 'global',
       companyName:
         rawCompany && !/gozayaan/i.test(rawCompany)
@@ -528,16 +673,23 @@ export async function fetchGlobalSettings(): Promise<BusinessSettings> {
           : 'priority_cascade',
       apiAutoFailover: d.apiAutoFailover !== undefined ? Boolean(d.apiAutoFailover) : true,
       apiPreferProvider:
-        d.apiPreferProvider === 'apihiver' || d.apiPreferProvider === 'priceline'
+        d.apiPreferProvider === 'apihiver' || d.apiPreferProvider === 'duffel'
           ? d.apiPreferProvider
-          : 'auto',
+          : d.apiPreferProvider === 'priceline'
+            ? 'duffel'
+            : 'auto',
       apiSlotOverrides: Array.isArray(d.apiSlotOverrides)
         ? d.apiSlotOverrides.map((item) => String(item)).slice(0, 16)
         : [],
       updatedBy: String(d.updatedBy ?? 'system'),
       updatedAt: normalizeTimestamp(d.updatedAt),
     };
+    if (serverSettings && tsMs(serverSettings.updatedAt) > tsMs(fsSettings.updatedAt)) {
+      return serverSettings;
+    }
+    return fsSettings;
   } catch (error) {
+    if (serverSettings) return serverSettings;
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -596,7 +748,7 @@ function writeLocalFlightEngineCfg(cfg: {
 }
 
 export async function saveGlobalSettings(settings: BusinessSettings): Promise<void> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
   const path = 'settings/global';
   const { corePayload, flightEngineCfg } = sanitizeGlobalSettingsPayload(settings, uid);
@@ -607,6 +759,10 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
     gdsDefaultSortOrder:
       flightEngineCfg.gdsDefaultSortOrder === 'cabin_order' ? 'cabin_order' : 'lowest_first',
   });
+  if (isUsingServerSession()) {
+    await saveServerSettings(settings);
+    return;
+  }
   const serverCore = {
     ...corePayload,
     updatedAt: serverTimestamp(),
@@ -626,6 +782,15 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
         throw innerErr;
       }
     }
+    void mirrorEntityToServer({
+      entityType: 'settings',
+      record: {
+        ...DEFAULT_BUSINESS_SETTINGS,
+        ...corePayload,
+        ...flightEngineCfg,
+        updatedAt: new Date().toISOString(),
+      },
+    });
     await writeAuditLog('UPDATE_SETTINGS', 'settings', 'global', 'Updated global branding, CMS, pricing, and system controls');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -636,21 +801,41 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
 
 export async function fetchActivePackages(): Promise<TravelPackage[]> {
   const path = 'packages';
-  try {
-    const q = query(collection(db, 'packages'), where('active', '==', true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((docSnap) => mapPackageDoc(docSnap.id, docSnap.data()));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const [fsSnap, serverBootstrap] = await Promise.all([
+    getDocs(query(collection(db, 'packages'), where('active', '==', true), limit(50))).catch(() => null),
+    fetchServerPublicBootstrap(),
+  ]);
+  const remoteList = fsSnap ? fsSnap.docs.map((docSnap) => mapPackageDoc(docSnap.id, docSnap.data())) : [];
+  const serverList = serverBootstrap?.packages ?? [];
+  if (!fsSnap && serverBootstrap) return serverList;
+  if (!fsSnap && !serverBootstrap) {
+    try {
+      const retry = await getDocs(query(collection(db, 'packages'), where('active', '==', true), limit(50)));
+      return retry.docs.map((d) => mapPackageDoc(d.id, d.data()));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   }
+  return mergeByIdPreferNewer(remoteList, serverList).filter((p) => p.active);
 }
 
 export async function fetchAllPackagesAdmin(): Promise<TravelPackage[]> {
+  if (isUsingServerSession()) {
+    const [snap, pubFs] = await Promise.all([
+      fetchServerAdminSnapshot(),
+      getDocs(query(collection(db, 'packages'), limit(100))).catch(() => null),
+    ]);
+    const fsList = pubFs ? pubFs.docs.map((d) => mapPackageDoc(d.id, d.data())) : [];
+    return mergeByIdPreferNewer(snap.packages, fsList);
+  }
   const path = 'packages';
   try {
-    const q = query(collection(db, 'packages'), orderBy('createdAt', 'desc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((docSnap) => mapPackageDoc(docSnap.id, docSnap.data()));
+    const [fsSnap, serverSnap] = await Promise.all([
+      getDocs(query(collection(db, 'packages'), orderBy('createdAt', 'desc'), limit(100))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const fsList = fsSnap.docs.map((docSnap) => mapPackageDoc(docSnap.id, docSnap.data()));
+    return serverSnap ? mergeByIdPreferNewer(fsList, serverSnap.packages) : fsList;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -684,8 +869,11 @@ function mapPackageDoc(id: string, d: Record<string, unknown>): TravelPackage {
 export async function createPackageDoc(
   input: Omit<TravelPackage, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    return saveServerPackage(input);
+  }
   const id = makeSafeId('pkg');
   const path = `packages/${id}`;
   try {
@@ -694,6 +882,12 @@ export async function createPackageDoc(
       ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'package',
+      id,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
     });
     await writeAuditLog('CREATE_PACKAGE', 'package', id, `Created package ${String(clean.code)}`);
     return id;
@@ -707,6 +901,29 @@ export async function updatePackageDoc(
   updates: Partial<Omit<TravelPackage, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
 ): Promise<void> {
   const safeId = sanitizeFirestoreDocId(id, 'pkg', 128);
+  if (isUsingServerSession()) {
+    await saveServerPackage({
+      code: updates.code ?? 'MTIPKG',
+      title: updates.title ?? 'Travel Package',
+      category: updates.category ?? 'corporate_retreat',
+      origin: updates.origin ?? '',
+      destination: updates.destination ?? 'Dhaka',
+      durationDays: updates.durationDays ?? 3,
+      basePrice: updates.basePrice ?? 0,
+      currency: updates.currency ?? 'USD',
+      availableSlots: updates.availableSlots ?? 10,
+      featured: Boolean(updates.featured),
+      active: updates.active !== false,
+      imageUrl: updates.imageUrl ?? '',
+      description: updates.description ?? '',
+      inclusions: updates.inclusions ?? '',
+      exclusions: updates.exclusions ?? '',
+      timingInfo: updates.timingInfo ?? '',
+      ...updates,
+      id: safeId,
+    });
+    return;
+  }
   const path = `packages/${safeId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -750,6 +967,14 @@ export async function updatePackageDoc(
     if (updates.timingInfo !== undefined) payload.timingInfo = clampStr(updates.timingInfo, 160);
 
     await updateDoc(doc(db, 'packages', safeId), payload);
+    const updatedSnap = await getDoc(doc(db, 'packages', safeId)).catch(() => null);
+    if (updatedSnap?.exists()) {
+      void mirrorEntityToServer({
+        entityType: 'package',
+        id: safeId,
+        record: mapPackageDoc(updatedSnap.id, updatedSnap.data()),
+      });
+    }
     await writeAuditLog('UPDATE_PACKAGE', 'package', safeId, `Updated package ${safeId}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -757,9 +982,14 @@ export async function updatePackageDoc(
 }
 
 export async function deletePackageDoc(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerPackage(id);
+    return;
+  }
   const path = `packages/${id}`;
   try {
     await deleteDoc(doc(db, 'packages', id));
+    void deleteServerPackage(id).catch(() => undefined);
     await writeAuditLog('DELETE_PACKAGE', 'package', id, `Deleted package ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -794,21 +1024,41 @@ function mapPromotionDoc(id: string, d: Record<string, unknown>): Promotion {
 
 export async function fetchActivePromotions(): Promise<Promotion[]> {
   const path = 'promotions';
-  try {
-    const q = query(collection(db, 'promotions'), where('active', '==', true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapPromotionDoc(d.id, d.data()));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const [fsSnap, serverBootstrap] = await Promise.all([
+    getDocs(query(collection(db, 'promotions'), where('active', '==', true), limit(50))).catch(() => null),
+    fetchServerPublicBootstrap(),
+  ]);
+  const remoteList = fsSnap ? fsSnap.docs.map((d) => mapPromotionDoc(d.id, d.data())) : [];
+  const serverList = serverBootstrap?.promotions ?? [];
+  if (!fsSnap && serverBootstrap) return serverList;
+  if (!fsSnap && !serverBootstrap) {
+    try {
+      const retry = await getDocs(query(collection(db, 'promotions'), where('active', '==', true), limit(50)));
+      return retry.docs.map((d) => mapPromotionDoc(d.id, d.data()));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   }
+  return mergeByIdPreferNewer(remoteList, serverList).filter((p) => p.active);
 }
 
 export async function fetchAllPromotionsAdmin(): Promise<Promotion[]> {
+  if (isUsingServerSession()) {
+    const [snap, pubFs] = await Promise.all([
+      fetchServerAdminSnapshot(),
+      getDocs(query(collection(db, 'promotions'), limit(100))).catch(() => null),
+    ]);
+    const fsList = pubFs ? pubFs.docs.map((d) => mapPromotionDoc(d.id, d.data())) : [];
+    return mergeByIdPreferNewer(snap.promotions, fsList);
+  }
   const path = 'promotions';
   try {
-    const q = query(collection(db, 'promotions'), orderBy('createdAt', 'desc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapPromotionDoc(d.id, d.data()));
+    const [fsSnap, serverSnap] = await Promise.all([
+      getDocs(query(collection(db, 'promotions'), orderBy('createdAt', 'desc'), limit(100))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const fsList = fsSnap.docs.map((d) => mapPromotionDoc(d.id, d.data()));
+    return serverSnap ? mergeByIdPreferNewer(fsList, serverSnap.promotions) : fsList;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -817,8 +1067,11 @@ export async function fetchAllPromotionsAdmin(): Promise<Promotion[]> {
 export async function createPromotionDoc(
   input: Omit<Promotion, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    return saveServerPromotion(input);
+  }
   const id = makeSafeId('promo');
   const path = `promotions/${id}`;
   try {
@@ -827,6 +1080,12 @@ export async function createPromotionDoc(
       ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'promotion',
+      id,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
     });
     await writeAuditLog('CREATE_PROMOTION', 'promotion', id, `Created promo ${String(clean.code)}`);
     return id;
@@ -840,6 +1099,20 @@ export async function updatePromotionDoc(
   updates: Partial<Omit<Promotion, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
 ): Promise<void> {
   const safeId = sanitizeFirestoreDocId(id, 'promo', 128);
+  if (isUsingServerSession()) {
+    await saveServerPromotion({
+      code: updates.code ?? 'MTIDEAL',
+      title: updates.title ?? 'MTI Special Offer',
+      category: updates.category ?? 'flight',
+      section: updates.section ?? 'hot_deal',
+      discountType: updates.discountType ?? 'percent',
+      discountValue: updates.discountValue ?? 10,
+      active: updates.active !== false,
+      ...updates,
+      id: safeId,
+    });
+    return;
+  }
   const path = `promotions/${safeId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -884,6 +1157,14 @@ export async function updatePromotionDoc(
     if (updates.active !== undefined) payload.active = Boolean(updates.active);
 
     await updateDoc(doc(db, 'promotions', safeId), payload);
+    const updatedSnap = await getDoc(doc(db, 'promotions', safeId)).catch(() => null);
+    if (updatedSnap?.exists()) {
+      void mirrorEntityToServer({
+        entityType: 'promotion',
+        id: safeId,
+        record: mapPromotionDoc(updatedSnap.id, updatedSnap.data()),
+      });
+    }
     await writeAuditLog('UPDATE_PROMOTION', 'promotion', safeId, `Updated promotion ${safeId}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -891,9 +1172,14 @@ export async function updatePromotionDoc(
 }
 
 export async function deletePromotionDoc(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerPromotion(id);
+    return;
+  }
   const path = `promotions/${id}`;
   try {
     await deleteDoc(doc(db, 'promotions', id));
+    void deleteServerPromotion(id).catch(() => undefined);
     await writeAuditLog('DELETE_PROMOTION', 'promotion', id, `Deleted promotion ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -936,21 +1222,41 @@ function mapManualFlightDoc(id: string, d: Record<string, unknown>): ManualFligh
 
 export async function fetchActiveManualFlights(): Promise<ManualFlight[]> {
   const path = 'manual_flights';
-  try {
-    const q = query(collection(db, 'manual_flights'), where('active', '==', true), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const [fsSnap, serverBootstrap] = await Promise.all([
+    getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(100))).catch(() => null),
+    fetchServerPublicBootstrap(),
+  ]);
+  const remoteList = fsSnap ? fsSnap.docs.map((d) => mapManualFlightDoc(d.id, d.data())) : [];
+  const serverList = serverBootstrap?.manualFlights ?? [];
+  if (!fsSnap && serverBootstrap) return serverList;
+  if (!fsSnap && !serverBootstrap) {
+    try {
+      const retry = await getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(100)));
+      return retry.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   }
+  return mergeByIdPreferNewer(remoteList, serverList).filter((f) => f.active);
 }
 
 export async function fetchAllManualFlightsAdmin(): Promise<ManualFlight[]> {
+  if (isUsingServerSession()) {
+    const [snap, pubFs] = await Promise.all([
+      fetchServerAdminSnapshot(),
+      getDocs(query(collection(db, 'manual_flights'), limit(200))).catch(() => null),
+    ]);
+    const fsList = pubFs ? pubFs.docs.map((d) => mapManualFlightDoc(d.id, d.data())) : [];
+    return mergeByIdPreferNewer(snap.manualFlights, fsList);
+  }
   const path = 'manual_flights';
   try {
-    const q = query(collection(db, 'manual_flights'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
+    const [fsSnap, serverSnap] = await Promise.all([
+      getDocs(query(collection(db, 'manual_flights'), orderBy('createdAt', 'desc'), limit(200))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const fsList = fsSnap.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
+    return serverSnap ? mergeByIdPreferNewer(fsList, serverSnap.manualFlights) : fsList;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -959,8 +1265,11 @@ export async function fetchAllManualFlightsAdmin(): Promise<ManualFlight[]> {
 export async function createManualFlightDoc(
   input: Omit<ManualFlight, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    return saveServerManualFlight(input);
+  }
   const id = makeSafeId('flt');
   const path = `manual_flights/${id}`;
   try {
@@ -969,6 +1278,12 @@ export async function createManualFlightDoc(
       ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
+    });
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'manual_flight',
+      id,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
     });
     await writeAuditLog(
       'CREATE_MANUAL_FLIGHT',
@@ -987,6 +1302,29 @@ export async function updateManualFlightDoc(
   updates: Partial<Omit<ManualFlight, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>>,
 ): Promise<void> {
   const safeId = sanitizeFirestoreDocId(id, 'flt', 128);
+  if (isUsingServerSession()) {
+    await saveServerManualFlight({
+      flightScope: updates.flightScope ?? 'domestic',
+      airline: updates.airline ?? 'MTI Airways',
+      airlineCode: updates.airlineCode ?? 'MT',
+      flightNumber: updates.flightNumber ?? 'MT101',
+      origin: updates.origin ?? 'DAC',
+      destination: updates.destination ?? 'CXB',
+      departureTime: updates.departureTime ?? '09:00',
+      arrivalTime: updates.arrivalTime ?? '10:05',
+      durationMinutes: updates.durationMinutes ?? 65,
+      stops: updates.stops ?? 0,
+      cabinClass: updates.cabinClass ?? 'ECO',
+      basePrice: updates.basePrice ?? 50,
+      currency: updates.currency ?? 'USD',
+      refundable: Boolean(updates.refundable),
+      availableSeats: updates.availableSeats ?? 30,
+      active: updates.active !== false,
+      ...updates,
+      id: safeId,
+    });
+    return;
+  }
   const path = `manual_flights/${safeId}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -1051,6 +1389,14 @@ export async function updateManualFlightDoc(
     if (updates.active !== undefined) payload.active = Boolean(updates.active);
 
     await updateDoc(doc(db, 'manual_flights', safeId), payload);
+    const updatedSnap = await getDoc(doc(db, 'manual_flights', safeId)).catch(() => null);
+    if (updatedSnap?.exists()) {
+      void mirrorEntityToServer({
+        entityType: 'manual_flight',
+        id: safeId,
+        record: mapManualFlightDoc(updatedSnap.id, updatedSnap.data()),
+      });
+    }
     await writeAuditLog('UPDATE_MANUAL_FLIGHT', 'manual_flight', safeId, `Updated manual flight ${safeId}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -1058,9 +1404,14 @@ export async function updateManualFlightDoc(
 }
 
 export async function deleteManualFlightDoc(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerManualFlight(id);
+    return;
+  }
   const path = `manual_flights/${id}`;
   try {
     await deleteDoc(doc(db, 'manual_flights', id));
+    void deleteServerManualFlight(id).catch(() => undefined);
     await writeAuditLog('DELETE_MANUAL_FLIGHT', 'manual_flight', id, `Deleted manual flight ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1089,21 +1440,41 @@ function mapVisaCountryDoc(id: string, d: Record<string, unknown>): VisaCountry 
 
 export async function fetchActiveVisaCountries(): Promise<VisaCountry[]> {
   const path = 'visa_countries';
-  try {
-    const q = query(collection(db, 'visa_countries'), where('active', '==', true), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapVisaCountryDoc(d.id, d.data()));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
+  const [fsSnap, serverBootstrap] = await Promise.all([
+    getDocs(query(collection(db, 'visa_countries'), where('active', '==', true), limit(50))).catch(() => null),
+    fetchServerPublicBootstrap(),
+  ]);
+  const remoteList = fsSnap ? fsSnap.docs.map((d) => mapVisaCountryDoc(d.id, d.data())) : [];
+  const serverList = serverBootstrap?.visaCountries ?? [];
+  if (!fsSnap && serverBootstrap) return serverList;
+  if (!fsSnap && !serverBootstrap) {
+    try {
+      const retry = await getDocs(query(collection(db, 'visa_countries'), where('active', '==', true), limit(50)));
+      return retry.docs.map((d) => mapVisaCountryDoc(d.id, d.data()));
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
   }
+  return mergeByIdPreferNewer(remoteList, serverList).filter((v) => v.active);
 }
 
 export async function fetchAllVisaCountriesAdmin(): Promise<VisaCountry[]> {
+  if (isUsingServerSession()) {
+    const [snap, pubFs] = await Promise.all([
+      fetchServerAdminSnapshot(),
+      getDocs(query(collection(db, 'visa_countries'), limit(100))).catch(() => null),
+    ]);
+    const fsList = pubFs ? pubFs.docs.map((d) => mapVisaCountryDoc(d.id, d.data())) : [];
+    return mergeByIdPreferNewer(snap.visaCountries, fsList);
+  }
   const path = 'visa_countries';
   try {
-    const q = query(collection(db, 'visa_countries'), orderBy('countryName', 'asc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapVisaCountryDoc(d.id, d.data()));
+    const [fsSnap, serverSnap] = await Promise.all([
+      getDocs(query(collection(db, 'visa_countries'), orderBy('countryName', 'asc'), limit(100))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const fsList = fsSnap.docs.map((d) => mapVisaCountryDoc(d.id, d.data()));
+    return serverSnap ? mergeByIdPreferNewer(fsList, serverSnap.visaCountries) : fsList;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1112,8 +1483,11 @@ export async function fetchAllVisaCountriesAdmin(): Promise<VisaCountry[]> {
 export async function saveVisaCountryDoc(
   input: Omit<VisaCountry, 'id' | 'createdAt' | 'updatedAt' | 'updatedBy'> & { id?: string },
 ): Promise<string> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    return saveServerVisaCountry(input);
+  }
   const id = input.id && input.id.trim() ? sanitizeFirestoreDocId(input.id, 'visa', 64) : makeSafeId('visa').slice(0, 64);
   const path = `visa_countries/${id}`;
   try {
@@ -1133,6 +1507,12 @@ export async function saveVisaCountryDoc(
         updatedAt: serverTimestamp(),
       });
     }
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'visa_country',
+      id,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
+    });
     await writeAuditLog('SAVE_VISA_COUNTRY', 'visa_country', id, `Saved visa config for ${String(clean.countryName)}`);
     return id;
   } catch (error) {
@@ -1141,9 +1521,14 @@ export async function saveVisaCountryDoc(
 }
 
 export async function deleteVisaCountryDoc(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerVisaCountry(id);
+    return;
+  }
   const path = `visa_countries/${id}`;
   try {
     await deleteDoc(doc(db, 'visa_countries', id));
+    void deleteServerVisaCountry(id).catch(() => undefined);
     await writeAuditLog('DELETE_VISA_COUNTRY', 'visa_country', id, `Deleted visa country ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1153,8 +1538,12 @@ export async function deleteVisaCountryDoc(id: string): Promise<void> {
 // --- Seed Starter Catalog & Global Settings ---
 
 export async function seedStarterCatalogAndSettings(): Promise<void> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    await seedServerStarterCatalog();
+    return;
+  }
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'settings', 'global'), {
@@ -1201,6 +1590,7 @@ export async function seedStarterCatalogAndSettings(): Promise<void> {
 
   try {
     await batch.commit();
+    void seedServerStarterCatalog().catch(() => undefined);
     await writeAuditLog(
       'SEED_CATALOG',
       'packages',
@@ -1219,6 +1609,12 @@ export async function fetchUserBookings(uid: string, _email?: string | null): Pr
   if (!targetUid || isSyntheticGuestOrDeskUserId(targetUid)) {
     return [];
   }
+  if (isUsingServerSession() || hasServerUid(targetUid)) {
+    const serverRows = await fetchServerBookings().catch(() => []);
+    return filterBookingsForAccount(serverRows, targetUid).sort(
+      (a, b) => Math.max(tsMs(b.updatedAt), tsMs(b.createdAt)) - Math.max(tsMs(a.updatedAt), tsMs(a.createdAt)),
+    );
+  }
   const path = 'bookings';
   try {
     const byUidQuery = query(
@@ -1226,21 +1622,21 @@ export async function fetchUserBookings(uid: string, _email?: string | null): Pr
       where('userId', '==', targetUid),
       limit(120),
     );
-    const uidSnap = await getDocs(byUidQuery);
-    const items = filterBookingsForAccount(
-      uidSnap.docs.map((d) => mapBookingDoc(d.id, d.data())),
+    const [uidSnap, serverRows] = await Promise.all([
+      getDocs(byUidQuery),
+      fetchServerBookings().catch(() => []),
+    ]);
+    const fsItems = uidSnap.docs.map((d) => mapBookingDoc(d.id, d.data()));
+    const serverIds = new Set(serverRows.map((s) => s.id));
+    for (const item of fsItems) {
+      if (!serverIds.has(item.id)) {
+        void mirrorEntityToServer({ entityType: 'booking', id: item.id, record: item });
+      }
+    }
+    return filterBookingsForAccount(
+      mergeByIdPreferNewer(fsItems, serverRows),
       targetUid,
     );
-
-    return items.sort((a, b) => {
-      const bMs = typeof b.updatedAt === 'number' || typeof b.updatedAt === 'string'
-        ? Date.parse(String(b.updatedAt)) || Date.parse(String(b.createdAt)) || 0
-        : 0;
-      const aMs = typeof a.updatedAt === 'number' || typeof a.updatedAt === 'string'
-        ? Date.parse(String(a.updatedAt)) || Date.parse(String(a.createdAt)) || 0
-        : 0;
-      return bMs - aMs;
-    });
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1248,7 +1644,11 @@ export async function fetchUserBookings(uid: string, _email?: string | null): Pr
 
 export async function findRegisteredUserUidByEmail(email: string): Promise<string | null> {
   const cleanEmail = email.trim().toLowerCase();
-  if (!cleanEmail || !auth.currentUser?.emailVerified) return null;
+  const active = getActiveClientUser();
+  if (!cleanEmail || !active?.emailVerified) return null;
+  if (isUsingServerSession()) {
+    return findServerUserUidByEmail(cleanEmail).catch(() => null);
+  }
   try {
     const qLower = query(
       collection(db, 'users'),
@@ -1268,18 +1668,26 @@ export async function findRegisteredUserUidByEmail(email: string): Promise<strin
         return snapExact.docs[0].id;
       }
     }
-    return null;
+    return await findServerUserUidByEmail(cleanEmail).catch(() => null);
   } catch {
-    return null;
+    return await findServerUserUidByEmail(cleanEmail).catch(() => null);
   }
 }
 
 export async function fetchAllBookingsAdmin(): Promise<Booking[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerDeskSnapshot();
+    return snap.bookings;
+  }
   const path = 'bookings';
   try {
     const q = query(collection(db, 'bookings'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapBookingDoc(d.id, d.data()));
+    const [snap, deskSnap] = await Promise.all([
+      getDocs(q),
+      fetchServerDeskSnapshot().catch(() => null),
+    ]);
+    const fsBookings = snap.docs.map((d) => mapBookingDoc(d.id, d.data()));
+    return deskSnap ? mergeByIdPreferNewer(fsBookings, deskSnap.bookings) : fsBookings;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -1377,6 +1785,19 @@ function mapBookingDoc(id: string, d: Record<string, unknown>): Booking {
     ticketServiceUpdatedAt: d.ticketServiceUpdatedAt ? String(d.ticketServiceUpdatedAt) : '',
     promoCode: d.promoCode ? String(d.promoCode) : '',
     paymentMethod: d.paymentMethod ? String(d.paymentMethod) : '',
+    paymentTrxId: d.paymentTrxId ? String(d.paymentTrxId) : '',
+    paymentSlipDataUrl: d.paymentSlipDataUrl ? String(d.paymentSlipDataUrl) : '',
+    paymentSlipName: d.paymentSlipName ? String(d.paymentSlipName) : '',
+    paymentVerificationStatus: VALID_PAYMENT_VERIFICATION_STATUSES.has(
+      d.paymentVerificationStatus as PaymentVerificationStatus,
+    )
+      ? (d.paymentVerificationStatus as PaymentVerificationStatus)
+      : 'none',
+    paymentSubmittedAt: d.paymentSubmittedAt ? String(d.paymentSubmittedAt) : '',
+    paymentVerifiedAt: d.paymentVerifiedAt ? String(d.paymentVerifiedAt) : '',
+    paymentVerifiedByUid: d.paymentVerifiedByUid ? String(d.paymentVerifiedByUid) : '',
+    paymentVerifiedByEmail: d.paymentVerifiedByEmail ? String(d.paymentVerifiedByEmail) : '',
+    paymentVerificationNote: d.paymentVerificationNote ? String(d.paymentVerificationNote) : '',
     walletTxId: d.walletTxId ? String(d.walletTxId) : '',
     addonsSummary: d.addonsSummary ? String(d.addonsSummary) : '',
     status: (d.status as BookingStatus) ?? 'pending',
@@ -1391,19 +1812,29 @@ function mapBookingDoc(id: string, d: Record<string, unknown>): Booking {
 export async function createBookingDoc(
   input: Omit<Booking, 'id' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
-  const uid = auth.currentUser?.uid;
+  const uid = getActiveClientUser()?.uid;
   if (!uid) {
-    throw new Error('Authentication required. Please sign in with a verified account before booking.');
+    throw new Error('Authentication required. Please sign in before booking.');
+  }
+  if (isUsingServerSession()) {
+    const res = await createServerBooking(input);
+    return res.booking.id;
   }
   const id = makeSafeId('bk');
   const path = `bookings/${id}`;
   try {
-    const payload = {
-      ...sanitizeBookingCreatePayload(id, input, uid),
+    const clean = sanitizeBookingCreatePayload(id, input, uid);
+    await setDoc(doc(db, 'bookings', id), {
+      ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    };
-    await setDoc(doc(db, 'bookings', id), payload);
+    });
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'booking',
+      id,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -1411,6 +1842,10 @@ export async function createBookingDoc(
 }
 
 export async function cancelBookingCustomer(id: string, reason: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await cancelServerBooking(id, reason);
+    return;
+  }
   const path = `bookings/${id}`;
   try {
     await updateDoc(doc(db, 'bookings', id), {
@@ -1418,6 +1853,7 @@ export async function cancelBookingCustomer(id: string, reason: string): Promise
       notes: clampStr(reason || 'Cancelled by traveler', 500),
       updatedAt: serverTimestamp(),
     });
+    void cancelServerBooking(id, reason).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1425,15 +1861,41 @@ export async function cancelBookingCustomer(id: string, reason: string): Promise
 
 export async function submitBookingPaymentCustomer(
   id: string,
-  input: { paymentMethod: string; notes: string },
+  input: {
+    paymentMethod: string;
+    notes: string;
+    paymentTrxId?: string;
+    paymentSlipDataUrl?: string;
+    paymentSlipName?: string;
+    paymentVerificationStatus?: PaymentVerificationStatus;
+    paymentSubmittedAt?: string;
+  },
 ): Promise<void> {
+  const proofPatch = {
+    ...(input.paymentTrxId ? { paymentTrxId: clampStr(input.paymentTrxId, 120) } : {}),
+    ...(sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl)
+      ? { paymentSlipDataUrl: sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl) }
+      : {}),
+    ...(input.paymentSlipName ? { paymentSlipName: clampStr(input.paymentSlipName, 120) } : {}),
+    ...(input.paymentVerificationStatus && VALID_PAYMENT_VERIFICATION_STATUSES.has(input.paymentVerificationStatus)
+      ? { paymentVerificationStatus: input.paymentVerificationStatus }
+      : {}),
+    ...(input.paymentSubmittedAt ? { paymentSubmittedAt: clampStr(input.paymentSubmittedAt, 40) } : {}),
+  };
+
+  if (isUsingServerSession()) {
+    await updateServerBookingPaymentMethod(id, input.paymentMethod, input.notes, proofPatch);
+    return;
+  }
   const path = `bookings/${id}`;
   try {
     await updateDoc(doc(db, 'bookings', id), {
-      paymentMethod: clampStr(input.paymentMethod, 60) || 'Online Payment',
+      paymentMethod: clampStr(input.paymentMethod, 120) || 'Online Payment',
       notes: clampStr(input.notes, 500),
+      ...proofPatch,
       updatedAt: serverTimestamp(),
     });
+    void updateServerBookingPaymentMethod(id, input.paymentMethod, input.notes, proofPatch).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1452,6 +1914,11 @@ export async function submitTicketServiceRequestCustomer(
     throw new Error(
       'Ticket Void, Refund & Reissue become active only after payment is confirmed and your PNR & E-Ticket Number are issued.',
     );
+  }
+  if (isUsingServerSession()) {
+    const updated = await requestServerTicketService(booking.id, input);
+    updateLocalBooking(booking.id, updated, booking.bookingRef);
+    return updated;
   }
   const nowIso = new Date().toISOString();
   const cleanReason = clampStr(input.reason || `Customer requested ${input.serviceType}`, 300);
@@ -1478,7 +1945,7 @@ export async function submitTicketServiceRequestCustomer(
     updatedAt: nowIso,
   };
 
-  const activeUser = auth.currentUser;
+  const activeUser = getActiveClientUser();
   const isRemoteDoc = !booking.id.startsWith('bk_local_');
   if (isRemoteDoc && activeUser && activeUser.emailVerified) {
     const tokenResult = await activeUser.getIdTokenResult().catch(() => null);
@@ -1496,6 +1963,7 @@ export async function submitTicketServiceRequestCustomer(
           notes: mergedNotes,
           updatedAt: serverTimestamp(),
         });
+        void requestServerTicketService(booking.id, input).catch(() => undefined);
       } catch (error) {
         const msg = error instanceof Error ? error.message.toLowerCase() : '';
         if (msg.includes('permission') || msg.includes('insufficient')) {
@@ -1527,6 +1995,7 @@ export async function updateBookingAdmin(
     checkInDate: string;
     checkOutDate: string;
     travelersCount: number;
+    passengers: BookingPassenger[];
     baseAmount: number;
     markupAmount: number;
     taxAmount: number;
@@ -1552,12 +2021,21 @@ export async function updateBookingAdmin(
     ticketServiceUpdatedAt: string;
     promoCode: string;
     paymentMethod: string;
+    paymentVerificationStatus: PaymentVerificationStatus;
+    paymentVerifiedAt: string;
+    paymentVerifiedByUid: string;
+    paymentVerifiedByEmail: string;
+    paymentVerificationNote: string;
     addonsSummary: string;
     status: BookingStatus;
     paymentStatus: PaymentStatus;
     notes: string;
   }>,
 ): Promise<void> {
+  if (isUsingServerSession()) {
+    await updateServerDeskBooking(id, updates);
+    return;
+  }
   const path = `bookings/${id}`;
   try {
     const corePayload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -1630,7 +2108,23 @@ export async function updateBookingAdmin(
       }
     }
     if (updates.promoCode !== undefined) corePayload.promoCode = clampStr(updates.promoCode, 40);
-    if (updates.paymentMethod !== undefined) corePayload.paymentMethod = clampStr(updates.paymentMethod, 60);
+    if (updates.paymentMethod !== undefined) corePayload.paymentMethod = clampStr(updates.paymentMethod, 120);
+    if (
+      updates.paymentVerificationStatus !== undefined &&
+      VALID_PAYMENT_VERIFICATION_STATUSES.has(updates.paymentVerificationStatus)
+    ) {
+      corePayload.paymentVerificationStatus = updates.paymentVerificationStatus;
+    }
+    if (updates.paymentVerifiedAt !== undefined) corePayload.paymentVerifiedAt = clampStr(updates.paymentVerifiedAt, 40);
+    if (updates.paymentVerifiedByUid !== undefined) {
+      corePayload.paymentVerifiedByUid = sanitizeFirestoreDocId(updates.paymentVerifiedByUid, 'usr', 128);
+    }
+    if (updates.paymentVerifiedByEmail !== undefined) {
+      corePayload.paymentVerifiedByEmail = clampStr(updates.paymentVerifiedByEmail, 200);
+    }
+    if (updates.paymentVerificationNote !== undefined) {
+      corePayload.paymentVerificationNote = clampStr(updates.paymentVerificationNote, 300);
+    }
     if (updates.addonsSummary !== undefined) corePayload.addonsSummary = clampStr(updates.addonsSummary, 240);
     if (updates.status !== undefined && VALID_BOOKING_STATUSES.has(updates.status)) {
       corePayload.status = updates.status;
@@ -1641,6 +2135,13 @@ export async function updateBookingAdmin(
     if (updates.notes !== undefined) corePayload.notes = clampStr(updates.notes, 500);
 
     const extendedPayload: Record<string, unknown> = { ...corePayload };
+    if (updates.passengers !== undefined) {
+      const cleanPax = sanitizeBookingPassengers(updates.passengers);
+      extendedPayload.passengers = cleanPax;
+      if (updates.ticketNumber === undefined && cleanPax.some((p) => p.ticketNumber)) {
+        extendedPayload.ticketNumber = formatCombinedPassengerTickets(cleanPax, undefined, 400);
+      }
+    }
     if (updates.reservationPnr !== undefined) {
       extendedPayload.reservationPnr = clampStr(updates.reservationPnr, 40).toUpperCase();
     }
@@ -1648,7 +2149,7 @@ export async function updateBookingAdmin(
       extendedPayload.airlinePnr = clampStr(updates.airlinePnr, 40).toUpperCase();
     }
     if (updates.ticketNumber !== undefined) {
-      extendedPayload.ticketNumber = clampStr(updates.ticketNumber, 120);
+      extendedPayload.ticketNumber = clampStr(updates.ticketNumber, 400);
     }
     if (updates.airlineManageUrl !== undefined) {
       extendedPayload.airlineManageUrl = clampStr(updates.airlineManageUrl, 500);
@@ -1706,6 +2207,10 @@ export async function updateBookingAdmin(
     } catch (innerErr) {
       const code = (innerErr as { code?: string })?.code ?? '';
       const msg = innerErr instanceof Error ? innerErr.message.toLowerCase() : '';
+      if (code.includes('not-found') || msg.includes('no document to update')) {
+        await updateServerDeskBooking(id, updates);
+        return;
+      }
       const isPermDenied =
         code.includes('permission-denied') || msg.includes('permission') || msg.includes('insufficient');
       const hasTicketFields =
@@ -1728,6 +2233,7 @@ export async function updateBookingAdmin(
         throw innerErr;
       }
     }
+    void updateServerDeskBooking(id, updates).catch(() => undefined);
     const pnrLog =
       updates.ticketServiceType && updates.ticketServiceType !== 'none'
         ? `${updates.ticketServiceType.toUpperCase()} (${updates.ticketServiceStatus ?? 'updated'})`
@@ -1758,12 +2264,22 @@ export async function persistDeskBookingUpdate(
       ? updates.externalRef.trim()
       : [nextResPnr, nextAirPnr].filter(Boolean).join(' / ') || (target.externalRef ?? '');
 
+  const nextPassengers =
+    updates.passengers !== undefined ? sanitizeBookingPassengers(updates.passengers) : undefined;
+  const nextTicketNumber =
+    updates.ticketNumber !== undefined
+      ? formatCombinedPassengerTickets(nextPassengers ?? target.passengers, updates.ticketNumber, 400)
+      : nextPassengers && nextPassengers.some((p) => p.ticketNumber)
+        ? formatCombinedPassengerTickets(nextPassengers, target.ticketNumber, 400)
+        : undefined;
+
   const mergedPatch: Partial<Booking> = {
     ...updates,
     ...(updates.customerEmail !== undefined ? { customerEmail: updates.customerEmail.trim().toLowerCase() } : {}),
+    ...(nextPassengers !== undefined ? { passengers: nextPassengers } : {}),
     ...(updates.reservationPnr !== undefined ? { reservationPnr: nextResPnr } : {}),
     ...(updates.airlinePnr !== undefined ? { airlinePnr: nextAirPnr } : {}),
-    ...(updates.ticketNumber !== undefined ? { ticketNumber: updates.ticketNumber.trim() } : {}),
+    ...(nextTicketNumber !== undefined ? { ticketNumber: nextTicketNumber } : {}),
     ...(updates.externalRef !== undefined || updates.reservationPnr !== undefined || updates.airlinePnr !== undefined
       ? { externalRef: nextExternalRef }
       : {}),
@@ -1794,7 +2310,7 @@ export async function persistDeskBookingUpdate(
   }
 
   if (target.id.startsWith('bk_local_')) {
-    const activeUser = auth.currentUser;
+    const activeUser = getActiveClientUser();
     if (activeUser && activeUser.emailVerified) {
       const tokenResult = await activeUser.getIdTokenResult(true).catch(() => null);
       if (tokenResult?.claims?.email_verified === true) {
@@ -1860,9 +2376,10 @@ export async function syncLocalBookingsWithDesk(
 ): Promise<Booking[]> {
   const local = loadLocalBookings();
   const promotedRemote: Booking[] = [];
+  const activeUser = getActiveClientUser();
 
-  if (isDeskRole && auth.currentUser?.emailVerified) {
-    const tokenResult = await auth.currentUser.getIdTokenResult().catch(() => null);
+  if (isDeskRole && activeUser?.emailVerified) {
+    const tokenResult = await activeUser.getIdTokenResult().catch(() => null);
     if (tokenResult?.claims?.email_verified === true) {
       const remoteRefs = new Set(remote.map((r) => r.bookingRef));
       for (const l of local) {
@@ -1875,7 +2392,7 @@ export async function syncLocalBookingsWithDesk(
               l.userId !== 'manager_desk'
                 ? l.userId
                 : (allowUserLookup ? await findRegisteredUserUidByEmail(l.customerEmail) : null) ||
-                  auth.currentUser.uid;
+                  activeUser.uid;
             const { id: _oldId, createdAt: _c, updatedAt: _u, ...rest } = l;
             const newId = await createBookingDoc({
               ...rest,
@@ -1904,7 +2421,7 @@ export async function syncCustomerLocalBookings(
   uid: string,
   _email?: string | null,
 ): Promise<void> {
-  const activeUser = auth.currentUser;
+  const activeUser = getActiveClientUser();
   if (!activeUser || activeUser.uid !== uid || !activeUser.emailVerified) return;
   const tokenResult = await activeUser.getIdTokenResult().catch(() => null);
   if (tokenResult?.claims?.email_verified !== true) return;
@@ -1951,15 +2468,20 @@ export async function syncCustomerLocalBookings(
         userId: uid,
       });
     } catch {
-      // Keep local record if Firestore rejects duplicate/invalid payload
+      // Keep local record if remote rejects duplicate/invalid payload
     }
   }
 }
 
 export async function deleteBookingAdmin(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerAdminBooking(id);
+    return;
+  }
   const path = `bookings/${id}`;
   try {
-    await deleteDoc(doc(db, 'bookings', id));
+    await deleteDoc(doc(db, 'bookings', id)).catch(() => undefined);
+    await deleteServerAdminBooking(id).catch(() => undefined);
     await writeAuditLog('DELETE_BOOKING', 'booking', id, `Deleted booking ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -1969,11 +2491,17 @@ export async function deleteBookingAdmin(id: string): Promise<void> {
 // --- Saved Travelers & Wishlist ---
 
 export async function fetchUserTravelers(uid: string): Promise<SavedTraveler[]> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    return fetchServerTravelers().catch(() => []);
+  }
   const path = `users/${uid}/travelers`;
   try {
     const q = query(collection(db, 'users', uid, 'travelers'), orderBy('createdAt', 'desc'), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const [snap, serverRows] = await Promise.all([
+      getDocs(q),
+      fetchServerTravelers().catch(() => []),
+    ]);
+    const fsRows = snap.docs.map((d) => {
       const data = d.data();
       const rawCustomFields = Array.isArray(data.customFields)
         ? data.customFields
@@ -2013,6 +2541,7 @@ export async function fetchUserTravelers(uid: string): Promise<SavedTraveler[]> 
         updatedAt: normalizeTimestamp(data.updatedAt),
       };
     });
+    return mergeByIdPreferNewer(fsRows, serverRows);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2022,6 +2551,10 @@ export async function saveTravelerDoc(
   uid: string,
   input: Omit<SavedTraveler, 'id' | 'userId' | 'createdAt' | 'updatedAt'> & { id?: string },
 ): Promise<string> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    const saved = await saveServerTraveler(input);
+    return saved.id;
+  }
   const safeUid = sanitizeFirestoreDocId(uid, 'usr', 128);
   const id = input.id?.trim() ? sanitizeFirestoreDocId(input.id, 'trv', 128) : makeSafeId('trv');
   const path = `users/${safeUid}/travelers/${id}`;
@@ -2042,6 +2575,13 @@ export async function saveTravelerDoc(
         updatedAt: serverTimestamp(),
       });
     }
+    const nowIso = new Date().toISOString();
+    void mirrorEntityToServer({
+      entityType: 'traveler',
+      id,
+      uid: safeUid,
+      record: { ...clean, createdAt: nowIso, updatedAt: nowIso },
+    });
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -2049,20 +2589,31 @@ export async function saveTravelerDoc(
 }
 
 export async function deleteTravelerDoc(uid: string, id: string): Promise<void> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    await deleteServerTraveler(id);
+    return;
+  }
   const path = `users/${uid}/travelers/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'travelers', id));
+    void deleteServerTraveler(id).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 export async function fetchSavedItems(uid: string): Promise<SavedItem[]> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    return fetchServerSavedItems().catch(() => []);
+  }
   const path = `users/${uid}/saved`;
   try {
     const q = query(collection(db, 'users', uid, 'saved'), orderBy('createdAt', 'desc'), limit(50));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const [snap, serverRows] = await Promise.all([
+      getDocs(q),
+      fetchServerSavedItems().catch(() => []),
+    ]);
+    const fsRows = snap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -2076,6 +2627,7 @@ export async function fetchSavedItems(uid: string): Promise<SavedItem[]> {
         createdAt: normalizeTimestamp(data.createdAt),
       };
     });
+    return mergeByIdPreferNewer(fsRows, serverRows);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2085,6 +2637,10 @@ export async function saveItemDoc(
   uid: string,
   input: Omit<SavedItem, 'userId' | 'createdAt'>,
 ): Promise<void> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    await saveServerItem(input);
+    return;
+  }
   const safeUid = sanitizeFirestoreDocId(uid, 'usr', 128);
   const id = sanitizeFirestoreDocId(input.id, 'sav', 80);
   const path = `users/${safeUid}/saved/${id}`;
@@ -2094,15 +2650,26 @@ export async function saveItemDoc(
       ...clean,
       createdAt: serverTimestamp(),
     });
+    void mirrorEntityToServer({
+      entityType: 'saved_item',
+      id,
+      uid: safeUid,
+      record: { ...clean, createdAt: new Date().toISOString() },
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
 export async function deleteSavedItemDoc(uid: string, id: string): Promise<void> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    await deleteServerItem(id);
+    return;
+  }
   const path = `users/${uid}/saved/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'saved', id));
+    void deleteServerItem(id).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2132,26 +2699,42 @@ export async function createInquiryDoc(
   input: Omit<Inquiry, 'id' | 'status' | 'adminNotes' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
   const id = makeSafeId('inq');
-  const path = `inquiries/${id}`;
+  const activeUid = getActiveClientUser()?.uid || input.userId;
+  if (isUsingServerSession()) {
+    const srvRes = await createServerInquiry({ ...input, id, userId: activeUid });
+    if (srvRes?.id) return srvRes.id;
+    const nowIso = new Date().toISOString();
+    saveLocalInquiry(activeUid, {
+      ...input,
+      id,
+      userId: activeUid,
+      status: 'new',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    return id;
+  }
   try {
     const clean = sanitizeInquiryCreatePayload(
       id,
-      { ...input, userId: auth.currentUser?.uid || input.userId },
-      auth.currentUser?.uid,
+      { ...input, userId: activeUid },
+      activeUid,
     );
     await setDoc(doc(db, 'inquiries', id), {
       ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void createServerInquiry({ ...input, id, userId: activeUid });
     return id;
-  } catch (error) {
-    // Firestore may reject the write — keep the request on this device so the
-    // traveler still receives a reference number.
+  } catch {
+    const srvRes = await createServerInquiry({ ...input, id, userId: activeUid });
+    if (srvRes?.id) return srvRes.id;
     const nowIso = new Date().toISOString();
-    saveLocalInquiry(input.userId, {
+    saveLocalInquiry(activeUid, {
       ...input,
       id,
+      userId: activeUid,
       status: 'new',
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -2161,11 +2744,19 @@ export async function createInquiryDoc(
 }
 
 export async function fetchAllInquiriesAdmin(): Promise<Inquiry[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerDeskSnapshot();
+    return snap.inquiries;
+  }
   const path = 'inquiries';
   try {
     const q = query(collection(db, 'inquiries'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapInquiryDoc(d.id, d.data()));
+    const [snap, deskSnap] = await Promise.all([
+      getDocs(q),
+      fetchServerDeskSnapshot().catch(() => null),
+    ]);
+    const fsRows = snap.docs.map((d) => mapInquiryDoc(d.id, d.data()));
+    return deskSnap ? mergeByIdPreferNewer(fsRows, deskSnap.inquiries) : fsRows;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2175,6 +2766,14 @@ export async function updateInquiryAdmin(
   id: string,
   updates: { status?: Inquiry['status']; adminNotes?: string },
 ): Promise<void> {
+  if (isUsingServerSession()) {
+    await updateServerDeskInquiry(
+      id,
+      updates.status ?? 'in_progress',
+      updates.adminNotes ?? '',
+    );
+    return;
+  }
   const safeId = sanitizeFirestoreDocId(id, 'inq', 128);
   const path = `inquiries/${safeId}`;
   try {
@@ -2183,7 +2782,15 @@ export async function updateInquiryAdmin(
       payload.status = updates.status;
     }
     if (updates.adminNotes !== undefined) payload.adminNotes = clampStr(updates.adminNotes, 500);
-    await updateDoc(doc(db, 'inquiries', safeId), payload);
+    await updateDoc(doc(db, 'inquiries', safeId), payload).catch(async (err) => {
+      const code = (err as { code?: string })?.code ?? '';
+      if (code.includes('not-found')) {
+        await updateServerDeskInquiry(safeId, updates.status ?? 'in_progress', updates.adminNotes ?? '');
+        return;
+      }
+      throw err;
+    });
+    void updateServerDeskInquiry(safeId, updates.status ?? 'in_progress', updates.adminNotes ?? '').catch(() => undefined);
     await writeAuditLog('UPDATE_INQUIRY', 'inquiry', safeId, `Updated inquiry ${safeId} -> ${updates.status ?? 'notes'}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -2191,9 +2798,14 @@ export async function updateInquiryAdmin(
 }
 
 export async function deleteInquiryAdmin(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerAdminInquiry(id);
+    return;
+  }
   const path = `inquiries/${id}`;
   try {
-    await deleteDoc(doc(db, 'inquiries', id));
+    await deleteDoc(doc(db, 'inquiries', id)).catch(() => undefined);
+    await deleteServerAdminInquiry(id).catch(() => undefined);
     await writeAuditLog('DELETE_INQUIRY', 'inquiry', id, `Deleted inquiry ${id}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -2218,6 +2830,10 @@ function mapReviewDoc(id: string, d: Record<string, unknown>): Review {
 }
 
 export async function fetchUserReviews(uid: string): Promise<Review[]> {
+  if (isUsingServerSession() || hasServerUid(uid)) {
+    const all = await fetchServerReviews().catch(() => []);
+    return all.filter((r) => r.userId === uid);
+  }
   const path = 'reviews';
   try {
     const q = query(
@@ -2225,14 +2841,15 @@ export async function fetchUserReviews(uid: string): Promise<Review[]> {
       where('userId', '==', uid),
       limit(50),
     );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => mapReviewDoc(d.id, d.data()))
-      .sort((a, b) => {
-        const bMs = typeof b.createdAt === 'number' ? b.createdAt : Date.parse(b.createdAt) || 0;
-        const aMs = typeof a.createdAt === 'number' ? a.createdAt : Date.parse(a.createdAt) || 0;
-        return bMs - aMs;
-      });
+    const [snap, serverRows] = await Promise.all([
+      getDocs(q),
+      fetchServerReviews().catch(() => []),
+    ]);
+    const fsRows = snap.docs.map((d) => mapReviewDoc(d.id, d.data()));
+    return mergeByIdPreferNewer(
+      fsRows,
+      serverRows.filter((r) => r.userId === uid),
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2241,19 +2858,25 @@ export async function fetchUserReviews(uid: string): Promise<Review[]> {
 export async function createReviewDoc(
   input: Omit<Review, 'id' | 'status' | 'createdAt' | 'updatedAt'>,
 ): Promise<string> {
+  const activeUid = getActiveClientUser()?.uid || input.userId;
+  if (isUsingServerSession()) {
+    const created = await createServerReview({ ...input, userId: activeUid });
+    return created.id;
+  }
   const id = makeSafeId('rev');
   const path = `reviews/${id}`;
   try {
     const clean = sanitizeReviewCreatePayload(
       id,
-      { ...input, userId: auth.currentUser?.uid || input.userId },
-      auth.currentUser?.uid,
+      { ...input, userId: activeUid },
+      activeUid,
     );
     await setDoc(doc(db, 'reviews', id), {
       ...clean,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
+    void createServerReview({ ...input, id, userId: activeUid }).catch(() => undefined);
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -2261,11 +2884,19 @@ export async function createReviewDoc(
 }
 
 export async function fetchAllReviewsAdmin(): Promise<Review[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerDeskSnapshot();
+    return snap.reviews;
+  }
   const path = 'reviews';
   try {
     const q = query(collection(db, 'reviews'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapReviewDoc(d.id, d.data()));
+    const [snap, deskSnap] = await Promise.all([
+      getDocs(q),
+      fetchServerDeskSnapshot().catch(() => null),
+    ]);
+    const fsRows = snap.docs.map((d) => mapReviewDoc(d.id, d.data()));
+    return deskSnap ? mergeByIdPreferNewer(fsRows, deskSnap.reviews) : fsRows;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2275,6 +2906,10 @@ export async function updateReviewStatusAdmin(
   id: string,
   status: Review['status'],
 ): Promise<void> {
+  if (isUsingServerSession()) {
+    await updateServerReviewStatus(id, status);
+    return;
+  }
   const safeId = sanitizeFirestoreDocId(id, 'rev', 128);
   const path = `reviews/${safeId}`;
   try {
@@ -2282,7 +2917,8 @@ export async function updateReviewStatusAdmin(
     await updateDoc(doc(db, 'reviews', safeId), {
       status: nextStatus,
       updatedAt: serverTimestamp(),
-    });
+    }).catch(() => undefined);
+    await updateServerReviewStatus(safeId, nextStatus).catch(() => undefined);
     await writeAuditLog('MODERATE_REVIEW', 'review', safeId, `Set review ${safeId} status=${nextStatus}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
@@ -2290,9 +2926,14 @@ export async function updateReviewStatusAdmin(
 }
 
 export async function deleteReviewDoc(id: string): Promise<void> {
+  if (isUsingServerSession()) {
+    await deleteServerReview(id);
+    return;
+  }
   const path = `reviews/${id}`;
   try {
-    await deleteDoc(doc(db, 'reviews', id));
+    await deleteDoc(doc(db, 'reviews', id)).catch(() => undefined);
+    await deleteServerAdminReview(id).catch(() => deleteServerReview(id).catch(() => undefined));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2301,11 +2942,19 @@ export async function deleteReviewDoc(id: string): Promise<void> {
 // --- Users & RBAC ---
 
 export async function fetchAllUsersAdmin(): Promise<UserProfile[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerDeskSnapshot();
+    return snap.users;
+  }
   const path = 'users';
   try {
     const q = query(collection(db, 'users'), orderBy('createdAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapUserProfile(d.id, d.data()));
+    const [snap, deskSnap] = await Promise.all([
+      getDocs(q),
+      fetchServerDeskSnapshot().catch(() => null),
+    ]);
+    const fsUsers = snap.docs.map((d) => mapUserProfile(d.id, d.data()));
+    return deskSnap ? mergeUsersPreferServerOverrides(fsUsers, deskSnap.users) : fsUsers;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2506,19 +3155,57 @@ export async function updateUserRoleAndStatusAdmin(
     agentReviewNote?: string;
   },
 ): Promise<UserProfile> {
-  const actorUid = auth.currentUser?.uid;
+  const actorUid = getActiveClientUser()?.uid;
   if (!actorUid) throw new Error('Authentication required.');
   const safeTargetUid = sanitizeFirestoreDocId(targetUser.uid, 'usr', 128);
+  const rawRole = updates.role ?? targetUser.role;
+  const nextRole: UserRole = VALID_USER_ROLES.has(rawRole) ? rawRole : 'customer';
+  const rawStatus = updates.accountStatus ?? targetUser.accountStatus;
+  const nextStatus: AccountStatus = VALID_ACCOUNT_STATUSES.has(rawStatus) ? rawStatus : 'active';
+
+  const resolvedAgentStatus: AgentApprovalStatus | undefined =
+    updates.agentStatus !== undefined && VALID_AGENT_STATUSES.has(updates.agentStatus)
+      ? updates.agentStatus
+      : nextRole === 'agent' && targetUser.agentStatus !== 'approved'
+        ? 'approved'
+        : updates.role !== undefined && nextRole !== 'agent' && targetUser.agentStatus && targetUser.agentStatus !== 'none'
+          ? 'none'
+          : undefined;
+  const cleanCommission =
+    updates.agentCommissionPercent !== undefined && Number.isFinite(Number(updates.agentCommissionPercent))
+      ? Math.max(0, Math.min(50, Math.round(Number(updates.agentCommissionPercent) * 10) / 10))
+      : undefined;
+  const cleanLoyaltyTier =
+    updates.loyaltyTier !== undefined && VALID_LOYALTY_TIERS.has(updates.loyaltyTier)
+      ? updates.loyaltyTier
+      : undefined;
+  const cleanLoyaltyPoints =
+    updates.loyaltyPoints !== undefined
+      ? Math.max(0, Math.min(10000000, Math.round(Number(updates.loyaltyPoints) || 0)))
+      : undefined;
+  const cleanReviewNote =
+    updates.agentReviewNote !== undefined ? clampStr(updates.agentReviewNote, 300) : undefined;
+
+  const serverExtra = {
+    ...(cleanLoyaltyTier !== undefined ? { loyaltyTier: cleanLoyaltyTier } : {}),
+    ...(cleanLoyaltyPoints !== undefined ? { loyaltyPoints: cleanLoyaltyPoints } : {}),
+    ...(resolvedAgentStatus !== undefined ? { agentStatus: resolvedAgentStatus } : {}),
+    ...(cleanCommission !== undefined ? { agentCommissionPercent: cleanCommission } : {}),
+    ...(cleanReviewNote !== undefined ? { agentReviewNote: cleanReviewNote } : {}),
+  };
+
+  if (isUsingServerSession() || hasServerUid(safeTargetUid)) {
+    return updateServerAdminUserRole(safeTargetUid, nextRole, nextStatus, serverExtra);
+  }
+
   const path = `users/${safeTargetUid}`;
   const userRef = doc(db, 'users', safeTargetUid);
   try {
     const existingSnap = await getDoc(userRef);
-    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
-
-    const rawRole = updates.role ?? targetUser.role;
-    const nextRole: UserRole = VALID_USER_ROLES.has(rawRole) ? rawRole : 'customer';
-    const rawStatus = updates.accountStatus ?? targetUser.accountStatus;
-    const nextStatus: AccountStatus = VALID_ACCOUNT_STATUSES.has(rawStatus) ? rawStatus : 'active';
+    if (!existingSnap.exists()) {
+      return await updateServerAdminUserRole(safeTargetUid, nextRole, nextStatus, serverExtra);
+    }
+    const existingData = existingSnap.data() as Record<string, unknown>;
 
     const payload: Record<string, unknown> = {
       role: nextRole,
@@ -2526,32 +3213,18 @@ export async function updateUserRoleAndStatusAdmin(
       roleLockedByAdmin: true,
       updatedAt: serverTimestamp(),
     };
-    if (updates.loyaltyTier !== undefined && VALID_LOYALTY_TIERS.has(updates.loyaltyTier)) {
-      payload.loyaltyTier = updates.loyaltyTier;
-    }
-    if (updates.loyaltyPoints !== undefined) {
-      payload.loyaltyPoints = Math.max(0, Math.min(10000000, Math.round(Number(updates.loyaltyPoints) || 0)));
-    }
-    if (updates.agentStatus !== undefined && VALID_AGENT_STATUSES.has(updates.agentStatus)) {
-      payload.agentStatus = updates.agentStatus;
-      payload.agentReviewedAt = new Date().toISOString().slice(0, 40);
-    } else if (nextRole === 'agent' && targetUser.agentStatus !== 'approved') {
-      payload.agentStatus = 'approved';
-      payload.agentReviewedAt = new Date().toISOString().slice(0, 40);
-    } else if (updates.role !== undefined && nextRole !== 'agent' && targetUser.agentStatus && targetUser.agentStatus !== 'none') {
-      payload.agentStatus = 'none';
-    }
-    if (updates.agentCommissionPercent !== undefined) {
-      const pct = Number(updates.agentCommissionPercent);
-      if (Number.isFinite(pct)) {
-        payload.agentCommissionPercent = Math.max(0, Math.min(50, Math.round(pct * 10) / 10));
+    if (cleanLoyaltyTier !== undefined) payload.loyaltyTier = cleanLoyaltyTier;
+    if (cleanLoyaltyPoints !== undefined) payload.loyaltyPoints = cleanLoyaltyPoints;
+    if (resolvedAgentStatus !== undefined) {
+      payload.agentStatus = resolvedAgentStatus;
+      if (updates.agentStatus !== undefined || (nextRole === 'agent' && targetUser.agentStatus !== 'approved')) {
+        payload.agentReviewedAt = new Date().toISOString().slice(0, 40);
       }
     }
-    if (updates.agentReviewNote !== undefined) {
-      payload.agentReviewNote = clampStr(updates.agentReviewNote, 300);
-    }
+    if (cleanCommission !== undefined) payload.agentCommissionPercent = cleanCommission;
+    if (cleanReviewNote !== undefined) payload.agentReviewNote = cleanReviewNote;
 
-    if (!existingData || hasLegacyUserProfileAnomalies(existingData)) {
+    if (hasLegacyUserProfileAnomalies(existingData)) {
       await setDoc(userRef, buildSanitizedFullUserDoc(safeTargetUid, targetUser, existingData, payload));
     } else {
       try {
@@ -2570,6 +3243,8 @@ export async function updateUserRoleAndStatusAdmin(
       `Set ${targetUser.email} role=${nextRole}, status=${nextStatus} (locked)`,
     ).catch(() => undefined);
 
+    void updateServerAdminUserRole(safeTargetUid, nextRole, nextStatus, serverExtra).catch(() => undefined);
+
     const verifiedSnap = await getDoc(userRef).catch(() => null);
     if (verifiedSnap && verifiedSnap.exists()) {
       return mapUserProfile(safeTargetUid, verifiedSnap.data(), targetUser.email, targetUser.displayName);
@@ -2578,18 +3253,18 @@ export async function updateUserRoleAndStatusAdmin(
       ...targetUser,
       role: nextRole,
       accountStatus: nextStatus,
-      loyaltyTier: (payload.loyaltyTier as LoyaltyTier) ?? targetUser.loyaltyTier,
-      loyaltyPoints:
-        typeof payload.loyaltyPoints === 'number' ? payload.loyaltyPoints : targetUser.loyaltyPoints,
-      agentStatus: (payload.agentStatus as AgentApprovalStatus) ?? targetUser.agentStatus,
-      agentCommissionPercent:
-        typeof payload.agentCommissionPercent === 'number'
-          ? payload.agentCommissionPercent
-          : targetUser.agentCommissionPercent,
+      loyaltyTier: cleanLoyaltyTier ?? targetUser.loyaltyTier,
+      loyaltyPoints: cleanLoyaltyPoints ?? targetUser.loyaltyPoints,
+      agentStatus: resolvedAgentStatus ?? targetUser.agentStatus,
+      agentCommissionPercent: cleanCommission ?? targetUser.agentCommissionPercent,
       roleLockedByAdmin: true,
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
+    const code = (error as { code?: string })?.code ?? '';
+    if (code === 'not-found' || code === 'permission-denied') {
+      return updateServerAdminUserRole(safeTargetUid, nextRole, nextStatus, serverExtra);
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
@@ -2599,30 +3274,55 @@ export async function reviewAgentApplicationAdmin(
   decision: 'approved' | 'rejected',
   opts?: { commissionPercent?: number; note?: string; role?: UserRole },
 ): Promise<UserProfile> {
-  const actorUid = auth.currentUser?.uid;
+  const actorUid = getActiveClientUser()?.uid;
   if (!actorUid) throw new Error('Authentication required.');
   const safeTargetUid = sanitizeFirestoreDocId(targetUser.uid, 'usr', 128);
+  const nextRole: UserRole =
+    opts?.role && VALID_USER_ROLES.has(opts.role) ? opts.role : 'agent';
+  const cleanCommission =
+    opts?.commissionPercent !== undefined && Number.isFinite(Number(opts.commissionPercent))
+      ? Math.max(0, Math.min(50, Math.round(Number(opts.commissionPercent) * 10) / 10))
+      : undefined;
+  const cleanNote = clampStr(opts?.note ?? '', 300);
+
+  const syncServerDecision = () =>
+    nextRole === 'agent'
+      ? reviewServerAgentApplication(safeTargetUid, decision, {
+          reviewNote: cleanNote,
+          commissionPercent: cleanCommission,
+        })
+      : updateServerAdminUserRole(safeTargetUid, nextRole, 'active', {
+          agentStatus: 'none',
+          agentCommissionPercent: cleanCommission,
+          agentReviewNote: cleanNote,
+        });
+
+  if (isUsingServerSession() || hasServerUid(safeTargetUid)) {
+    return syncServerDecision();
+  }
+
   const path = `users/${safeTargetUid}`;
   const userRef = doc(db, 'users', safeTargetUid);
   try {
-    const nextRole: UserRole =
-      opts?.role && VALID_USER_ROLES.has(opts.role) ? opts.role : 'agent';
     const existingSnap = await getDoc(userRef);
-    const existingData = existingSnap.exists() ? (existingSnap.data() as Record<string, unknown>) : null;
+    if (!existingSnap.exists()) {
+      return await syncServerDecision();
+    }
+    const existingData = existingSnap.data() as Record<string, unknown>;
     const payload: Record<string, unknown> = {
       role: nextRole,
       accountStatus: 'active',
       agentStatus: nextRole === 'agent' ? decision : 'none',
       agentReviewedAt: new Date().toISOString().slice(0, 40),
-      agentReviewNote: clampStr(opts?.note ?? '', 300),
+      agentReviewNote: cleanNote,
       roleLockedByAdmin: true,
       updatedAt: serverTimestamp(),
     };
-    if (opts?.commissionPercent !== undefined && Number.isFinite(Number(opts.commissionPercent))) {
-      payload.agentCommissionPercent = Math.max(0, Math.min(50, Math.round(Number(opts.commissionPercent) * 10) / 10));
+    if (cleanCommission !== undefined) {
+      payload.agentCommissionPercent = cleanCommission;
     }
 
-    if (!existingData || hasLegacyUserProfileAnomalies(existingData)) {
+    if (hasLegacyUserProfileAnomalies(existingData)) {
       await setDoc(userRef, buildSanitizedFullUserDoc(safeTargetUid, targetUser, existingData, payload));
     } else {
       try {
@@ -2641,6 +3341,8 @@ export async function reviewAgentApplicationAdmin(
       `${decision.toUpperCase()} account ${targetUser.agencyName || targetUser.email} role=${nextRole}`,
     ).catch(() => undefined);
 
+    void syncServerDecision().catch(() => undefined);
+
     const verifiedSnap = await getDoc(userRef).catch(() => null);
     if (verifiedSnap && verifiedSnap.exists()) {
       return mapUserProfile(safeTargetUid, verifiedSnap.data(), targetUser.email, targetUser.displayName);
@@ -2650,27 +3352,56 @@ export async function reviewAgentApplicationAdmin(
       role: nextRole,
       accountStatus: 'active',
       agentStatus: (payload.agentStatus as AgentApprovalStatus) ?? decision,
-      agentReviewNote: clampStr(opts?.note ?? '', 300),
-      agentCommissionPercent:
-        typeof payload.agentCommissionPercent === 'number'
-          ? payload.agentCommissionPercent
-          : targetUser.agentCommissionPercent,
+      agentReviewNote: cleanNote,
+      agentCommissionPercent: cleanCommission ?? targetUser.agentCommissionPercent,
       roleLockedByAdmin: true,
       updatedAt: new Date().toISOString(),
     };
   } catch (error) {
+    const code = (error as { code?: string })?.code ?? '';
+    if (code === 'not-found' || code === 'permission-denied') {
+      return syncServerDecision();
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserAdmin(uid: string): Promise<void> {
+  const safeUid = sanitizeFirestoreDocId(uid, 'usr', 128);
+  if (isUsingServerSession() || hasServerUid(safeUid)) {
+    await deleteServerAdminUser(safeUid);
+    return;
+  }
+  const path = `users/${safeUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', safeUid));
+    await writeAuditLog('DELETE_USER', 'user', safeUid, `Deleted user profile ${safeUid}`).catch(() => undefined);
+    void deleteServerAdminUser(safeUid).catch(() => undefined);
+  } catch (error) {
+    const code = (error as { code?: string })?.code ?? '';
+    if (code === 'not-found' || code === 'permission-denied') {
+      await deleteServerAdminUser(safeUid);
+      return;
+    }
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 // --- Admin-Only Staff & Manager Account Provisioning ---
 
 export async function fetchStaffInvitesAdmin(): Promise<StaffInvite[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerAdminSnapshot();
+    return snap.staffInvites;
+  }
   const path = 'staff_invites';
   try {
-    const q = query(collection(db, 'staff_invites'), orderBy('updatedAt', 'desc'), limit(200));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => mapStaffInviteDoc(d.id, d.data()));
+    const [fsSnap, srvSnap] = await Promise.all([
+      getDocs(query(collection(db, 'staff_invites'), orderBy('updatedAt', 'desc'), limit(200))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const firestoreInvites = fsSnap.docs.map((d) => mapStaffInviteDoc(d.id, d.data()));
+    return mergeByIdPreferNewer(srvSnap?.staffInvites ?? [], firestoreInvites);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2683,21 +3414,39 @@ export async function saveStaffInviteAdmin(input: {
   role: 'staff' | 'manager';
   department?: string;
   active: boolean;
+  password?: string;
 }): Promise<string> {
-  const actorUid = auth.currentUser?.uid;
+  const actorUid = getActiveClientUser()?.uid;
   if (!actorUid) throw new Error('Admin authentication required.');
   const emailKey = normalizeInviteEmailKey(input.email);
   if (!emailKey) {
     throw new Error('Please enter a valid email address for the staff or manager account.');
   }
+  const rawPassword = typeof input.password === 'string' ? input.password : '';
+  if (rawPassword.length > 0 && rawPassword.length < 6) {
+    throw new Error('Direct login password must be at least 6 characters long.');
+  }
+  const cleanDisplayName =
+    clampStr(input.displayName ?? input.fullName ?? '', 100) || emailKey.split('@')[0];
+  const assignedRole = input.role === 'manager' ? 'manager' : 'staff';
+  const cleanDepartment = clampStr(input.department ?? '', 80);
+
+  if (isUsingServerSession()) {
+    await saveServerStaffInvite({
+      email: emailKey,
+      displayName: cleanDisplayName,
+      role: assignedRole,
+      department: cleanDepartment,
+      active: Boolean(input.active),
+      ...(rawPassword.length >= 6 ? { password: rawPassword } : {}),
+    });
+    return emailKey;
+  }
+
   const path = `staff_invites/${emailKey}`;
   try {
     const ref = doc(db, 'staff_invites', emailKey);
     const snap = await getDoc(ref);
-    const cleanDisplayName =
-      clampStr(input.displayName ?? input.fullName ?? '', 100) || emailKey.split('@')[0];
-    const assignedRole = input.role === 'manager' ? 'manager' : 'staff';
-    const cleanDepartment = clampStr(input.department ?? '', 80);
     if (snap.exists()) {
       await updateDoc(ref, {
         displayName: cleanDisplayName,
@@ -2725,6 +3474,19 @@ export async function saveStaffInviteAdmin(input: {
       emailKey,
       `Provisioned ${assignedRole} invite for ${emailKey} (active=${Boolean(input.active)})`,
     );
+    const serverPromise = saveServerStaffInvite({
+      email: emailKey,
+      displayName: cleanDisplayName,
+      role: assignedRole,
+      department: cleanDepartment,
+      active: Boolean(input.active),
+      ...(rawPassword.length >= 6 ? { password: rawPassword } : {}),
+    });
+    if (rawPassword.length >= 6) {
+      await serverPromise;
+    } else {
+      void serverPromise.catch(() => undefined);
+    }
     return emailKey;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -2734,10 +3496,15 @@ export async function saveStaffInviteAdmin(input: {
 export async function deleteStaffInviteAdmin(emailKey: string): Promise<void> {
   const cleanKey = normalizeInviteEmailKey(emailKey);
   if (!cleanKey) return;
+  if (isUsingServerSession()) {
+    await deleteServerStaffInvite(cleanKey);
+    return;
+  }
   const path = `staff_invites/${cleanKey}`;
   try {
     await deleteDoc(doc(db, 'staff_invites', cleanKey));
     await writeAuditLog('DELETE_STAFF_INVITE', 'staff_invite', cleanKey, `Revoked staff invite ${cleanKey}`);
+    void deleteServerStaffInvite(cleanKey).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -2781,6 +3548,10 @@ export async function updateOwnProfile(
   >,
 ): Promise<void> {
   const safeUid = sanitizeFirestoreDocId(uid, 'usr', 128);
+  if (isUsingServerSession() || hasServerUid(safeUid)) {
+    await patchServerProfile(updates);
+    return;
+  }
   const path = `users/${safeUid}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
@@ -2820,17 +3591,29 @@ export async function updateOwnProfile(
     if (updates.bio !== undefined) payload.bio = clampStr(updates.bio, 320);
 
     await updateDoc(doc(db, 'users', safeUid), payload);
+    void patchServerProfile(updates).catch(() => undefined);
   } catch (error) {
+    const code = (error as { code?: string })?.code ?? '';
+    if (code === 'not-found' || code === 'permission-denied') {
+      await patchServerProfile(updates);
+      return;
+    }
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 export async function fetchAuditLogsAdmin(): Promise<AuditLog[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerAdminSnapshot();
+    return snap.auditLogs;
+  }
   const path = 'audit_logs';
   try {
-    const q = query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(100));
-    const snap = await getDocs(q);
-    return snap.docs.map((d) => {
+    const [fsSnap, srvSnap] = await Promise.all([
+      getDocs(query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(100))),
+      fetchServerAdminSnapshot().catch(() => null),
+    ]);
+    const firestoreLogs: AuditLog[] = fsSnap.docs.map((d) => {
       const data = d.data();
       return {
         id: d.id,
@@ -2843,6 +3626,7 @@ export async function fetchAuditLogsAdmin(): Promise<AuditLog[]> {
         createdAt: normalizeTimestamp(data.createdAt),
       };
     });
+    return mergeByIdPreferNewer(srvSnap?.auditLogs ?? [], firestoreLogs).slice(0, 150);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -2854,8 +3638,8 @@ async function writeAuditLog(
   targetId: string,
   summary: string,
 ): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) return;
+  const user = getActiveClientUser();
+  if (!user || isServerAuthUid(user.uid)) return;
   const id = makeSafeId('log');
   try {
     await setDoc(doc(db, 'audit_logs', id), {
@@ -2892,7 +3676,10 @@ function loadLocalWalletTransactions(): WalletTransaction[] {
 function saveLocalWalletTransaction(tx: WalletTransaction): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    const existing = loadLocalWalletTransactions().filter((item) => item.id !== tx.id);
+    const targetLower = tx.id.toLowerCase();
+    const existing = loadLocalWalletTransactions().filter(
+      (item) => item.id.toLowerCase() !== targetLower,
+    );
     existing.unshift(tx);
     window.localStorage.setItem(LOCAL_WALLET_TX_KEY, JSON.stringify(existing.slice(0, 200)));
   } catch {
@@ -2969,6 +3756,13 @@ function mapWalletTxDoc(id: string, d: Record<string, unknown>): WalletTransacti
     balanceAfter: sanitizeWalletAmount(d.balanceAfter, 0),
     paymentMethod: d.paymentMethod ? String(d.paymentMethod) : '',
     paymentRef: d.paymentRef ? String(d.paymentRef) : '',
+    paymentTrxId: d.paymentTrxId ? String(d.paymentTrxId) : '',
+    paymentSlipDataUrl: d.paymentSlipDataUrl ? String(d.paymentSlipDataUrl) : '',
+    paymentSlipName: d.paymentSlipName ? String(d.paymentSlipName) : '',
+    reviewedByUid: d.reviewedByUid ? String(d.reviewedByUid) : '',
+    reviewedByEmail: d.reviewedByEmail ? String(d.reviewedByEmail) : '',
+    reviewedAt: d.reviewedAt ? String(d.reviewedAt) : '',
+    reviewNote: d.reviewNote ? String(d.reviewNote) : '',
     bookingId: d.bookingId ? String(d.bookingId) : '',
     bookingRef: d.bookingRef ? String(d.bookingRef) : '',
     note: d.note ? String(d.note) : '',
@@ -2985,48 +3779,64 @@ export async function fetchUserWalletTransactions(uid: string): Promise<WalletTr
     return [];
   }
   const localForUser = filterWalletTransactionsForAccount(loadLocalWalletTransactions(), targetUid);
-  const path = 'wallet_transactions';
-  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+  const activeUser = getActiveClientUser();
+  if (!activeUser || (!activeUser.emailVerified && !isServerAuthUid(activeUser.uid))) {
     return localForUser;
   }
+  if (isUsingServerSession() || hasServerUid(targetUid)) {
+    try {
+      const srvTxs = filterWalletTransactionsForAccount(
+        await fetchServerWalletTransactions(),
+        targetUid,
+      );
+      return mergeByIdPreferNewer(srvTxs, localForUser);
+    } catch {
+      return localForUser;
+    }
+  }
+  const path = 'wallet_transactions';
   try {
     const q = query(
       collection(db, 'wallet_transactions'),
       where('userId', '==', targetUid),
       limit(100),
     );
-    const snap = await getDocs(q);
+    const [snap, srvTxsRaw] = await Promise.all([
+      getDocs(q),
+      fetchServerWalletTransactions().catch(() => [] as WalletTransaction[]),
+    ]);
     const remote = filterWalletTransactionsForAccount(
       snap.docs.map((d) => mapWalletTxDoc(d.id, d.data())),
       targetUid,
     );
-    const byId = new Map<string, WalletTransaction>();
-    for (const r of remote) byId.set(r.id, r);
-    for (const l of localForUser) {
-      if (!byId.has(l.id)) byId.set(l.id, l);
+    const srvTxs = filterWalletTransactionsForAccount(srvTxsRaw, targetUid);
+    const srvIds = new Set(srvTxs.map((t) => t.id));
+    for (const r of remote) {
+      if (!srvIds.has(r.id)) {
+        void mirrorEntityToServer({ entityType: 'wallet_transaction', id: r.id, record: r });
+      }
     }
-    return Array.from(byId.values()).sort(
-      (a, b) => Date.parse(String(b.createdAt)) - Date.parse(String(a.createdAt)),
-    );
+    return mergeByIdPreferNewer(mergeByIdPreferNewer(srvTxs, remote), localForUser);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
 export async function fetchAllWalletTransactionsAdmin(): Promise<WalletTransaction[]> {
+  if (isUsingServerSession()) {
+    const snap = await fetchServerDeskSnapshot();
+    return mergeByIdPreferNewer(snap.walletTransactions, loadLocalWalletTransactions());
+  }
   const path = 'wallet_transactions';
   try {
     const q = query(collection(db, 'wallet_transactions'), orderBy('createdAt', 'desc'), limit(250));
-    const snap = await getDocs(q);
+    const [snap, srvDesk] = await Promise.all([
+      getDocs(q),
+      fetchServerDeskSnapshot().catch(() => null),
+    ]);
     const remote = snap.docs.map((d) => mapWalletTxDoc(d.id, d.data()));
-    const byId = new Map<string, WalletTransaction>();
-    for (const r of remote) byId.set(r.id, r);
-    for (const l of loadLocalWalletTransactions()) {
-      if (!byId.has(l.id)) byId.set(l.id, l);
-    }
-    return Array.from(byId.values()).sort(
-      (a, b) => Date.parse(String(b.createdAt)) - Date.parse(String(a.createdAt)),
-    );
+    const combined = mergeByIdPreferNewer(srvDesk?.walletTransactions ?? [], remote);
+    return mergeByIdPreferNewer(combined, loadLocalWalletTransactions());
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -3041,19 +3851,45 @@ export async function submitAdvanceDeposit(input: {
   displayAmount?: number;
   paymentMethod: string;
   paymentRef?: string;
+  paymentTrxId?: string;
+  paymentSlipDataUrl?: string;
+  paymentSlipName?: string;
   note?: string;
-}): Promise<{ txId: string; balanceBefore: number; balanceAfter: number }> {
+}): Promise<{ txId: string; balanceBefore: number; balanceAfter: number; pendingVerification?: boolean }> {
   const safeUid = sanitizeFirestoreDocId(input.userId, 'usr', 128);
   const amountUsd = sanitizeWalletAmount(input.amountUsd, 0.01, 10000000);
   if (amountUsd <= 0) {
     throw new Error('Deposit amount must be greater than zero.');
   }
+  const cleanTrxId = clampStr(input.paymentTrxId ?? input.paymentRef, 120);
+  const cleanSlipUrl = sanitizePaymentSlipDataUrl(input.paymentSlipDataUrl);
+  const cleanSlipName = clampStr(input.paymentSlipName, 120);
+
+  const activeUser = getActiveClientUser();
+  if (activeUser && (isUsingServerSession() || isServerAuthUid(activeUser.uid) || hasServerUid(safeUid))) {
+    const res = await submitServerDeposit({
+      amountUsd,
+      displayCurrency: input.displayCurrency,
+      displayAmount: input.displayAmount,
+      paymentMethod: input.paymentMethod,
+      paymentRef: input.paymentRef || cleanTrxId,
+      paymentTrxId: cleanTrxId,
+      paymentSlipDataUrl: cleanSlipUrl || undefined,
+      paymentSlipName: cleanSlipName || undefined,
+      note: input.note,
+    });
+    saveLocalWalletTransaction(res.tx);
+    return {
+      txId: res.tx.id,
+      balanceBefore: res.tx.balanceBefore,
+      balanceAfter: res.balanceAfter,
+      pendingVerification: res.pendingVerification ?? true,
+    };
+  }
 
   const txId = makeSafeId('wtx');
-  const activeUser = auth.currentUser;
   if (!activeUser || !activeUser.emailVerified) {
     const prev = getLocalWalletBalanceForUser(safeUid);
-    const next = sanitizeWalletAmount(prev + amountUsd);
     const nowIso = new Date().toISOString();
     saveLocalWalletTransaction({
       id: txId,
@@ -3061,20 +3897,23 @@ export async function submitAdvanceDeposit(input: {
       userEmail: input.userEmail,
       userName: input.userName,
       type: 'deposit',
-      status: 'completed',
+      status: 'pending',
       amount: amountUsd,
       currency: 'USD',
       displayCurrency: input.displayCurrency,
       displayAmount: input.displayAmount,
       balanceBefore: prev,
-      balanceAfter: next,
+      balanceAfter: prev,
       paymentMethod: input.paymentMethod,
-      paymentRef: input.paymentRef,
-      note: input.note || 'Advance Balance Deposit',
+      paymentRef: input.paymentRef || cleanTrxId,
+      paymentTrxId: cleanTrxId || undefined,
+      paymentSlipDataUrl: cleanSlipUrl || undefined,
+      paymentSlipName: cleanSlipName || undefined,
+      note: input.note || `Pending verification · Advance deposit via ${input.paymentMethod}`,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    return { txId, balanceBefore: prev, balanceAfter: next };
+    return { txId, balanceBefore: prev, balanceAfter: prev, pendingVerification: true };
   }
 
   const userPath = `users/${safeUid}`;
@@ -3082,10 +3921,28 @@ export async function submitAdvanceDeposit(input: {
     const userRef = doc(db, 'users', safeUid);
     const userSnap = await getDoc(userRef);
     if (!userSnap.exists()) {
-      throw new Error('Account profile not ready yet. Please refresh your profile.');
+      const res = await submitServerDeposit({
+        amountUsd,
+        displayCurrency: input.displayCurrency,
+        displayAmount: input.displayAmount,
+        paymentMethod: input.paymentMethod,
+        paymentRef: input.paymentRef || cleanTrxId,
+        paymentTrxId: cleanTrxId,
+        paymentSlipDataUrl: cleanSlipUrl || undefined,
+        paymentSlipName: cleanSlipName || undefined,
+        note: input.note,
+      });
+      saveLocalWalletTransaction(res.tx);
+      return {
+        txId: res.tx.id,
+        balanceBefore: res.tx.balanceBefore,
+        balanceAfter: res.balanceAfter,
+        pendingVerification: true,
+      };
     }
     const prevBal = sanitizeWalletAmount(userSnap.data()?.walletBalance ?? 0);
-    const balanceAfter = sanitizeWalletAmount(prevBal + amountUsd);
+    // All advance deposits stay pending until Admin or Operations Manager verifies TrxID & slip.
+    const balanceAfter = prevBal;
 
     const txPayload = sanitizeWalletTransactionPayload({
       id: txId,
@@ -3093,43 +3950,207 @@ export async function submitAdvanceDeposit(input: {
       userEmail: input.userEmail || String(userSnap.data()?.email ?? ''),
       userName: input.userName || String(userSnap.data()?.displayName ?? ''),
       type: 'deposit',
-      status: 'completed',
+      status: 'pending',
       amount: amountUsd,
       displayCurrency: input.displayCurrency,
       displayAmount: input.displayAmount,
       balanceBefore: prevBal,
       balanceAfter,
       paymentMethod: input.paymentMethod,
-      paymentRef: input.paymentRef,
-      note: input.note || `Advance deposit via ${input.paymentMethod}`,
+      paymentRef: input.paymentRef || cleanTrxId,
+      paymentTrxId: cleanTrxId || undefined,
+      paymentSlipDataUrl: cleanSlipUrl || undefined,
+      paymentSlipName: cleanSlipName || undefined,
+      note: input.note || `Pending verification · Advance deposit via ${input.paymentMethod}`,
       actorUid: activeUser.uid,
       actorEmail: activeUser.email ?? input.userEmail,
     });
 
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'wallet_transactions', txId), {
+    await setDoc(doc(db, 'wallet_transactions', txId), {
       ...txPayload,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.update(userRef, {
-      walletBalance: balanceAfter,
-      lastWalletTxId: txId,
-      updatedAt: serverTimestamp(),
-    });
-    await batch.commit();
 
     const nowIso = new Date().toISOString();
-    saveLocalWalletTransaction({
+    const txRecord: WalletTransaction = {
       ...(txPayload as unknown as WalletTransaction),
       createdAt: nowIso,
       updatedAt: nowIso,
-    });
+    };
+    saveLocalWalletTransaction(txRecord);
+    void mirrorEntityToServer({ entityType: 'wallet_transaction', id: txId, record: txRecord });
 
-    return { txId, balanceBefore: prevBal, balanceAfter };
+    return { txId, balanceBefore: prevBal, balanceAfter, pendingVerification: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, userPath);
   }
+}
+
+export async function reviewDeskWalletDeposit(input: {
+  tx: WalletTransaction;
+  decision: 'confirm' | 'reject';
+  note?: string;
+}): Promise<{ tx: WalletTransaction; balanceAfter: number }> {
+  const activeUser = getActiveClientUser();
+  if (!activeUser) {
+    throw new Error('Desk authentication required to review deposits.');
+  }
+  const nowIso = new Date().toISOString();
+
+  if (isUsingServerSession() || isServerAuthUid(activeUser.uid) || hasServerUid(input.tx.userId)) {
+    let res: { tx: WalletTransaction; balanceAfter: number };
+    try {
+      res = await reviewServerDeskWalletDeposit({
+        txId: input.tx.id,
+        decision: input.decision,
+        note: input.note,
+      });
+    } catch (err) {
+      if (err instanceof ApiRequestError && err.status === 404 && input.tx.type === 'deposit' && input.tx.status === 'pending') {
+        res = await reviewServerDeskWalletDeposit({
+          txId: input.tx.id,
+          decision: input.decision,
+          note: input.note,
+          fallbackTx: {
+            id: input.tx.id,
+            userId: input.tx.userId,
+            userEmail: input.tx.userEmail,
+            userName: input.tx.userName,
+            type: input.tx.type,
+            status: input.tx.status,
+            amount: input.tx.amount,
+            currency: input.tx.currency || 'USD',
+            displayCurrency: input.tx.displayCurrency,
+            displayAmount: input.tx.displayAmount,
+            balanceBefore: input.tx.balanceBefore,
+            paymentMethod: input.tx.paymentMethod,
+            paymentRef: input.tx.paymentRef,
+            paymentTrxId: input.tx.paymentTrxId,
+            paymentSlipDataUrl: input.tx.paymentSlipDataUrl,
+            paymentSlipName: input.tx.paymentSlipName,
+            note: input.tx.note,
+            actorUid: input.tx.actorUid,
+            actorEmail: input.tx.actorEmail,
+            createdAt: typeof input.tx.createdAt === 'string' ? input.tx.createdAt : undefined,
+          },
+        });
+      } else {
+        throw err;
+      }
+    }
+    saveLocalWalletTransaction(res.tx);
+    return res;
+  }
+
+  const targetRef = doc(db, 'users', input.tx.userId);
+  const txRef = doc(db, 'wallet_transactions', input.tx.id);
+  const userSnap = await getDoc(targetRef).catch(() => null);
+  const currentBal = sanitizeWalletAmount(
+    userSnap?.exists() ? userSnap.data()?.walletBalance ?? 0 : input.tx.balanceBefore,
+  );
+  const nextBal =
+    input.decision === 'confirm' ? sanitizeWalletAmount(currentBal + input.tx.amount) : currentBal;
+  const reviewNote =
+    clampStr(input.note, 300) ||
+    (input.decision === 'confirm'
+      ? `Deposit confirmed & credited by ${activeUser.email || activeUser.uid}`
+      : `Deposit rejected by ${activeUser.email || activeUser.uid}`);
+
+  if (userSnap?.exists()) {
+    const batch = writeBatch(db);
+    batch.update(txRef, {
+      status: input.decision === 'confirm' ? 'completed' : 'rejected',
+      balanceBefore: currentBal,
+      balanceAfter: nextBal,
+      reviewedByUid: activeUser.uid,
+      reviewedByEmail: clampStr(activeUser.email ?? activeUser.uid, 200),
+      reviewedAt: nowIso,
+      reviewNote,
+      note: clampStr([input.tx.note || '', `[${input.decision === 'confirm' ? 'CONFIRMED' : 'REJECTED'}] ${reviewNote}`].filter(Boolean).join(' · '), 300),
+      updatedAt: serverTimestamp(),
+    });
+    if (input.decision === 'confirm') {
+      batch.update(targetRef, {
+        walletBalance: nextBal,
+        lastWalletTxId: input.tx.id,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  }
+
+  const updatedTx: WalletTransaction = {
+    ...input.tx,
+    status: input.decision === 'confirm' ? 'completed' : 'rejected',
+    balanceBefore: currentBal,
+    balanceAfter: nextBal,
+    reviewedByUid: activeUser.uid,
+    reviewedByEmail: activeUser.email ?? activeUser.uid,
+    reviewedAt: nowIso,
+    reviewNote,
+    note: clampStr([input.tx.note || '', `[${input.decision === 'confirm' ? 'CONFIRMED' : 'REJECTED'}] ${reviewNote}`].filter(Boolean).join(' · '), 300),
+    updatedAt: nowIso,
+  };
+  saveLocalWalletTransaction(updatedTx);
+  void mirrorEntityToServer({ entityType: 'wallet_transaction', id: updatedTx.id, record: updatedTx });
+  if (input.decision === 'confirm') {
+    void mirrorEntityToServer({
+      entityType: 'user',
+      uid: input.tx.userId,
+      record: { walletBalance: nextBal, lastWalletTxId: updatedTx.id, updatedAt: nowIso },
+    });
+  }
+  await writeAuditLog(
+    input.decision === 'confirm' ? 'CONFIRM_DEPOSIT' : 'REJECT_DEPOSIT',
+    'wallet_transaction',
+    input.tx.id,
+    `${input.decision === 'confirm' ? 'Confirmed' : 'Rejected'} deposit $${input.tx.amount.toFixed(2)} for ${input.tx.userEmail}`,
+  );
+  return { tx: updatedTx, balanceAfter: nextBal };
+}
+
+export async function verifyDeskBookingPayment(input: {
+  booking: Booking;
+  decision: 'confirm' | 'reject';
+  note?: string;
+}): Promise<Booking> {
+  const activeUser = getActiveClientUser();
+  if (!activeUser) {
+    throw new Error('Desk authentication required to verify booking payment proofs.');
+  }
+  if (isUsingServerSession() || isServerAuthUid(activeUser.uid)) {
+    const updated = await verifyServerDeskBookingPayment({
+      bookingId: input.booking.id,
+      decision: input.decision,
+      note: input.note,
+    });
+    upsertLocalBooking(updated);
+    return updated;
+  }
+
+  const nowIso = new Date().toISOString();
+  const isConfirm = input.decision === 'confirm';
+  const note =
+    clampStr(input.note, 300) ||
+    (isConfirm
+      ? `Payment proof verified by ${activeUser.email || activeUser.uid}`
+      : `Payment proof rejected by ${activeUser.email || activeUser.uid}. Please resubmit valid TrxID/slip.`);
+  const tag = isConfirm ? `[PAYMENT CONFIRMED] ${note}` : `[PAYMENT PROOF REJECTED] ${note}`;
+  const mergedNotes = clampStr([input.booking.notes || '', tag].filter(Boolean).join(' · '), 500);
+
+  const patch: Parameters<typeof updateBookingAdmin>[1] = {
+    status: isConfirm ? (input.booking.status === 'pending' ? 'confirmed' : input.booking.status) : input.booking.status,
+    paymentStatus: isConfirm ? 'paid' : 'unpaid',
+    paymentVerificationStatus: isConfirm ? 'confirmed' : 'rejected',
+    paymentVerifiedAt: nowIso,
+    paymentVerifiedByUid: activeUser.uid,
+    paymentVerifiedByEmail: activeUser.email ?? activeUser.uid,
+    paymentVerificationNote: note,
+    notes: mergedNotes,
+  };
+
+  return persistDeskBookingUpdate(input.booking, patch);
 }
 
 export async function payBookingWithMainBalance(input: {
@@ -3154,7 +4175,82 @@ export async function payBookingWithMainBalance(input: {
     500,
   );
 
-  const activeUser = auth.currentUser;
+  const activeUser = getActiveClientUser();
+  if (activeUser && (isUsingServerSession() || isServerAuthUid(activeUser.uid) || hasServerUid(safeUid))) {
+    if (existing && !existing.id.startsWith('bk_local_')) {
+      const res = await payServerBookingWithWallet(existing.id, input.note);
+      saveLocalWalletTransaction(res.tx);
+      updateLocalBooking(
+        res.booking.id,
+        {
+          status: res.booking.status,
+          paymentStatus: res.booking.paymentStatus,
+          paymentMethod: res.booking.paymentMethod,
+          walletTxId: res.booking.walletTxId,
+          notes: res.booking.notes,
+        },
+        res.booking.bookingRef,
+      );
+      return {
+        bookingId: res.booking.id,
+        walletTxId: res.tx.id,
+        balanceBefore: res.tx.balanceBefore,
+        balanceAfter: res.balanceAfter,
+      };
+    }
+
+    const draftSource = input.draftBooking
+      ? {
+          ...input.draftBooking,
+          id: bookingId,
+          userId: safeUid,
+          bookingRef,
+          status: 'confirmed' as const,
+          paymentStatus: 'paid' as const,
+          paymentMethod: WALLET_PAYMENT_LABEL,
+          notes: mergedNotes,
+        }
+      : existing
+        ? {
+            ...existing,
+            id: bookingId,
+            userId: safeUid,
+            bookingRef,
+            status: 'confirmed' as const,
+            paymentStatus: 'paid' as const,
+            paymentMethod: WALLET_PAYMENT_LABEL,
+            notes: mergedNotes,
+          }
+        : null;
+
+    if (!draftSource) {
+      throw new Error('Booking details are required to pay via Main Balance.');
+    }
+
+    const res = await createServerBooking(draftSource);
+    const createdTx = res.walletTx;
+    const balanceAfter =
+      typeof res.balanceAfter === 'number'
+        ? res.balanceAfter
+        : createdTx?.balanceAfter ?? 0;
+    const balanceBefore =
+      createdTx?.balanceBefore ?? sanitizeWalletAmount(balanceAfter + payableUsd);
+    if (createdTx) {
+      saveLocalWalletTransaction(createdTx);
+    }
+    if (existing && existing.id.startsWith('bk_local_')) {
+      replaceLocalBooking(existing.id, res.booking);
+    } else {
+      upsertLocalBooking(res.booking);
+    }
+    return {
+      bookingId: res.booking.id,
+      walletTxId: createdTx?.id || res.booking.walletTxId || txId,
+      balanceBefore,
+      balanceAfter,
+    };
+  }
+
   if (!activeUser || !activeUser.emailVerified) {
     const prev = getLocalWalletBalanceForUser(safeUid);
     if (prev + 0.01 < payableUsd) {
@@ -3250,6 +4346,9 @@ export async function payBookingWithMainBalance(input: {
       updatedAt: serverTimestamp(),
     });
 
+    let mirroredBooking: Booking | null = null;
+    const nowIso = new Date().toISOString();
+
     if (existing && !existing.id.startsWith('bk_local_')) {
       batch.update(doc(db, 'bookings', existing.id), {
         status: 'confirmed',
@@ -3259,6 +4358,15 @@ export async function payBookingWithMainBalance(input: {
         notes: mergedNotes,
         updatedAt: serverTimestamp(),
       });
+      mirroredBooking = {
+        ...existing,
+        status: 'confirmed',
+        paymentStatus: 'paid',
+        paymentMethod: WALLET_PAYMENT_LABEL,
+        walletTxId: txId,
+        notes: mergedNotes,
+        updatedAt: nowIso,
+      };
     } else if (input.draftBooking) {
       const cleanBooking = sanitizeBookingCreatePayload(
         bookingId,
@@ -3278,6 +4386,12 @@ export async function payBookingWithMainBalance(input: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      mirroredBooking = {
+        ...(cleanBooking as unknown as Booking),
+        id: bookingId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
     } else if (existing) {
       const { id: _oldId, createdAt: _c, updatedAt: _u, ...rest } = existing;
       const cleanBooking = sanitizeBookingCreatePayload(
@@ -3299,16 +4413,31 @@ export async function payBookingWithMainBalance(input: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      mirroredBooking = {
+        ...(cleanBooking as unknown as Booking),
+        id: bookingId,
+        createdAt: existing.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
     }
 
     await batch.commit();
 
-    const nowIso = new Date().toISOString();
-    saveLocalWalletTransaction({
+    const txRecord: WalletTransaction = {
       ...(txPayload as unknown as WalletTransaction),
       createdAt: nowIso,
       updatedAt: nowIso,
+    };
+    saveLocalWalletTransaction(txRecord);
+    void mirrorEntityToServer({ entityType: 'wallet_transaction', id: txId, record: txRecord });
+    void mirrorEntityToServer({
+      entityType: 'user',
+      uid: safeUid,
+      record: { walletBalance: balanceAfter, lastWalletTxId: txId, updatedAt: nowIso },
     });
+    if (mirroredBooking) {
+      void mirrorEntityToServer({ entityType: 'booking', id: mirroredBooking.id, record: mirroredBooking });
+    }
 
     if (existing && existing.id.startsWith('bk_local_')) {
       replaceLocalBooking(existing.id, {
@@ -3360,8 +4489,8 @@ export async function creditWalletRefundAuto(input: {
   const refundAmountUsd = sanitizeWalletAmount(input.refundAmountUsd, 0, 10000000);
   if (refundAmountUsd <= 0) return { credited: false, amountUsd: 0 };
 
-  const activeUser = auth.currentUser;
-  if (!activeUser || !activeUser.emailVerified) {
+  const activeUser = getActiveClientUser();
+  if (!activeUser || (!activeUser.emailVerified && !isServerAuthUid(activeUser.uid))) {
     const localTx = creditLocalWalletRefundFallback({
       booking: input.booking,
       refundAmountUsd,
@@ -3383,6 +4512,30 @@ export async function creditWalletRefundAuto(input: {
   }
   targetUid = sanitizeFirestoreDocId(targetUid, 'usr', 128);
 
+  const computedFeeUsd = Math.max(
+    0,
+    Math.round(((Number(input.booking.totalAmount) || 0) - refundAmountUsd) * 100) / 100,
+  );
+  const serviceTypeForRefund =
+    input.booking.ticketServiceType && input.booking.ticketServiceType !== 'none'
+      ? input.booking.ticketServiceType
+      : 'refund';
+
+  if (isUsingServerSession() || isServerAuthUid(activeUser.uid) || hasServerUid(targetUid)) {
+    try {
+      const res = await autoRefundServerBooking({
+        bookingId: input.booking.id,
+        cancellationFeeUsd: computedFeeUsd,
+        deskNote: input.reason,
+        serviceType: serviceTypeForRefund,
+      });
+      saveLocalWalletTransaction(res.tx);
+      return { credited: true, amountUsd: res.tx.amount, txId: res.tx.id };
+    } catch {
+      return { credited: false, amountUsd: 0 };
+    }
+  }
+
   try {
     // Idempotency guard: never double-credit refund for the same booking
     const existingSnap = await getDocs(
@@ -3402,7 +4555,18 @@ export async function creditWalletRefundAuto(input: {
     const userRef = doc(db, 'users', targetUid);
     const userSnap = await getDoc(userRef);
     if (!userSnap.exists()) {
-      return { credited: false, amountUsd: 0 };
+      try {
+        const res = await autoRefundServerBooking({
+          bookingId: input.booking.id,
+          cancellationFeeUsd: computedFeeUsd,
+          deskNote: input.reason,
+          serviceType: serviceTypeForRefund,
+        });
+        saveLocalWalletTransaction(res.tx);
+        return { credited: true, amountUsd: res.tx.amount, txId: res.tx.id };
+      } catch {
+        return { credited: false, amountUsd: 0 };
+      }
     }
 
     const prevBal = sanitizeWalletAmount(userSnap.data()?.walletBalance ?? 0);
@@ -3442,10 +4606,17 @@ export async function creditWalletRefundAuto(input: {
     await batch.commit();
 
     const nowIso = new Date().toISOString();
-    saveLocalWalletTransaction({
+    const txRecord: WalletTransaction = {
       ...(txPayload as unknown as WalletTransaction),
       createdAt: nowIso,
       updatedAt: nowIso,
+    };
+    saveLocalWalletTransaction(txRecord);
+    void mirrorEntityToServer({ entityType: 'wallet_transaction', id: txId, record: txRecord });
+    void mirrorEntityToServer({
+      entityType: 'user',
+      uid: targetUid,
+      record: { walletBalance: nextBal, lastWalletTxId: txId, updatedAt: nowIso },
     });
     await writeAuditLog(
       'CREDIT_WALLET_REFUND',
@@ -3468,8 +4639,8 @@ export async function adjustUserWalletAdmin(input: {
   paymentRef?: string;
   note: string;
 }): Promise<{ txId: string; balanceBefore: number; balanceAfter: number }> {
-  const actor = auth.currentUser;
-  if (!actor || !actor.emailVerified) {
+  const actor = getActiveClientUser();
+  if (!actor || (!actor.emailVerified && !isServerAuthUid(actor.uid))) {
     throw new Error('Verified staff, manager, or admin account required.');
   }
   const safeTargetUid = sanitizeFirestoreDocId(input.targetUser.uid, 'usr', 128);
@@ -3481,12 +4652,38 @@ export async function adjustUserWalletAdmin(input: {
   const txType: WalletTransactionType =
     delta < 0 ? 'admin_adjustment' : input.txType ?? 'deposit';
 
+  if (isUsingServerSession() || isServerAuthUid(actor.uid) || hasServerUid(safeTargetUid)) {
+    const res = await adjustServerWallet({
+      targetUid: safeTargetUid,
+      amountUsd: absAmount,
+      direction: delta >= 0 ? 'credit' : 'debit',
+      note: input.note || 'Desk balance update',
+    });
+    saveLocalWalletTransaction(res.tx);
+    return {
+      txId: res.tx.id,
+      balanceBefore: res.tx.balanceBefore,
+      balanceAfter: res.balanceAfter,
+    };
+  }
+
   const path = `users/${safeTargetUid}`;
   try {
     const userRef = doc(db, 'users', safeTargetUid);
     const snap = await getDoc(userRef);
     if (!snap.exists()) {
-      throw new Error('Target customer profile not found.');
+      const res = await adjustServerWallet({
+        targetUid: safeTargetUid,
+        amountUsd: absAmount,
+        direction: delta >= 0 ? 'credit' : 'debit',
+        note: input.note || 'Desk balance update',
+      });
+      saveLocalWalletTransaction(res.tx);
+      return {
+        txId: res.tx.id,
+        balanceBefore: res.tx.balanceBefore,
+        balanceAfter: res.balanceAfter,
+      };
     }
     const prevBal = sanitizeWalletAmount(snap.data()?.walletBalance ?? 0);
     if (delta < 0 && prevBal + 0.02 < absAmount) {
@@ -3530,10 +4727,17 @@ export async function adjustUserWalletAdmin(input: {
     await batch.commit();
 
     const nowIso = new Date().toISOString();
-    saveLocalWalletTransaction({
+    const txRecord: WalletTransaction = {
       ...(txPayload as unknown as WalletTransaction),
       createdAt: nowIso,
       updatedAt: nowIso,
+    };
+    saveLocalWalletTransaction(txRecord);
+    void mirrorEntityToServer({ entityType: 'wallet_transaction', id: txId, record: txRecord });
+    void mirrorEntityToServer({
+      entityType: 'user',
+      uid: safeTargetUid,
+      record: { walletBalance: nextBal, lastWalletTxId: txId, updatedAt: nowIso },
     });
     await writeAuditLog(
       'ADJUST_USER_WALLET',

@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { computePaymentLedgerSummary, formatUserFacingError } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import { createInquiryDoc, fetchUserBookings } from '../lib/firestoreService.ts';
 import { loadLocalBookingsForUser, mergeRemoteAndLocalBookings } from '../lib/localBookings.ts';
 import type { Promotion, TravelPackage } from '../lib/types.ts';
@@ -114,8 +114,12 @@ export function HomeStorefront({
   onOpenAuth,
 }: HomeStorefrontProps) {
   const { firebaseUser, emailVerified, userProfile, packages, promotions, visaCountries, formatPrice, settings, refreshProfile } = useAuth();
+  const activeAuthUser = getActiveClientUser();
   const isActuallyVerified = Boolean(
-    emailVerified || auth.currentUser?.emailVerified || firebaseUser?.emailVerified,
+    emailVerified ||
+      activeAuthUser?.emailVerified ||
+      firebaseUser?.emailVerified ||
+      isServerAuthUid(firebaseUser?.uid),
   );
 
   // Flight Search Form State
@@ -299,14 +303,15 @@ export function HomeStorefront({
       onOpenAuth('signin');
       return;
     }
-    if (!isActuallyVerified || !auth.currentUser?.emailVerified) {
+    const currentActive = getActiveClientUser() ?? firebaseUser;
+    if (!isActuallyVerified && !currentActive?.emailVerified && !isServerAuthUid(currentActive?.uid)) {
       const ok = await refreshProfile().catch(() => false);
-      if (!ok && !auth.currentUser?.emailVerified) {
+      if (!ok && !getActiveClientUser()?.emailVerified) {
         setCustomError('Please verify your email address in your Profile before sending a custom tour request.');
         return;
       }
     }
-    await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+    await currentActive.getIdToken(true).catch(() => undefined);
     try {
       await createInquiryDoc({
         userId: firebaseUser.uid,
@@ -642,10 +647,15 @@ export function HomeStorefront({
                         <span className="block text-[10px] font-bold uppercase tracking-wider text-slate-400">
                           Traveler, Class
                         </span>
-                        <span className="block font-bold text-[#00026E] text-sm mt-0.5">
+                        <span className="block font-bold text-[#00026E] text-sm mt-0.5 tabular-nums">
                           {totalFlightTravelers} Traveler{totalFlightTravelers > 1 ? 's' : ''}
                         </span>
-                        <span className="block text-[11px] text-slate-500">{cabinName}</span>
+                        <span className="block text-[11px] text-slate-500 truncate">
+                          {cabinName}
+                          {(children > 0 || infants > 0)
+                            ? ` · ${adults}A${children > 0 ? ` ${children}C` : ''}${infants > 0 ? ` ${infants}I` : ''}`
+                            : ''}
+                        </span>
                       </button>
 
                       <FloatingPopover
@@ -655,7 +665,7 @@ export function HomeStorefront({
                         align="right"
                         minWidth={288}
                         maxWidth={320}
-                        estimatedHeight={320}
+                        estimatedHeight={340}
                         overflow="auto"
                       >
                         <div className="p-4 space-y-3">
@@ -665,8 +675,18 @@ export function HomeStorefront({
                               <p className="text-[11px] text-slate-500">12+ years</p>
                             </div>
                             <div className="flex items-center gap-2">
-                              <button type="button" onClick={() => setAdults(Math.max(1, adults - 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">-</button>
-                              <span className="w-5 text-center text-xs font-extrabold text-[#00026E]">{adults}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextAdults = Math.max(1, adults - 1);
+                                  setAdults(nextAdults);
+                                  if (infants > nextAdults) setInfants(nextAdults);
+                                }}
+                                className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{adults}</span>
                               <button type="button" onClick={() => setAdults(Math.min(9, adults + 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">+</button>
                             </div>
                           </div>
@@ -677,19 +697,19 @@ export function HomeStorefront({
                             </div>
                             <div className="flex items-center gap-2">
                               <button type="button" onClick={() => setChildren(Math.max(0, children - 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">-</button>
-                              <span className="w-5 text-center text-xs font-extrabold text-[#00026E]">{children}</span>
+                              <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{children}</span>
                               <button type="button" onClick={() => setChildren(Math.min(6, children + 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">+</button>
                             </div>
                           </div>
                           <div className="flex items-center justify-between">
                             <div>
                               <p className="text-xs font-bold text-[#00026E]">Infants</p>
-                              <p className="text-[11px] text-slate-500">Under 2 years</p>
+                              <p className="text-[11px] text-slate-500">Under 2 yrs · On lap (max {adults})</p>
                             </div>
                             <div className="flex items-center gap-2">
                               <button type="button" onClick={() => setInfants(Math.max(0, infants - 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">-</button>
-                              <span className="w-5 text-center text-xs font-extrabold text-[#00026E]">{infants}</span>
-                              <button type="button" onClick={() => setInfants(Math.min(4, infants + 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">+</button>
+                              <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{infants}</span>
+                              <button type="button" onClick={() => setInfants(Math.min(4, adults, infants + 1))} className="mti-option-card h-7 w-7 rounded-lg border border-blue-200 bg-white font-bold text-[#00026E] cursor-pointer">+</button>
                             </div>
                           </div>
                           <div className="pt-2 border-t border-blue-200/70">

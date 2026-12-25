@@ -15,6 +15,8 @@ import {
 } from './iataDirectory.ts';
 import {
   deliverPdfDocument,
+  drawMtiBrandLogoInPdf,
+  loadMtiBrandLogoDataUrl,
   notifyPdfError,
   notifyPdfPreparing,
   type PdfPreviewData,
@@ -48,6 +50,9 @@ export interface ItineraryLegMeta {
   layoverMinutes?: number;
   sectorLabel?: string;
   isConnecting?: boolean;
+  operatingCarrierName?: string;
+  operatingFlightNumber?: string;
+  arrivalDayOffset?: number;
 }
 
 export interface BookingItineraryMeta {
@@ -225,6 +230,7 @@ export function buildFlightItineraryMeta(flight: FlightResult, fare: FlightFareO
       bookingCode?: string;
       checkedBaggage?: string;
       transitSummary?: string;
+      arrivalDayOffset?: number;
       segments?: FlightResult['segments'];
     },
     sectorLabel?: string,
@@ -292,6 +298,9 @@ export function buildFlightItineraryMeta(flight: FlightResult, fare: FlightFareO
           layoverMinutes: hasNext ? layoverMins : undefined,
           sectorLabel: idx === 0 ? sectorLabel : undefined,
           isConnecting: segs.length > 1,
+          operatingCarrierName: seg.operatingCarrierName || undefined,
+          operatingFlightNumber: seg.operatingFlightNumber || undefined,
+          arrivalDayOffset: !hasNext && source.arrivalDayOffset && source.arrivalDayOffset > 0 ? source.arrivalDayOffset : undefined,
         });
       });
     } else {
@@ -343,6 +352,7 @@ export function buildFlightItineraryMeta(flight: FlightResult, fare: FlightFareO
         layoverNote: source.transitSummary,
         sectorLabel,
         isConnecting: source.stops > 0,
+        arrivalDayOffset: source.arrivalDayOffset && source.arrivalDayOffset > 0 ? source.arrivalDayOffset : undefined,
       });
     }
   };
@@ -515,6 +525,7 @@ function formatNumericAmount(
 }
 
 function buildPassengerDocLines(p: {
+  paxType?: 'ADULT' | 'CHILD' | 'INFANT';
   dob?: string;
   gender?: string;
   nationality?: string;
@@ -526,6 +537,9 @@ function buildPassengerDocLines(p: {
   seatPreference?: string;
 }): string[] {
   const lines: string[] = [];
+  if (p.paxType === 'INFANT') {
+    lines.push('Traveler Status: Infant on Lap (Under 2 yrs · Accompanied by Adult)');
+  }
   const line1Parts: string[] = [];
   if (p.dob) line1Parts.push(`DOB: ${p.dob}`);
   if (p.gender) line1Parts.push(`Gender: ${p.gender}`);
@@ -566,7 +580,7 @@ export function buildETicketViewModel(
 
   const resPnr = ready ? booking.reservationPnr || booking.externalRef || 'Assigned' : 'Pending issuance';
   const airPnr = ready ? booking.airlinePnr || 'Assigned' : 'Pending issuance';
-  const tktNum = ready ? booking.ticketNumber || ticketDisplay.ticketNumber : 'Pending issuance';
+  const tktNum = ready ? ticketDisplay.ticketNumber || booking.ticketNumber || 'Assigned' : 'Pending issuance';
 
   const cabinLabel = meta?.cabinLabel || booking.subtitle?.split('·')[1]?.trim() || 'Economy';
   const checkedBaggage = meta?.checkedBaggage || '20 kg Checked';
@@ -676,18 +690,26 @@ export function buildETicketViewModel(
   const summaryOrigin = booking.origin || legs[0]?.origin || 'DAC';
   const summaryDestination = booking.destination || legs[legs.length - 1]?.destination || 'DXB';
   const summaryRouteText = `${summaryOrigin} - ${summaryDestination}`;
-  const totalStops =
-    legs.length > 1
+  const isMultiSectorTrip = meta?.tripType === 'roundway' || meta?.tripType === 'multicity';
+  const totalStops = isMultiSectorTrip
+    ? legs.filter((lg) => Boolean(lg.layoverCity || lg.layoverMinutes)).length
+    : legs.length > 1
       ? legs.length - 1
       : Math.max(0, legs[0]?.stops ?? 0);
   const stopsSummaryText =
-    totalStops === 0 ? 'Non-Stop' : `${totalStops} ${totalStops === 1 ? 'Stop' : 'Stops'}`;
+    isMultiSectorTrip && totalStops === 0
+      ? 'Direct Sectors'
+      : totalStops === 0
+        ? 'Non-Stop'
+        : `${totalStops} ${totalStops === 1 ? 'Stop' : 'Stops'}`;
   const cabinDisplayText = cabinLabel.toLowerCase().includes('class') ? cabinLabel : `${cabinLabel} Class`;
 
   const structuredPassengers = Array.isArray(booking.passengers) ? booking.passengers : [];
   const paxCount = Math.max(1, booking.travelersCount || 1, structuredPassengers.length);
   const ticketParts = tktNum.includes(',') ? tktNum.split(',').map((s) => s.trim()) : [tktNum];
 
+  const rawPaxTicketList = structuredPassengers.map((p) => p?.ticketNumber?.trim() || '');
+  const hasAnyStructuredPaxTicket = rawPaxTicketList.some(Boolean);
   const passengers: ETicketPassengerRow[] = Array.from({ length: paxCount }, (_, idx) => {
     const rawPax = structuredPassengers[idx];
     const displayFullName = rawPax
@@ -708,6 +730,13 @@ export function buildETicketViewModel(
       seatPreference: rawPax?.seatPreference?.trim() || undefined,
     };
 
+    const resolvedPaxTicket = ready
+      ? rawPax?.ticketNumber?.trim() ||
+        ticketParts[idx] ||
+        (!hasAnyStructuredPaxTicket ? ticketParts[0] : '') ||
+        'Pending issuance'
+      : 'Pending issuance';
+
     return {
       name: (displayFullName || booking.customerName || `TRAVELER ${idx + 1}`).toUpperCase(),
       type: paxType,
@@ -716,10 +745,10 @@ export function buildETicketViewModel(
       firstName: rawPax?.firstName,
       lastName: rawPax?.lastName,
       ...docFields,
-      ticketNumber: ticketParts[idx] || ticketParts[0] || 'Pending issuance',
+      ticketNumber: resolvedPaxTicket,
       checkedBaggage: normalizeBaggageLabel(checkedBaggage),
       cabinBaggage: normalizeBaggageLabel(cabinBaggage),
-      documentSummaryLines: buildPassengerDocLines(docFields),
+      documentSummaryLines: buildPassengerDocLines({ paxType, ...docFields }),
     };
   });
 
@@ -756,30 +785,32 @@ export function buildETicketViewModel(
     fareRows.push({ label: 'Service Fee & Agency Handling', amountText: fmt(booking.markupAmount) });
     fareRows.push({ label: 'Airport & Government Taxes', amountText: fmt(booking.taxAmount) });
     if ((booking.discountAmount ?? 0) > 0) {
+      const isAgentDisc = /AGENT-/i.test(booking.promoCode || '');
       fareRows.push({
-        label: `Promotional Savings${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
+        label: isAgentDisc
+          ? booking.promoCode?.includes('+')
+            ? `Agent & Promo Discount (${booking.promoCode})`
+            : `Agent Discount on Base (${booking.promoCode})`
+          : `Promotional Savings${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
         amountText: `-${fmt(booking.discountAmount ?? 0)}`,
         highlight: true,
       });
     }
 
     breakdownLines.push({
-      label: 'Service & Agency Handling',
+      label: formattedAddons ? `Add-ons (${formattedAddons})` : 'Service & Agency Handling',
       amountText: `${fmtRawNumber(booking.markupAmount)} ${dispCurr}`,
     });
     breakdownLines.push({
       label: 'AIT & Airport Taxes',
       amountText: `${fmtRawNumber(booking.taxAmount)} ${dispCurr}`,
     });
-    if (formattedAddons) {
-      breakdownLines.push({
-        label: `Add-ons (${formattedAddons})`,
-        amountText: `0.00 ${dispCurr}`,
-      });
-    }
     if ((booking.discountAmount ?? 0) > 0) {
+      const isAgentDisc = /AGENT-/i.test(booking.promoCode || '');
       breakdownLines.push({
-        label: `Discount${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
+        label: isAgentDisc
+          ? `Agent Discount${booking.promoCode ? ` (${booking.promoCode})` : ''}`
+          : `Discount${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
         amountText: `- ${fmtRawNumber(booking.discountAmount ?? 0)} ${dispCurr}`,
         isDiscount: true,
       });
@@ -1127,42 +1158,6 @@ function safeText(
   });
 }
 
-function drawAgencyCrestLogo(doc: JsPdfInstance, x: number, y: number, size: number) {
-  doc.setFillColor(0, 2, 110);
-  doc.setDrawColor(252, 205, 3);
-  doc.setLineWidth(0.45);
-  doc.roundedRect(x, y, size, size, 2.5, 2.5, 'FD');
-
-  doc.setFillColor(14, 165, 233);
-  doc.triangle(x + size * 0.56, y + 1.4, x + size - 1.4, y + 1.4, x + size - 1.4, y + size * 0.48, 'F');
-
-  doc.setDrawColor(252, 205, 3);
-  doc.setLineWidth(0.3);
-  doc.circle(x + size * 0.5, y + size * 0.52, size * 0.34, 'S');
-
-  doc.setDrawColor(252, 205, 3);
-  doc.setLineWidth(0.95);
-  const bx = x + size * 0.24;
-  const by = y + size * 0.68;
-  const tx = x + size * 0.76;
-  const midX = x + size * 0.5;
-  doc.line(bx, by, bx + size * 0.1, y + size * 0.36);
-  doc.line(bx + size * 0.1, y + size * 0.36, midX, y + size * 0.56);
-  doc.line(midX, y + size * 0.56, tx - size * 0.1, y + size * 0.36);
-  doc.line(tx - size * 0.1, y + size * 0.36, tx, by);
-
-  doc.setFillColor(255, 255, 255);
-  doc.triangle(
-    x + size * 0.66,
-    y + size * 0.28,
-    x + size * 0.82,
-    y + size * 0.2,
-    x + size * 0.74,
-    y + size * 0.36,
-    'F',
-  );
-}
-
 function drawSupportHeadsetBadge(doc: JsPdfInstance, cx: number, cy: number, r: number) {
   doc.setFillColor(254, 243, 199);
   doc.setDrawColor(245, 158, 11);
@@ -1423,6 +1418,10 @@ export async function downloadETicketPdf(
     preferPrint?: boolean;
   },
 ): Promise<void> {
+  if (booking.bookingType === 'hotel') {
+    const { downloadHotelVoucherPdf } = await import('./hotelVoucherPdf.ts');
+    return downloadHotelVoucherPdf(booking, settings, options);
+  }
   const vm = buildETicketViewModel(booking, settings, options);
   const isConfirmedTicket =
     vm.isReleased ||
@@ -1482,9 +1481,10 @@ export async function downloadETicketPdf(
   });
 
   try {
-  const [{ jsPDF }, carrierLogos] = await Promise.all([
+  const [{ jsPDF }, carrierLogos, mtiLogoAsset] = await Promise.all([
     import('jspdf'),
     preloadAirlineLogos(vm.legs.map((l) => l.airlineCode)),
+    loadMtiBrandLogoDataUrl(),
   ]);
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
@@ -1505,7 +1505,7 @@ export async function downloadETicketPdf(
   };
 
   // --- 1. Top 3-Column Agency Header ---
-  drawAgencyCrestLogo(doc, marginX, y, 16);
+  drawMtiBrandLogoInPdf(doc, marginX, y - 0.8, 27, 18, mtiLogoAsset, { align: 'left' });
 
   const centerX = pageWidth / 2;
   const centerMaxW = 82;
@@ -1997,6 +1997,13 @@ export async function downloadETicketPdf(
     const legAccent = legAccentPalette[legIdx % legAccentPalette.length];
 
     const carrierParts = [leg.airline, leg.flightNumber];
+    if (leg.operatingCarrierName) {
+      carrierParts.push(
+        leg.operatingFlightNumber
+          ? `Op. by ${leg.operatingCarrierName} (${leg.operatingFlightNumber})`
+          : `Op. by ${leg.operatingCarrierName}`,
+      );
+    }
     if (leg.aircraft) carrierParts.push(leg.aircraft);
     if (leg.cabin || leg.rbd) {
       carrierParts.push(leg.rbd ? `${leg.cabin || 'Cabin'} (${leg.rbd})` : String(leg.cabin));
@@ -2011,7 +2018,11 @@ export async function downloadETicketPdf(
     const originTitle = leg.originCity ? `${leg.originCity} (${leg.origin})` : leg.origin;
     const destTitle = leg.destinationCity ? `${leg.destinationCity} (${leg.destination})` : leg.destination;
     const depFormatted = formatSegmentDateTime(leg.departureTime, booking.checkInDate);
-    const arrFormatted = formatSegmentDateTime(leg.arrivalTime, booking.checkOutDate || booking.checkInDate);
+    const rawArrFormatted = formatSegmentDateTime(leg.arrivalTime, booking.checkOutDate || booking.checkInDate);
+    const arrFormatted =
+      leg.arrivalDayOffset && leg.arrivalDayOffset > 0
+        ? `${rawArrFormatted} (+${leg.arrivalDayOffset}d)`
+        : rawArrFormatted;
 
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.2);
@@ -2153,7 +2164,7 @@ export async function downloadETicketPdf(
     doc.circle(lineRight + 4.8, lineY, 1.15, 'F');
     drawPlaneGlyph(doc, lineRight + 1.8, lineY, 0.85, [0, 2, 110]);
 
-    const legTypeLabel = leg.isConnecting || vm.legs.length > 1 || leg.stops > 0 ? 'Connecting' : 'Non-Stop';
+    const legTypeLabel = leg.isConnecting || leg.stops > 0 ? 'Connecting' : 'Non-Stop';
     doc.setFillColor(224, 242, 254);
     doc.roundedRect(centerConnectorX - 11.5, innerY + 8.9, 23, 4.0, 1.2, 1.2, 'F');
     doc.setFont('helvetica', 'bold');

@@ -152,7 +152,7 @@ export function TopNav({
       <div className="sticky top-0 z-40">
         <div className="mti-colorful-top-ribbon" />
         <header className="mti-topbar-colorful border-b border-blue-200/70 shadow-[0_6px_22px_-8px_rgba(37,99,235,0.22)]">
-        <div className="max-w-[1280px] mx-auto px-3 sm:px-5 xl:px-6 h-16 flex items-center justify-between gap-2 lg:gap-3">
+        <div className="max-w-[1320px] mx-auto px-3 sm:px-5 xl:px-6 h-16 flex items-center justify-between gap-2 lg:gap-4">
           <button
             type="button"
             onClick={() => onNavigate('home', { serviceTab: 'flight' })}
@@ -162,7 +162,7 @@ export function TopNav({
             <MTILogo headerResponsive brandShortName={settings.brandShortName} />
           </button>
 
-          <nav className="hidden md:flex items-center gap-0.5 lg:gap-1 xl:gap-2 min-w-0" aria-label="Travel Services">
+          <nav className="hidden md:flex items-center gap-1 lg:gap-2 xl:gap-3 min-w-0" aria-label="Travel Services">
             {navTabs.map((tab) => {
               const active = isServiceActive(tab.id);
               return (
@@ -174,7 +174,7 @@ export function TopNav({
                     else if (tab.id === 'giftcard') onNavigate('giftcard');
                     else onNavigate('home', { serviceTab: tab.id });
                   }}
-                  className={`mti-option-card group flex items-center gap-1.5 xl:gap-2 px-2.5 lg:px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
+                  className={`mti-option-card group flex items-center gap-1.5 xl:gap-2 px-2.5 lg:px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer border ${
                     active
                       ? 'text-[#00026E] border-blue-400/75 bg-gradient-to-r from-blue-500/15 via-cyan-400/15 to-amber-300/22 shadow-xs'
                       : 'text-slate-700 border-transparent hover:border-blue-200/80 hover:text-[#00026E] hover:bg-gradient-to-r hover:from-blue-50/90 hover:to-amber-50/80'
@@ -187,71 +187,39 @@ export function TopNav({
             })}
           </nav>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 xl:gap-2.5 shrink-0">
-
-            <button
-              type="button"
-              onClick={() => setCurrency(currency === 'BDT' ? 'USD' : 'BDT')}
-              className="mti-option-card hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-blue-200/80 bg-gradient-to-r from-white via-blue-50/70 to-amber-50/70 text-xs font-bold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer"
-              title="Switch Currency"
-            >
-              <Globe2 className="h-3.5 w-3.5 text-blue-600" />
-              <span>{currency}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenChat}
-              aria-label="Live Support Chat"
-              className="mti-option-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-cyan-200/70 bg-gradient-to-r from-cyan-50/75 to-blue-50/75 text-xs font-bold text-[#00026E] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-            >
-              <MessageSquare className="h-4 w-4 text-cyan-700" />
-              <span className="hidden xl:inline">Chat</span>
-            </button>
-
+          <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
             {firebaseUser ? (
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('profile', { profileSection: 'wallet' })}
-                  className="mti-option-card hidden md:inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/80 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-900 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Main Balance & Advance Deposit"
-                >
-                  <Wallet className="h-3.5 w-3.5 text-emerald-600" />
-                  <span className="tabular-nums">{formatPrice(walletBalance)}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('profile', { profileSection: 'personal' })}
-                  className="mti-option-card inline-flex items-center gap-2 rounded-xl border border-blue-200/80 bg-gradient-to-r from-blue-50/90 via-indigo-50/80 to-amber-50/70 px-2.5 py-1 text-xs font-semibold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {userProfile?.avatarUrl && !avatarBroken ? (
-                    <img
-                      src={userProfile.avatarUrl}
-                      alt={userProfile.displayName || 'Profile'}
-                      onError={() => setAvatarBroken(true)}
-                      className="h-6 w-6 rounded-full object-cover ring-2 ring-[#FCCD03]/80 shrink-0"
-                    />
-                  ) : (
-                    <span className="h-6 min-w-6 px-1 rounded-full bg-gradient-to-r from-[#00026E] to-indigo-700 text-[#FCCD03] flex items-center justify-center text-[10px] font-bold">
-                      {avatarText}
-                    </span>
-                  )}
-                  <span className="hidden xl:inline max-w-[100px] truncate">
-                    {userProfile?.displayName || 'Account'}
+              <button
+                type="button"
+                onClick={() => onNavigate('profile', { profileSection: 'personal' })}
+                className="mti-option-card inline-flex items-center gap-2 rounded-xl border border-blue-200/80 bg-gradient-to-r from-blue-50/90 via-indigo-50/80 to-amber-50/70 px-2.5 py-1 text-xs font-semibold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {userProfile?.avatarUrl && !avatarBroken ? (
+                  <img
+                    src={userProfile.avatarUrl}
+                    alt={userProfile.displayName || 'Profile'}
+                    onError={() => setAvatarBroken(true)}
+                    className="h-6 w-6 rounded-full object-cover ring-2 ring-[#FCCD03]/80 shrink-0"
+                  />
+                ) : (
+                  <span className="h-6 min-w-6 px-1 rounded-full bg-gradient-to-r from-[#00026E] to-indigo-700 text-[#FCCD03] flex items-center justify-center text-[10px] font-bold">
+                    {avatarText}
                   </span>
-                  {isApprovedAgent && (
-                    <span className="hidden sm:inline-flex rounded-md bg-gradient-to-r from-amber-400 to-orange-400 px-1.5 py-0.5 text-[9px] font-extrabold text-[#00026E] uppercase">
-                      Agent
-                    </span>
-                  )}
-                  {isPendingAgent && (
-                    <span className="hidden sm:inline-flex rounded-md bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-800 uppercase">
-                      Pending
-                    </span>
-                  )}
-                </button>
-              </div>
+                )}
+                <span className="hidden lg:inline max-w-[116px] truncate">
+                  {userProfile?.displayName || 'Account'}
+                </span>
+                {isApprovedAgent && (
+                  <span className="hidden sm:inline-flex rounded-md bg-gradient-to-r from-amber-400 to-orange-400 px-1.5 py-0.5 text-[9px] font-extrabold text-[#00026E] uppercase">
+                    Agent
+                  </span>
+                )}
+                {isPendingAgent && (
+                  <span className="hidden sm:inline-flex rounded-md bg-amber-100 border border-amber-300 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-800 uppercase">
+                    Pending
+                  </span>
+                )}
+              </button>
             ) : (
               <div className="flex items-center gap-1.5">
                 <button
@@ -264,28 +232,30 @@ export function TopNav({
                 <button
                   type="button"
                   onClick={() => onOpenAuth('signup')}
-                  className="mti-btn-colorful hidden lg:inline-flex rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-orange-400 px-3.5 py-2 text-xs font-extrabold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
+                  className="mti-btn-colorful hidden sm:inline-flex rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-orange-400 px-3.5 py-2 text-xs font-extrabold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer shadow-sm"
                 >
                   Sign Up
                 </button>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => setDrawerOpen((v) => !v)}
-              className="mti-btn-colorful relative p-2 rounded-xl border border-blue-300/80 bg-gradient-to-br from-blue-50 via-cyan-50/90 to-amber-50/90 text-[#00026E] shadow-2xs transition-all cursor-pointer shrink-0"
-              aria-label="Open 3-dot menu"
-              title="Menu, Admin & Account Options"
-            >
-              {drawerOpen ? <X className="h-5 w-5" /> : <MoreVertical className="h-5 w-5 text-[#00026E]" />}
+            <div className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setDrawerOpen((v) => !v)}
+                className="mti-btn-colorful relative p-2 rounded-xl border border-blue-300/80 bg-gradient-to-br from-blue-50 via-cyan-50/90 to-amber-50/90 text-[#00026E] shadow-2xs transition-all cursor-pointer shrink-0"
+                aria-label="Open 3-dot menu"
+                title="Menu, Currency, Chat & Account Options"
+              >
+                {drawerOpen ? <X className="h-5 w-5" /> : <MoreVertical className="h-5 w-5 text-[#00026E]" />}
+              </button>
               {!drawerOpen && (isAdmin || isManager || isStaff) && (
                 <span
-                  className="absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-cyan-500 ring-2 ring-white mti-processing-dot"
+                  className="pointer-events-none absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-gradient-to-r from-indigo-600 to-cyan-500 ring-2 ring-white mti-processing-dot z-10"
                   aria-hidden="true"
                 />
               )}
-            </button>
+            </div>
           </div>
         </div>
         </header>
@@ -324,19 +294,44 @@ export function TopNav({
               >
                 <MTILogo brandShortName={settings.brandShortName} />
               </button>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2 sm:gap-2.5">
+                {firebaseUser && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen(false);
+                      onNavigate('profile', { profileSection: 'wallet' });
+                    }}
+                    className="mti-option-card hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-emerald-300/80 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 px-3 py-1.5 text-xs font-extrabold text-emerald-900 whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Main Balance & Advance Deposit"
+                  >
+                    <Wallet className="h-3.5 w-3.5 text-emerald-600" />
+                    <span className="tabular-nums">{formatPrice(walletBalance)}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    onOpenChat();
+                  }}
+                  className="mti-option-card inline-flex items-center gap-1.5 rounded-xl border border-cyan-200/80 bg-gradient-to-r from-cyan-50 to-blue-50 px-3 py-1.5 text-xs font-extrabold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <MessageSquare className="h-3.5 w-3.5 text-cyan-700" />
+                  <span>Support Chat</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => setCurrency(currency === 'BDT' ? 'USD' : 'BDT')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 text-xs font-bold text-[#00026E] cursor-pointer"
+                  className="mti-option-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-blue-200/80 bg-gradient-to-r from-white via-blue-50/80 to-amber-50/80 text-xs font-extrabold text-[#00026E] whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Globe2 className="h-3.5 w-3.5" />
+                  <Globe2 className="h-3.5 w-3.5 text-blue-600" />
                   <span>Currency: {currency}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setDrawerOpen(false)}
-                  className="p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                  className="p-2 rounded-xl border border-slate-200/80 text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
                   aria-label="Close menu"
                 >
                   <X className="h-5 w-5" />

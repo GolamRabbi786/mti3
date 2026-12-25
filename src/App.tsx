@@ -4,6 +4,7 @@
  */
 
 import React, { useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import { Clock, LogOut, RefreshCw, ShieldAlert } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
@@ -27,7 +28,13 @@ import { PdfActionOverlay } from './components/PdfActionOverlay.tsx';
 import { StaffPortal } from './components/StaffPortal.tsx';
 import { ensureGlobalAirportsLoaded } from './lib/iataDirectory.ts';
 import { buildMultiCityManualFlights, mapManualFlightToResult } from './lib/travelNormalizers.ts';
+import {
+  excludeDuffelAirwaysFlights,
+  flightMatchesCabinClass,
+  isDuffelAirwaysCarrier,
+} from './lib/businessLogic.ts';
 import { applyMotionMode, getMotionMode } from './components/BrandEmblems.tsx';
+import { PageLoadingSplash } from './components/PageLoadingSplash.tsx';
 import type {
   Booking,
   FlightFareOption,
@@ -45,6 +52,7 @@ function MTIAppShell() {
   }, []);
 
   const {
+    authReady,
     firebaseUser,
     userProfile,
     settings,
@@ -57,8 +65,17 @@ function MTIAppShell() {
     signOut,
     manualFlights,
   } = useAuth();
+  const [introReady, setIntroReady] = useState(false);
   const [checkingAgentApproval, setCheckingAgentApproval] = useState(false);
   const [agentCheckNote, setAgentCheckNote] = useState('');
+
+  React.useEffect(() => {
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const timer = window.setTimeout(() => setIntroReady(true), reduced ? 120 : 750);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   React.useEffect(() => {
     if (!firebaseUser || !isPendingAgent) return;
@@ -135,14 +152,18 @@ function MTIAppShell() {
         })),
       ].filter((leg) => leg.origin && leg.destination && leg.origin !== leg.destination && leg.departureDate);
 
-      const customMulti = buildMultiCityManualFlights({
-        manualFlights,
-        legs: allLegs,
-        cabinClass: flightParams.cabinClass,
-      });
+      const customMulti = excludeDuffelAirwaysFlights(
+        buildMultiCityManualFlights({
+          manualFlights: manualFlights.filter((mf) => !isDuffelAirwaysCarrier(mf.airlineCode, mf.airline)),
+          legs: allLegs,
+          cabinClass: flightParams.cabinClass,
+        }),
+      );
       const seen = new Set(customMulti.map((f) => `${f.flightNumber}_${f.departureTime}_multicity`));
-      const mergedApi = apiFlightResults.filter(
-        (f) => !seen.has(`${f.flightNumber}_${f.departureTime}_${f.tripType || 'multicity'}`),
+      const mergedApi = excludeDuffelAirwaysFlights(apiFlightResults).filter(
+        (f) =>
+          flightMatchesCabinClass(f, flightParams.cabinClass) &&
+          !seen.has(`${f.flightNumber}_${f.departureTime}_${f.tripType || 'multicity'}`),
       );
       return [...customMulti, ...mergedApi];
     }
@@ -156,27 +177,43 @@ function MTIAppShell() {
 
     const reverseManualFlights = isRoundWay
       ? manualFlights.filter(
-          (mf) => mf.active && mf.origin.toUpperCase() === d && mf.destination.toUpperCase() === o,
+          (mf) =>
+            mf.active &&
+            !isDuffelAirwaysCarrier(mf.airlineCode, mf.airline) &&
+            mf.origin.toUpperCase() === d &&
+            mf.destination.toUpperCase() === o &&
+            flightMatchesCabinClass({ cabinClass: mf.cabinClass }, flightParams.cabinClass),
         )
       : [];
 
-    const customMapped = manualFlights
-      .filter((mf) => mf.active && mf.origin.toUpperCase() === o && mf.destination.toUpperCase() === d)
-      .map((mf) => {
-        const pairedReturn = isRoundWay
-          ? reverseManualFlights.find((r) => r.airlineCode.toUpperCase() === mf.airlineCode.toUpperCase()) ??
-            reverseManualFlights[0]
-          : undefined;
-        return mapManualFlightToResult(mf, flightParams.departureDate, {
-          tripType: isRoundWay ? 'roundway' : 'oneway',
-          returnDate: isRoundWay ? effectiveReturnDate : undefined,
-          pairedReturn,
-        });
-      });
+    const customMapped = excludeDuffelAirwaysFlights(
+      manualFlights
+        .filter(
+          (mf) =>
+            mf.active &&
+            !isDuffelAirwaysCarrier(mf.airlineCode, mf.airline) &&
+            mf.origin.toUpperCase() === o &&
+            mf.destination.toUpperCase() === d &&
+            flightMatchesCabinClass({ cabinClass: mf.cabinClass }, flightParams.cabinClass),
+        )
+        .map((mf) => {
+          const pairedReturn = isRoundWay
+            ? reverseManualFlights.find((r) => r.airlineCode.toUpperCase() === mf.airlineCode.toUpperCase()) ??
+              reverseManualFlights[0]
+            : undefined;
+          return mapManualFlightToResult(mf, flightParams.departureDate, {
+            tripType: isRoundWay ? 'roundway' : 'oneway',
+            returnDate: isRoundWay ? effectiveReturnDate : undefined,
+            pairedReturn,
+          });
+        }),
+    );
 
     const seen = new Set(customMapped.map((f) => `${f.flightNumber}_${f.departureTime}_${f.tripType || 'oneway'}`));
-    const mergedApi = apiFlightResults.filter(
-      (f) => !seen.has(`${f.flightNumber}_${f.departureTime}_${f.tripType || 'oneway'}`),
+    const mergedApi = excludeDuffelAirwaysFlights(apiFlightResults).filter(
+      (f) =>
+        flightMatchesCabinClass(f, flightParams.cabinClass) &&
+        !seen.has(`${f.flightNumber}_${f.departureTime}_${f.tripType || 'oneway'}`),
     );
     return [...customMapped, ...mergedApi];
   }, [
@@ -308,7 +345,9 @@ function MTIAppShell() {
         origin: normalizedParams.origin,
         destination: normalizedParams.destination,
         departureDate: normalizedParams.departureDate,
-        adults: String(Math.max(1, normalizedParams.adults + normalizedParams.children)),
+        adults: String(Math.max(1, normalizedParams.adults)),
+        children: String(Math.max(0, normalizedParams.children)),
+        infants: String(Math.max(0, normalizedParams.infants)),
         cabinClass: normalizedParams.cabinClass,
         tripType: normalizedParams.tripType,
       });
@@ -334,7 +373,7 @@ function MTIAppShell() {
         setFlightEngineMeta(null);
         setFlightNote(String(data?.error || 'Unable to search flights.'));
       } else {
-        setApiFlightResults(Array.isArray(data.results) ? data.results : []);
+        setApiFlightResults(excludeDuffelAirwaysFlights(Array.isArray(data.results) ? data.results : []));
         setFlightLive(Boolean(data.live));
         setFlightEngineMeta(data.engineMeta ?? null);
         setFlightNote('');
@@ -387,8 +426,18 @@ function MTIAppShell() {
             ? 'tour'
             : homeServiceTab;
 
+  const showBootSplash = !authReady || !introReady;
+
   return (
     <div className="min-h-screen flex flex-col text-slate-900">
+      <AnimatePresence>
+        {showBootSplash && (
+          <PageLoadingSplash
+            companyName={settings.companyName}
+            brandShortName={settings.brandShortName}
+          />
+        )}
+      </AnimatePresence>
       <TopNav
         activeRoute={route}
         activeServiceTab={activeNavTab}
@@ -604,6 +653,7 @@ function MTIAppShell() {
               onReSearch={runHotelSearch}
               onSelectHotel={(h) => {
                 setSelectedHotel(h);
+                setSelectedRooms([]);
                 navigate('hotel_details');
               }}
               onOpenAuth={() => {
@@ -617,6 +667,8 @@ function MTIAppShell() {
             <HotelDetailsView
               hotel={selectedHotel}
               searchParams={hotelParams}
+              initialSelectedRooms={selectedRooms}
+              onUpdateHotel={(enriched) => setSelectedHotel(enriched)}
               onBack={() => navigate('hotels')}
               onProceedToCheckout={(h, rms) => {
                 setSelectedHotel(h);

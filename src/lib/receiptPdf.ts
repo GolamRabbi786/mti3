@@ -8,6 +8,8 @@ import {
 import { toPdfSafeText } from './eticketPdf.ts';
 import {
   deliverPdfDocument,
+  drawMtiBrandLogoInPdf,
+  loadMtiBrandLogoDataUrl,
   notifyPdfError,
   notifyPdfPreparing,
   type PdfPreviewData,
@@ -25,6 +27,7 @@ export interface DepositReceiptPdfInput {
   methodLabel: string;
   paymentRef: string;
   createdAtLabel: string;
+  pendingVerification?: boolean;
 }
 
 function pdfSafeMoney(
@@ -96,42 +99,6 @@ function drawSpectrumTopBar(doc: JsPdfInstance, width: number, y = 0, height = 3
     doc.setFillColor(rgb[0], rgb[1], rgb[2]);
     doc.rect(i * segW, y, segW + 0.4, height, 'F');
   });
-}
-
-function drawReceiptCrest(doc: JsPdfInstance, x: number, y: number, size: number) {
-  doc.setFillColor(0, 2, 110);
-  doc.setDrawColor(252, 205, 3);
-  doc.setLineWidth(0.5);
-  doc.roundedRect(x, y, size, size, 2.8, 2.8, 'FD');
-
-  doc.setFillColor(16, 185, 129);
-  doc.triangle(x + size * 0.56, y + 1.3, x + size - 1.3, y + 1.3, x + size - 1.3, y + size * 0.46, 'F');
-
-  doc.setDrawColor(56, 189, 248);
-  doc.setLineWidth(0.32);
-  doc.circle(x + size * 0.5, y + size * 0.52, size * 0.34, 'S');
-
-  doc.setDrawColor(252, 205, 3);
-  doc.setLineWidth(0.95);
-  const bx = x + size * 0.24;
-  const by = y + size * 0.68;
-  const tx = x + size * 0.76;
-  const midX = x + size * 0.5;
-  doc.line(bx, by, bx + size * 0.1, y + size * 0.36);
-  doc.line(bx + size * 0.1, y + size * 0.36, midX, y + size * 0.56);
-  doc.line(midX, y + size * 0.56, tx - size * 0.1, y + size * 0.36);
-  doc.line(tx - size * 0.1, y + size * 0.36, tx, by);
-
-  doc.setFillColor(255, 255, 255);
-  doc.triangle(
-    x + size * 0.66,
-    y + size * 0.27,
-    x + size * 0.83,
-    y + size * 0.19,
-    x + size * 0.75,
-    y + size * 0.36,
-    'F',
-  );
 }
 
 function drawCircularSettlementStamp(
@@ -265,7 +232,10 @@ export async function downloadPaymentReceiptPdf(
   });
 
   try {
-  const { jsPDF } = await import('jspdf');
+  const [{ jsPDF }, mtiLogoAsset] = await Promise.all([
+    import('jspdf'),
+    loadMtiBrandLogoDataUrl(),
+  ]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -284,7 +254,11 @@ export async function downloadPaymentReceiptPdf(
   const agencyEmail = settings.supportEmail || 'info@malihatravels.com';
 
   const receiptNo = `RCPT-${booking.bookingRef}`;
-  const trxRef = extractPaymentTransactionRef(booking.notes) || booking.walletTxId?.toUpperCase() || `GW-${booking.bookingRef}`;
+  const trxRef =
+    booking.paymentTrxId?.trim().toUpperCase() ||
+    extractPaymentTransactionRef(booking.notes) ||
+    booking.walletTxId?.toUpperCase() ||
+    `GW-${booking.bookingRef}`;
   const ticketInfo = getCustomerTicketDisplay(booking);
   const afterSales = getTicketServiceSummaryMeta(booking);
   const isWalletPayment =
@@ -309,6 +283,12 @@ export async function downloadPaymentReceiptPdf(
             : 'emerald'
           : 'amber';
 
+  const isProcessingProof =
+    booking.paymentStatus !== 'paid' &&
+    booking.paymentStatus !== 'refunded' &&
+    booking.status !== 'cancelled' &&
+    booking.paymentVerificationStatus === 'processing';
+
   const stampTitle =
     booking.paymentStatus === 'refunded'
       ? 'REFUND CREDITED'
@@ -318,7 +298,9 @@ export async function downloadPaymentReceiptPdf(
           ? isWalletPayment
             ? 'WALLET SETTLED'
             : 'PAID & SETTLED'
-          : 'PAYMENT PENDING';
+          : isProcessingProof
+            ? 'PROCESSING REVIEW'
+            : 'PAYMENT PENDING';
 
   const stampSub =
     booking.paymentStatus === 'paid'
@@ -327,16 +309,18 @@ export async function downloadPaymentReceiptPdf(
         : 'GATEWAY VERIFIED'
       : booking.paymentStatus === 'refunded'
         ? 'FUNDS RETURNED'
-        : 'AWAITING PAY';
+        : isProcessingProof
+          ? 'DESK VERIFYING'
+          : 'AWAITING PAY';
 
   // Top Spectrum Ribbon
   drawSpectrumTopBar(doc, pageWidth, 0, 3.4);
   let y = 8.5;
 
-  // 1. Masthead Row: Crest + Agency Left, Receipt Reference Pill Right
-  drawReceiptCrest(doc, marginX, y, 15.5);
+  // 1. Masthead Row: MTI Brand Logo + Agency Left, Receipt Reference Pill Right
+  drawMtiBrandLogoInPdf(doc, marginX, y - 0.3, 25.5, 17, mtiLogoAsset, { align: 'left' });
 
-  const infoX = marginX + 18.5;
+  const infoX = marginX + 28.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.2);
   doc.setTextColor(0, 2, 110);
@@ -607,9 +591,14 @@ export async function downloadPaymentReceiptPdf(
   ];
 
   if ((booking.discountAmount ?? 0) > 0) {
+    const isAgentDisc = /AGENT-/i.test(booking.promoCode || '');
     ledgerRows.push({
-      label: `Promotional / VIP Instant Discount${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
-      tag: 'Savings',
+      label: isAgentDisc
+        ? booking.promoCode?.includes('+')
+          ? `Agent & Promo Discount (${booking.promoCode})`
+          : `Agent Net Discount on Base (${booking.promoCode})`
+        : `Promotional / VIP Instant Discount${booking.promoCode ? ` (${booking.promoCode})` : ''}`,
+      tag: isAgentDisc ? 'Agent Net' : 'Savings',
       amount: `- ${fmt(booking.discountAmount ?? 0)}`,
       tone: 'discount',
     });
@@ -888,7 +877,10 @@ export async function downloadDepositReceiptPdf(
   });
 
   try {
-  const { jsPDF } = await import('jspdf');
+  const [{ jsPDF }, mtiLogoAsset] = await Promise.all([
+    import('jspdf'),
+    loadMtiBrandLogoDataUrl(),
+  ]);
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -910,8 +902,8 @@ export async function downloadDepositReceiptPdf(
   drawSpectrumTopBar(doc, pageWidth, 0, 3.4);
   let y = 8.5;
 
-  drawReceiptCrest(doc, marginX, y, 15.5);
-  const infoX = marginX + 18.5;
+  drawMtiBrandLogoInPdf(doc, marginX, y - 0.3, 25.5, 17, mtiLogoAsset, { align: 'left' });
+  const infoX = marginX + 28.5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.2);
   doc.setTextColor(0, 2, 110);
@@ -946,9 +938,14 @@ export async function downloadDepositReceiptPdf(
 
   y += 21.5;
 
+  const isPendingDeposit = Boolean(deposit.pendingVerification);
   // Hero Deposit Banner
   const heroH = 34;
-  doc.setFillColor(6, 78, 59);
+  if (isPendingDeposit) {
+    doc.setFillColor(120, 53, 15);
+  } else {
+    doc.setFillColor(6, 78, 59);
+  }
   doc.roundedRect(marginX, y, contentWidth, heroH, 3.0, 3.0, 'F');
   doc.setFillColor(0, 2, 110);
   doc.triangle(marginX + contentWidth * 0.45, y, marginX + contentWidth, y, marginX + contentWidth, y + heroH, 'F');
@@ -958,18 +955,27 @@ export async function downloadDepositReceiptPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.4);
   doc.setTextColor(252, 205, 3);
-  safeText(doc, `${agencyShort} MAIN BALANCE ADVANCE DEPOSIT CREDITED`, marginX + 6, y + 7.2);
+  safeText(
+    doc,
+    isPendingDeposit
+      ? `${agencyShort} ADVANCE DEPOSIT SUBMITTED FOR DESK VERIFICATION`
+      : `${agencyShort} MAIN BALANCE ADVANCE DEPOSIT CREDITED`,
+    marginX + 6,
+    y + 7.2,
+  );
 
   doc.setFontSize(18);
   doc.setTextColor(255, 255, 255);
-  safeText(doc, `+ ${fmt(deposit.amountUsd)}`, marginX + 6, y + 16.2);
+  safeText(doc, isPendingDeposit ? `${fmt(deposit.amountUsd)} (PENDING)` : `+ ${fmt(deposit.amountUsd)}`, marginX + 6, y + 16.2);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.0);
   doc.setTextColor(209, 250, 229);
   safeText(
     doc,
-    `Credited via ${deposit.methodLabel} | Reference: ${deposit.paymentRef}`,
+    isPendingDeposit
+      ? `Submitted via ${deposit.methodLabel} | TrxID: ${deposit.paymentRef}`
+      : `Credited via ${deposit.methodLabel} | Reference: ${deposit.paymentRef}`,
     marginX + 6,
     y + 23.0,
   );
@@ -978,9 +984,9 @@ export async function downloadDepositReceiptPdf(
     doc,
     pageWidth - marginX - 21,
     y + heroH / 2 - 0.5,
-    'DEPOSIT CREDITED',
-    'MAIN BALANCE',
-    'emerald',
+    isPendingDeposit ? 'PROCESSING' : 'DEPOSIT CREDITED',
+    isPendingDeposit ? 'ADMIN / MANAGER' : 'MAIN BALANCE',
+    isPendingDeposit ? 'amber' : 'emerald',
   );
 
   y += heroH + 6.5;
@@ -988,11 +994,17 @@ export async function downloadDepositReceiptPdf(
   // 3 Balance Metric Cards
   const gap = 4.0;
   const cardW = (contentWidth - gap * 2) / 3;
-  const metricCards = [
-    { label: 'PREVIOUS BALANCE', value: fmt(deposit.balanceBefore), bg: [248, 250, 252], border: [203, 213, 225], text: [51, 65, 85] },
-    { label: 'DEPOSIT CREDITED', value: `+ ${fmt(deposit.amountUsd)}`, bg: [236, 253, 245], border: [16, 185, 129], text: [6, 95, 70] },
-    { label: 'NEW MAIN BALANCE', value: fmt(deposit.balanceAfter), bg: [238, 242, 255], border: [0, 2, 110], text: [0, 2, 110] },
-  ];
+  const metricCards = isPendingDeposit
+    ? [
+        { label: 'CURRENT BALANCE', value: fmt(deposit.balanceBefore), bg: [248, 250, 252], border: [203, 213, 225], text: [51, 65, 85] },
+        { label: 'SUBMITTED DEPOSIT', value: fmt(deposit.amountUsd), bg: [255, 251, 235], border: [245, 158, 11], text: [146, 64, 14] },
+        { label: 'AFTER CONFIRMATION', value: fmt(deposit.balanceBefore + deposit.amountUsd), bg: [238, 242, 255], border: [0, 2, 110], text: [0, 2, 110] },
+      ]
+    : [
+        { label: 'PREVIOUS BALANCE', value: fmt(deposit.balanceBefore), bg: [248, 250, 252], border: [203, 213, 225], text: [51, 65, 85] },
+        { label: 'DEPOSIT CREDITED', value: `+ ${fmt(deposit.amountUsd)}`, bg: [236, 253, 245], border: [16, 185, 129], text: [6, 95, 70] },
+        { label: 'NEW MAIN BALANCE', value: fmt(deposit.balanceAfter), bg: [238, 242, 255], border: [0, 2, 110], text: [0, 2, 110] },
+      ];
 
   metricCards.forEach((mc, idx) => {
     const cx = marginX + idx * (cardW + gap);
@@ -1082,9 +1094,9 @@ export async function downloadDepositReceiptPdf(
   const depositPreview: PdfPreviewData = {
     title: depTitle,
     subtitle: `Main Balance Advance Deposit · ${deposit.methodLabel}`,
-    badge: 'DEPOSIT CREDITED',
-    amountLabel: 'Deposited Amount',
-    amountValue: `+ ${fmt(deposit.amountUsd)}`,
+    badge: isPendingDeposit ? 'PROCESSING REVIEW' : 'DEPOSIT CREDITED',
+    amountLabel: isPendingDeposit ? 'Submitted Deposit' : 'Deposited Amount',
+    amountValue: isPendingDeposit ? `${fmt(deposit.amountUsd)} (Pending)` : `+ ${fmt(deposit.amountUsd)}`,
     fields: [
       { label: 'Receipt Number', value: receiptNo },
       { label: 'Wallet Tx ID', value: deposit.txId.toUpperCase() },
@@ -1092,16 +1104,23 @@ export async function downloadDepositReceiptPdf(
       { label: 'Account Email', value: payer?.email || 'Registered Member' },
       { label: 'Payment Channel', value: deposit.methodLabel },
       { label: 'Gateway Reference', value: deposit.paymentRef },
-      { label: 'Previous Balance', value: fmt(deposit.balanceBefore) },
-      { label: 'New Main Balance', value: fmt(deposit.balanceAfter) },
+      { label: 'Current Balance', value: fmt(deposit.balanceBefore) },
+      {
+        label: isPendingDeposit ? 'Status' : 'New Main Balance',
+        value: isPendingDeposit ? 'Awaiting Admin/Manager Confirmation' : fmt(deposit.balanceAfter),
+      },
     ],
-    footerNote: 'Credited to MTI Main Balance · Available immediately for booking checkout',
+    footerNote: isPendingDeposit
+      ? 'Held in Processing · Balance will be added after Admin or Operations Manager confirms TrxID & slip.'
+      : 'Credited to MTI Main Balance · Available immediately for booking checkout',
   };
 
   await deliverPdfDocument(doc, {
     fileName: safeFile,
     title: depTitle,
-    subtitle: `Credited +${fmt(deposit.amountUsd)} via ${deposit.methodLabel}`,
+    subtitle: isPendingDeposit
+      ? `Pending Verification (${fmt(deposit.amountUsd)}) via ${deposit.methodLabel}`
+      : `Credited +${fmt(deposit.amountUsd)} via ${deposit.methodLabel}`,
     kind: 'deposit',
     preferPrint: payer?.preferPrint,
     preview: depositPreview,

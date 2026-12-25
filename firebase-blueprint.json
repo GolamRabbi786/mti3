@@ -150,7 +150,7 @@
         "travelersCount": { "type": "integer" },
         "passengers": {
           "type": "array",
-          "description": "Bounded list (max 20) of passenger identity and passport manifest details."
+          "description": "Bounded list (max 20) of passenger identity, passport manifest, and optional per-passenger E-Ticket number."
         },
         "baseAmount": { "type": "number" },
         "markupAmount": { "type": "number" },
@@ -162,7 +162,7 @@
         "externalRef": { "type": "string", "maxLength": 120 },
         "reservationPnr": { "type": "string", "maxLength": 40 },
         "airlinePnr": { "type": "string", "maxLength": 40 },
-        "ticketNumber": { "type": "string", "maxLength": 120 },
+        "ticketNumber": { "type": "string", "maxLength": 400 },
         "airlineManageUrl": { "type": "string", "maxLength": 500 },
         "airlineTicketUrl": { "type": "string", "maxLength": 500 },
         "ticketDeliveryStatus": { "type": "string", "enum": ["pending", "issued", "delivered"] },

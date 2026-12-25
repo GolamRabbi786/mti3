@@ -2,63 +2,99 @@ import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Accessibility,
+  Armchair,
   ArrowLeftRight,
   Award,
+  Baby,
+  BadgePercent,
+  BarChart3,
   Bookmark,
   Briefcase,
+  Building2,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock,
   Compass,
   Cpu,
   CreditCard,
+  EarOff,
+  ExternalLink,
   Eye,
   EyeOff,
   Globe,
+  HeartHandshake,
   Info,
   Layers,
+  Leaf,
   Luggage,
   Mail,
   MapPin,
   MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Phone,
   Plane,
+  PlugZap,
   Plus,
   Radio,
+  RefreshCw,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Stethoscope,
+  Table2,
   Tag,
   Trash2,
+  TrendingDown,
   Users,
   Wallet,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { buildChannelFaresForFlight } from '../lib/apihiver.ts';
 import {
+  buildExploreDateOffsets,
+  buildFlexibleDateStrip,
+  CABIN_CLASS_DISPLAY_META,
   calculateAgentFlightFare,
-  calculateBookingPricing,
+  calculateFlightGroupFare,
   calculatePromoDiscount,
   canViewAgentFlightPrices,
+  flightMatchesCabinClass,
+  isDuffelAirwaysFlight,
+  formatTravelerBreakdownLabel,
+  formatTravelerFullSummary,
   formatUserFacingError,
   generateBookingRef,
+  getFlightPriceForCabinAndChannel,
+  getGdsClassesForCabin,
+  normalizeCabinCode,
+  resolveEffectiveAgentDiscountPercent,
+  sortFlightsByMode,
   validateBookingInput,
   WALLET_PAYMENT_LABEL,
 } from '../lib/businessLogic.ts';
 import { fetchUserTravelers, payBookingWithMainBalance } from '../lib/firestoreService.ts';
 import { buildFlightItineraryMeta } from '../lib/eticketPdf.ts';
+import { computeArrivalDayOffset, formatOfferExpiryLabel } from '../lib/duffel.ts';
 import { formatFlightDistance, resolveFlightSegmentDistance } from '../lib/iataDirectory.ts';
 import { formatDurationMinutes } from '../lib/travelNormalizers.ts';
 import type {
   Booking,
   BookingPassenger,
+  FlightCabinAmenities,
   FlightChannelFare,
   FlightFareOption,
   FlightResult,
+  FlightRuleCondition,
   FlightScope,
   GdsBookingClassAvailability,
   GdsChannelKey,
@@ -72,6 +108,7 @@ import { AviationLoader, InlineSpinner } from './BrandEmblems.tsx';
 import {
   buildInitialPassengerList,
   PassengerManifestForm,
+  resizePassengerList,
   validatePassengerManifest,
 } from './PassengerManifestForm.tsx';
 import { FlightLocationCombobox, TravelDatePicker } from './SearchControls.tsx';
@@ -85,6 +122,74 @@ function resolveFlightScope(f: FlightResult): FlightScope {
     DOMESTIC_AIRPORT_CODES.has(f.destination.toUpperCase())
     ? 'domestic'
     : 'international';
+}
+
+function formatRuleConditionBadge(
+  label: string,
+  cond: FlightRuleCondition | undefined,
+  fallbackAllowed: boolean,
+  formatPriceFn: (amount: number, currency?: string) => string,
+  defaultCurrency = 'USD',
+): { allowed: boolean; text: string; toneClass: string } {
+  if (cond) {
+    if (!cond.allowed) {
+      return { allowed: false, text: `${label}: Not permitted`, toneClass: 'text-slate-600' };
+    }
+    if (typeof cond.penaltyAmount === 'number' && cond.penaltyAmount > 0) {
+      return {
+        allowed: true,
+        text: `${label}: ${formatPriceFn(cond.penaltyAmount, cond.penaltyCurrency || defaultCurrency)} fee`,
+        toneClass: 'text-amber-800',
+      };
+    }
+    if (cond.penaltyAmount === 0) {
+      return { allowed: true, text: `${label}: Free`, toneClass: 'text-emerald-700' };
+    }
+    return { allowed: true, text: cond.note || `${label}: Allowed`, toneClass: 'text-emerald-700' };
+  }
+  if (fallbackAllowed) {
+    return { allowed: true, text: `${label}: Fee applies`, toneClass: 'text-emerald-700' };
+  }
+  return { allowed: false, text: `${label}: Not permitted`, toneClass: 'text-slate-600' };
+}
+
+function formatAmenitiesList(amenities?: FlightCabinAmenities): string[] {
+  if (!amenities) return [];
+  const items: string[] = [];
+  if (amenities.wifiAvailable === true) {
+    items.push(amenities.wifiCost === 'free' ? 'Free Wi-Fi' : amenities.wifiCost === 'paid' ? 'Paid Wi-Fi' : 'Wi-Fi');
+  } else if (amenities.wifiAvailable === false) {
+    items.push('No Wi-Fi');
+  }
+  if (amenities.powerAvailable === true) {
+    items.push('In-seat power');
+  }
+  if (amenities.seatPitch) {
+    items.push(`${amenities.seatPitch}″ pitch`);
+  } else if (amenities.seatLegroom) {
+    items.push(`${amenities.seatLegroom} legroom`);
+  }
+  if (amenities.seatType) {
+    items.push(amenities.seatType);
+  }
+  return items;
+}
+
+function getSafeHttpsHref(url?: string): string | undefined {
+  if (!url || typeof url !== 'string') return undefined;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('https://')) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' ? parsed.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveDayOffset(dep?: string, arr?: string, preset?: number): number {
+  if (typeof preset === 'number' && preset > 0) return preset;
+  return computeArrivalDayOffset(dep, arr);
 }
 
 function resolveLegDistanceKm(item: {
@@ -297,7 +402,7 @@ export function FlightResultsView({
   onSelectFare,
   onOpenAuth,
 }: FlightResultsViewProps) {
-  const { firebaseUser, userProfile, userRole, promotions, settings, formatPrice, savedItems, toggleSavedItem } = useAuth();
+  const { firebaseUser, userProfile, userRole, promotions, settings, currency, formatPrice, savedItems, toggleSavedItem } = useAuth();
   const agentPricingEligible = canViewAgentFlightPrices(userProfile, userRole, settings);
   const [showAgentPrice, setShowAgentPrice] = useState(true);
   const [sortBy, setSortBy] = useState<'cheapest' | 'fastest'>('cheapest');
@@ -312,12 +417,28 @@ export function FlightResultsView({
   const [selectedTierIdByFlight, setSelectedTierIdByFlight] = useState<Record<string, string>>({});
   const [channelFilter, setChannelFilter] = useState<'all' | GdsChannelKey>('all');
   const [showChannelGuide, setShowChannelGuide] = useState(false);
+  const [showFilters, setShowFilters] = useState(true);
+  const [showAdvancedByFlight, setShowAdvancedByFlight] = useState<Record<string, boolean>>({});
   const [drawerFlight, setDrawerFlight] = useState<FlightResult | null>(null);
   const [drawerTab, setDrawerTab] = useState<'itinerary' | 'seats' | 'baggage' | 'breakdown'>('itinerary');
   const [showScheduleList, setShowScheduleList] = useState(false);
   const [showSeatAnalysis, setShowSeatAnalysis] = useState(false);
   const [fareDetailModal, setFareDetailModal] = useState<{ flight: FlightResult; fare: FlightFareOption; tab: 'baggage' | 'policies' | 'breakdown' } | null>(null);
   const [exploreFaresModal, setExploreFaresModal] = useState<'table' | 'graph' | null>(null);
+  const [exploreRangeDays, setExploreRangeDays] = useState<30 | 60>(30);
+  const exploreGraphScrollRef = useRef<HTMLDivElement>(null);
+
+  const activeCabinCode = normalizeCabinCode(searchParams.cabinClass);
+  const activeCabinMeta = CABIN_CLASS_DISPLAY_META[activeCabinCode];
+  const preferredChannelKey: GdsChannelKey | undefined = channelFilter !== 'all' ? channelFilter : undefined;
+
+  const cabinMatchedResults = useMemo(
+    () =>
+      results.filter(
+        (f) => !isDuffelAirwaysFlight(f) && flightMatchesCabinClass(f, activeCabinCode),
+      ),
+    [results, activeCabinCode],
+  );
 
   React.useEffect(() => {
     if (!drawerFlight) return;
@@ -377,7 +498,7 @@ export function FlightResultsView({
   };
 
   const getSortedGdsClasses = (flight: FlightResult): GdsBookingClassAvailability[] => {
-    const classes = flight.gdsClasses ?? [];
+    const classes = getGdsClassesForCabin(flight, activeCabinCode);
     if (classes.length === 0) return [];
     if (settings.gdsDefaultSortOrder === 'cabin_order') {
       const rank: Record<string, number> = { ECO: 0, PEC: 1, BUS: 2, FST: 3 };
@@ -416,6 +537,8 @@ export function FlightResultsView({
       : [{ origin: searchParams.destination, destination: searchParams.origin === 'DXB' ? 'LHR' : 'DXB', departureDate: addDaysIsoLocal(searchParams.departureDate, 3) }],
   );
   const [quickAdults, setQuickAdults] = useState(searchParams.adults);
+  const [quickChildren, setQuickChildren] = useState(searchParams.children || 0);
+  const [quickInfants, setQuickInfants] = useState(Math.min(searchParams.adults, searchParams.infants || 0));
   const [quickCabin, setQuickCabin] = useState(searchParams.cabinClass);
   const [quickTravelerOpen, setQuickTravelerOpen] = useState(false);
   const quickTravelerAnchorRef = useRef<HTMLDivElement>(null);
@@ -432,12 +555,14 @@ export function FlightResultsView({
         : [{ origin: searchParams.destination, destination: searchParams.origin === 'DXB' ? 'LHR' : 'DXB', departureDate: addDaysIsoLocal(searchParams.departureDate, 3) }],
     );
     setQuickAdults(searchParams.adults);
+    setQuickChildren(searchParams.children || 0);
+    setQuickInfants(Math.min(searchParams.adults, searchParams.infants || 0));
     setQuickCabin(searchParams.cabinClass);
   }, [searchParams]);
 
   const airlineEntries = useMemo(() => {
     const map = new Map<string, { code: string; count: number }>();
-    for (const r of results) {
+    for (const r of cabinMatchedResults) {
       const existing = map.get(r.airline);
       if (existing) {
         existing.count += 1;
@@ -446,19 +571,19 @@ export function FlightResultsView({
       }
     }
     return Array.from(map.entries()).map(([name, meta]) => ({ name, code: meta.code, count: meta.count }));
-  }, [results]);
+  }, [cabinMatchedResults]);
 
   const stopCountsAll = useMemo(() => {
     let direct = 0;
     let oneStop = 0;
     let twoPlus = 0;
-    for (const f of results) {
+    for (const f of cabinMatchedResults) {
       if (f.stops === 0) direct += 1;
       else if (f.stops === 1) oneStop += 1;
       else twoPlus += 1;
     }
     return { direct, oneStop, twoPlus };
-  }, [results]);
+  }, [cabinMatchedResults]);
 
   const airlineAnalysis = useMemo(() => {
     const map = new Map<
@@ -479,7 +604,7 @@ export function FlightResultsView({
       }
     >();
 
-    for (const f of results) {
+    for (const f of cabinMatchedResults) {
       let row = map.get(f.airline);
       if (!row) {
         row = {
@@ -489,7 +614,7 @@ export function FlightResultsView({
           directCount: 0,
           oneStopCount: 0,
           twoStopCount: 0,
-          lowestFare: f.basePrice,
+          lowestFare: getFlightPriceForCabinAndChannel(f, activeCabinCode, preferredChannelKey),
           ecoSeats: 0,
           pecSeats: 0,
           busSeats: 0,
@@ -503,10 +628,7 @@ export function FlightResultsView({
       if (f.stops === 0) row.directCount += 1;
       else if (f.stops === 1) row.oneStopCount += 1;
       else row.twoStopCount += 1;
-      const flightMinFare = Math.min(
-        f.basePrice,
-        ...(f.gdsClasses ?? []).map((g) => g.totalPrice),
-      );
+      const flightMinFare = getFlightPriceForCabinAndChannel(f, activeCabinCode, preferredChannelKey);
       if (flightMinFare < row.lowestFare) row.lowestFare = flightMinFare;
 
       if (f.seatBreakdown && f.seatBreakdown.length > 0) {
@@ -529,62 +651,78 @@ export function FlightResultsView({
     }
 
     return Array.from(map.values()).sort((a, b) => a.lowestFare - b.lowestFare);
-  }, [results]);
+  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey]);
 
   const lowestFare = useMemo(() => {
-    if (results.length === 0) return 41;
+    if (cabinMatchedResults.length === 0) return 41;
     return Math.min(
-      ...results.map((r) =>
-        Math.min(
-          r.basePrice,
-          ...(r.gdsClasses ?? []).map((g) => g.totalPrice),
-          ...(r.channelFares ?? []).map((c) => c.totalPrice),
-        ),
-      ),
+      ...cabinMatchedResults.map((r) => getFlightPriceForCabinAndChannel(r, activeCabinCode, preferredChannelKey)),
     );
-  }, [results]);
+  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey]);
 
   const sliderMaxPrice = useMemo(() => {
-    if (results.length === 0) return 2500;
+    if (cabinMatchedResults.length === 0) return 2500;
     const peak = Math.max(
-      ...results.map((r) =>
-        Math.max(r.basePrice, ...(r.gdsClasses ?? []).map((g) => g.totalPrice)),
-      ),
+      ...cabinMatchedResults.map((r) => {
+        const gdsPrices = getGdsClassesForCabin(r, activeCabinCode).map((g) => g.totalPrice);
+        return Math.max(
+          getFlightPriceForCabinAndChannel(r, activeCabinCode, preferredChannelKey),
+          r.basePrice,
+          ...gdsPrices,
+        );
+      }),
     );
     return Math.max(2500, Math.ceil(peak / 100) * 100);
-  }, [results]);
+  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey]);
 
   React.useEffect(() => {
     setMaxPriceLimit(sliderMaxPrice);
   }, [sliderMaxPrice]);
 
-  // 7-day lowest fare strip around departureDate
-  const dateStrip = useMemo(() => {
-    const baseMs = Date.parse(searchParams.departureDate) || Date.now();
-    return [-2, -1, 0, 1, 2, 3, 4].map((offset) => {
-      const d = new Date(baseMs + offset * 86400000);
-      const iso = d.toISOString().slice(0, 10);
-      const label = d.toLocaleDateString('en-US', { day: '2-digit', month: 'short' });
-      const variance = offset === 0 ? 1 : 1 + ((Math.abs(offset) * 7) % 15) / 100;
-      return { iso, label, price: Math.round(lowestFare * variance * 100) / 100 };
-    });
-  }, [searchParams.departureDate, lowestFare]);
+  // Animated 7-day lowest fare strip around departureDate (cabin-scoped & deterministic)
+  const dateStrip = useMemo(
+    () => buildFlexibleDateStrip(searchParams.departureDate, lowestFare, activeCabinCode),
+    [searchParams.departureDate, lowestFare, activeCabinCode],
+  );
 
-  const filteredResults = useMemo(() => {
-    const getEffectiveLowest = (f: FlightResult) =>
-      Math.min(
-        f.basePrice,
-        ...(f.gdsClasses ?? []).map((g) => g.totalPrice),
-        ...(f.channelFares ?? []).map((c) => c.totalPrice),
-      );
+  // Full scrollable forward date list for Explore Fares modal (from 3 days before through 30 or 60 days after)
+  const exploreDateOptions = useMemo(
+    () =>
+      buildFlexibleDateStrip(
+        searchParams.departureDate,
+        lowestFare,
+        activeCabinCode,
+        buildExploreDateOffsets(exploreRangeDays, 3),
+      ),
+    [searchParams.departureDate, lowestFare, activeCabinCode, exploreRangeDays],
+  );
 
-    const list = results.filter((f) => {
+  const exploreStats = useMemo(() => {
+    if (exploreDateOptions.length === 0) return null;
+    let minItem = exploreDateOptions[0];
+    let maxItem = exploreDateOptions[0];
+    for (const item of exploreDateOptions) {
+      if (item.price < minItem.price) minItem = item;
+      if (item.price > maxItem.price) maxItem = item;
+    }
+    const selectedItem = exploreDateOptions.find((d) => d.isSelected) ?? exploreDateOptions[0];
+    return {
+      minItem,
+      maxItem,
+      selectedItem,
+      totalCount: exploreDateOptions.length,
+    };
+  }, [exploreDateOptions]);
+
+  const preSortFiltered = useMemo(() => {
+    return cabinMatchedResults.filter((f) => {
       if (scopeFilter !== 'all' && resolveFlightScope(f) !== scopeFilter) return false;
       if (selectedAirlines.length > 0 && !selectedAirlines.includes(f.airline)) return false;
       if (stopsFilter === 'nonstop' && f.stops !== 0) return false;
       if (stopsFilter === '1stop' && f.stops !== 1) return false;
       if (stopsFilter === '2stop' && f.stops < 2) return false;
-      if (getEffectiveLowest(f) > maxPriceLimit) return false;
+      const effectivePrice = getFlightPriceForCabinAndChannel(f, activeCabinCode, preferredChannelKey);
+      if (effectivePrice > maxPriceLimit) return false;
       if (timeSlot !== 'all') {
         const hourMatch = f.departureTime.match(/(\d{1,2}):\d{2}/);
         const hour = hourMatch ? Number(hourMatch[1]) : 12;
@@ -594,12 +732,38 @@ export function FlightResultsView({
       }
       return true;
     });
-    return list.sort((a, b) =>
-      sortBy === 'fastest'
-        ? a.durationMinutes - b.durationMinutes
-        : getEffectiveLowest(a) - getEffectiveLowest(b),
-    );
-  }, [results, scopeFilter, selectedAirlines, stopsFilter, maxPriceLimit, timeSlot, sortBy]);
+  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey, scopeFilter, selectedAirlines, stopsFilter, maxPriceLimit, timeSlot]);
+
+  const filteredResults = useMemo(
+    () => sortFlightsByMode(preSortFiltered, sortBy, activeCabinCode, preferredChannelKey),
+    [preSortFiltered, sortBy, activeCabinCode, preferredChannelKey],
+  );
+
+  const sortSummary = useMemo(() => {
+    if (preSortFiltered.length === 0) return null;
+    const byCheapest = sortFlightsByMode(preSortFiltered, 'cheapest', activeCabinCode, preferredChannelKey);
+    const byFastest = sortFlightsByMode(preSortFiltered, 'fastest', activeCabinCode, preferredChannelKey);
+    const cTop = byCheapest[0];
+    const fTop = byFastest[0];
+    return {
+      cheapestId: cTop.id,
+      cheapestPrice: getFlightPriceForCabinAndChannel(cTop, activeCabinCode, preferredChannelKey),
+      cheapestDuration: cTop.durationMinutes,
+      fastestId: fTop.id,
+      fastestPrice: getFlightPriceForCabinAndChannel(fTop, activeCabinCode, preferredChannelKey),
+      fastestDuration: fTop.durationMinutes,
+    };
+  }, [preSortFiltered, activeCabinCode, preferredChannelKey]);
+
+  const activeFilterCount = useMemo(() => {
+    let count = 0;
+    if (scopeFilter !== 'all') count += 1;
+    if (selectedAirlines.length > 0) count += selectedAirlines.length;
+    if (stopsFilter !== 'all') count += 1;
+    if (timeSlot !== 'all') count += 1;
+    if (maxPriceLimit < sliderMaxPrice) count += 1;
+    return count;
+  }, [scopeFilter, selectedAirlines, stopsFilter, timeSlot, maxPriceLimit, sliderMaxPrice]);
 
   const filteredStopCounts = useMemo(() => {
     let direct = 0;
@@ -708,7 +872,7 @@ export function FlightResultsView({
                   ? 'Round Trip'
                   : 'One Way'}
               {' · '}
-              {results.length} {results.length === 1 ? 'Flight' : 'Flights'} Available
+              {cabinMatchedResults.length} {cabinMatchedResults.length === 1 ? 'Flight' : 'Flights'} Available
             </span>
           </div>
 
@@ -789,11 +953,11 @@ export function FlightResultsView({
                 <span className="block text-[10px] font-bold uppercase tracking-wide text-blue-200 flex items-center gap-1">
                   <Users className="h-3 w-3" /> Travelers &amp; Class
                 </span>
-                <span className="block text-sm font-extrabold text-white truncate mt-0.5">
-                  {quickAdults + searchParams.children} Pax · {quickCabin}
+                <span className="block text-sm font-extrabold text-white truncate mt-0.5 tabular-nums">
+                  {quickAdults + quickChildren + quickInfants} Pax · {quickCabin}
                 </span>
-                <span className="block text-[11px] text-blue-200/90 truncate">
-                  {quickCabin === 'BUS' ? 'Business' : quickCabin === 'FST' ? 'First' : quickCabin === 'PEC' ? 'Prem. Eco' : 'Economy'}
+                <span className="block text-[11px] text-blue-200/90 truncate tabular-nums">
+                  {formatTravelerBreakdownLabel({ adults: quickAdults, children: quickChildren, infants: quickInfants })}
                 </span>
               </button>
               <FloatingPopover
@@ -801,20 +965,55 @@ export function FlightResultsView({
                 open={quickTravelerOpen}
                 onClose={() => setQuickTravelerOpen(false)}
                 align="right"
-                minWidth={280}
-                maxWidth={310}
-                estimatedHeight={280}
+                minWidth={290}
+                maxWidth={324}
+                estimatedHeight={365}
                 className="p-4 space-y-3"
               >
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-[#00026E]">Adults (12+ yrs)</span>
+                    <div>
+                      <span className="block text-xs font-extrabold text-[#00026E]">Adults</span>
+                      <span className="block text-[10px] text-slate-500">12+ years</span>
+                    </div>
                     <div className="flex items-center gap-2">
-                      <button type="button" onClick={() => setQuickAdults(Math.max(1, quickAdults - 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">-</button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextA = Math.max(1, quickAdults - 1);
+                          setQuickAdults(nextA);
+                          if (quickInfants > nextA) setQuickInfants(nextA);
+                        }}
+                        className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer"
+                      >
+                        -
+                      </button>
                       <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{quickAdults}</span>
                       <button type="button" onClick={() => setQuickAdults(Math.min(9, quickAdults + 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">+</button>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="block text-xs font-extrabold text-[#00026E]">Children</span>
+                      <span className="block text-[10px] text-slate-500">2 – 11 years</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => setQuickChildren(Math.max(0, quickChildren - 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">-</button>
+                      <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{quickChildren}</span>
+                      <button type="button" onClick={() => setQuickChildren(Math.min(6, quickChildren + 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">+</button>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="block text-xs font-extrabold text-[#00026E]">Infants</span>
+                      <span className="block text-[10px] text-slate-500">Under 2 yrs · On lap (max {quickAdults})</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button type="button" onClick={() => setQuickInfants(Math.max(0, quickInfants - 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">-</button>
+                      <span className="w-5 text-center text-xs font-extrabold tabular-nums text-[#00026E]">{quickInfants}</span>
+                      <button type="button" onClick={() => setQuickInfants(Math.min(4, quickAdults, quickInfants + 1))} className="mti-btn-colorful h-7 w-7 rounded-lg border border-blue-200 bg-white hover:border-blue-500 font-bold text-[#00026E] cursor-pointer">+</button>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-100">
                     {(
                       [
                         ['ECO', 'Economy'],
@@ -848,7 +1047,7 @@ export function FlightResultsView({
                   <button
                     type="button"
                     onClick={() => setQuickTravelerOpen(false)}
-                    className="w-full rounded-xl bg-[#FCCD03] hover:bg-[#eec100] py-2 text-xs font-extrabold text-[#00026E] cursor-pointer"
+                    className="mti-btn-colorful mti-cta-sheen w-full rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-400 to-orange-400 py-2 text-xs font-extrabold text-[#00026E] cursor-pointer shadow-xs"
                   >
                     Done
                   </button>
@@ -876,6 +1075,8 @@ export function FlightResultsView({
                       departureDate: quickDate,
                       returnDate: safeReturn,
                       adults: quickAdults,
+                      children: quickChildren,
+                      infants: Math.min(quickAdults, quickInfants),
                       cabinClass: quickCabin,
                       extraLegs: undefined,
                     });
@@ -1018,6 +1219,8 @@ export function FlightResultsView({
                       departureDate: quickDate,
                       returnDate: '',
                       adults: quickAdults,
+                      children: quickChildren,
+                      infants: Math.min(quickAdults, quickInfants),
                       cabinClass: quickCabin,
                       extraLegs: quickExtraLegs.slice(0, maxExtraLegs),
                     });
@@ -1049,41 +1252,174 @@ export function FlightResultsView({
         </div>
       </div>
 
-      {/* 7-Day Lowest Fare Strip + Explore Fares */}
+      {/* Animated Flexible Dates & Lowest Fares Strip */}
       <div className="max-w-[1280px] mx-auto px-4 sm:px-6 mt-4">
-        <div className="rounded-xl bg-white border border-slate-200 p-2 flex items-center gap-2 overflow-x-auto">
-          {dateStrip.map((d) => {
-            const active = d.iso === searchParams.departureDate;
-            return (
+        <div className="mti-flex-strip-stage rounded-2xl border border-slate-200/90 shadow-xs p-3.5 sm:p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-[#00026E] to-blue-600 text-[#FCCD03] shadow-xs">
+                <CalendarDays className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className="text-xs font-extrabold text-[#00026E] tracking-tight">
+                    Flexible Dates &amp; Lowest Fares
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${activeCabinMeta.badgeClass}`}
+                  >
+                    {activeCabinMeta.label}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 truncate">
+                  Tap any date to re-search {formatSearchRouteChain(searchParams)} with live animated fare comparison
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
-                key={d.iso}
                 type="button"
+                aria-label="Previous flexible dates"
                 onClick={() => {
-                  const nextParams = buildAdjustedDateParams(d.iso);
+                  const prevIso = addDaysIsoLocal(searchParams.departureDate, -3);
+                  const nextParams = buildAdjustedDateParams(prevIso);
                   setQuickDate(nextParams.departureDate);
                   setQuickReturnDate(nextParams.returnDate);
                   onReSearch(nextParams);
                 }}
-                className={`min-w-[104px] rounded-lg px-3 py-2 text-center border transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#00026E] text-white border-[#00026E]'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-[#00026E]'
-                }`}
+                className="mti-flex-nav-prev inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-extrabold text-white cursor-pointer"
               >
-                <span className="block text-[11px] font-semibold">{d.label}</span>
-                <span className="block text-xs font-extrabold tabular-nums mt-0.5">
-                  {formatPrice(d.price)}
-                </span>
+                <ChevronLeft className="mti-flex-arrow-left h-3.5 w-3.5 shrink-0" />
+                <span>Previous</span>
               </button>
-            );
-          })}
-          <button
-            type="button"
-            onClick={() => setExploreFaresModal('table')}
-            className="ml-auto shrink-0 rounded-lg border border-[#00026E] px-3.5 py-2.5 text-xs font-bold text-[#00026E] hover:bg-[#00026E] hover:text-white transition-colors cursor-pointer"
-          >
-            Explore Fares
-          </button>
+              <button
+                type="button"
+                aria-label="Next flexible dates"
+                onClick={() => {
+                  const nextIso = addDaysIsoLocal(searchParams.departureDate, 3);
+                  const nextParams = buildAdjustedDateParams(nextIso);
+                  setQuickDate(nextParams.departureDate);
+                  setQuickReturnDate(nextParams.returnDate);
+                  onReSearch(nextParams);
+                }}
+                className="mti-flex-nav-next inline-flex items-center gap-1 rounded-xl px-3 py-2 text-xs font-extrabold text-white cursor-pointer"
+              >
+                <span>Next</span>
+                <ChevronRight className="mti-flex-arrow-right h-3.5 w-3.5 shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setExploreFaresModal('table')}
+                className="mti-flex-explore-btn inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold text-white cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#FCCD03] shrink-0" />
+                <span>Explore Fares</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+            {dateStrip.map((d, idx) => {
+              const active = d.isSelected;
+              const barColor = active
+                ? 'bg-gradient-to-r from-[#FCCD03] via-amber-300 to-emerald-300'
+                : d.tier === 'low'
+                  ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                  : d.tier === 'mid'
+                    ? 'bg-gradient-to-r from-sky-500 to-blue-500'
+                    : 'bg-gradient-to-r from-amber-400 to-orange-400';
+
+              return (
+                <motion.button
+                  key={d.iso}
+                  type="button"
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.28, delay: idx * 0.035, ease: 'easeOut' }}
+                  whileHover={{ y: -3, transition: { duration: 0.16 } }}
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() => {
+                    const nextParams = buildAdjustedDateParams(d.iso);
+                    setQuickDate(nextParams.departureDate);
+                    setQuickReturnDate(nextParams.returnDate);
+                    onReSearch(nextParams);
+                  }}
+                  className={`relative rounded-xl px-2.5 pt-2.5 pb-2 text-left border transition-all cursor-pointer overflow-hidden ${
+                    active
+                      ? 'border-[#00026E] text-white shadow-md'
+                      : d.isCheapest
+                        ? 'bg-gradient-to-br from-emerald-50/90 via-white to-teal-50/60 text-slate-800 border-emerald-300 hover:border-emerald-500 hover:shadow-sm'
+                        : 'bg-white text-slate-700 border-slate-200 hover:border-[#00026E]/60 hover:bg-blue-50/40 hover:shadow-xs'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="mtiFlexDateActiveBg"
+                      transition={{ type: 'spring', stiffness: 380, damping: 32 }}
+                      className="mti-flex-card-active absolute inset-0 rounded-xl"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <div className="relative z-10 flex flex-col justify-between gap-1.5 min-h-[70px]">
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wider ${
+                          active ? 'text-[#FCCD03]' : d.isCheapest ? 'text-emerald-700' : 'text-slate-500'
+                        }`}
+                      >
+                        {d.weekdayShort}
+                      </span>
+                      {d.isCheapest ? (
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide mti-flex-lowest-pulse ${
+                            active
+                              ? 'bg-[#FCCD03] text-[#00026E]'
+                              : 'bg-emerald-600 text-white'
+                          }`}
+                        >
+                          Lowest
+                        </span>
+                      ) : active ? (
+                        <span className="rounded-md px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide bg-white/15 text-white">
+                          Selected
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-baseline gap-1">
+                      <span className={`text-sm font-black tabular-nums leading-none ${active ? 'text-white' : 'text-[#00026E]'}`}>
+                        {d.dayNum}
+                      </span>
+                      <span className={`text-[11px] font-bold leading-none ${active ? 'text-blue-100' : 'text-slate-500'}`}>
+                        {d.monthShort}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-baseline justify-between gap-1">
+                        <span
+                          className={`text-[11px] font-extrabold tabular-nums truncate ${
+                            active ? 'text-white' : d.isCheapest ? 'text-emerald-800' : 'text-slate-900'
+                          }`}
+                        >
+                          {formatPrice(d.price)}
+                        </span>
+                      </div>
+                      <div className={`h-1.5 w-full rounded-full overflow-hidden ${active ? 'bg-white/20' : 'bg-slate-200/80'}`}>
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${Math.round(d.priceRatio * 100)}%` }}
+                          transition={{ duration: 0.45, delay: 0.08 + idx * 0.04, ease: 'easeOut' }}
+                          className={`h-full rounded-full ${barColor}`}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </motion.button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -1096,11 +1432,18 @@ export function FlightResultsView({
                 {loading ? <InlineSpinner size="md" tone="gold" /> : <Plane className="h-5 w-5" />}
               </div>
               <div>
-                <p className="text-sm font-extrabold text-[#00026E] tabular-nums">
-                  {loading
-                    ? 'Searching available flights...'
-                    : `${filteredResults.length}${filteredResults.length !== results.length ? ` of ${results.length}` : ''} Flights Found`}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="text-sm font-extrabold text-[#00026E] tabular-nums">
+                    {loading
+                      ? 'Searching available flights...'
+                      : `${filteredResults.length}${filteredResults.length !== cabinMatchedResults.length ? ` of ${cabinMatchedResults.length}` : ''} Flight${filteredResults.length === 1 ? '' : 's'} Found`}
+                  </p>
+                  <span
+                    className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${activeCabinMeta.badgeClass}`}
+                  >
+                    {activeCabinMeta.label} Only
+                  </span>
+                </div>
                 <p className="text-xs text-slate-600 tabular-nums">
                   {formatSearchRouteChain(searchParams)}
                   {' · '}
@@ -1109,7 +1452,7 @@ export function FlightResultsView({
                     : searchParams.tripType === 'roundway'
                       ? `Round Way (${searchParams.departureDate} to ${searchParams.returnDate})`
                       : `One Way (${searchParams.departureDate})`}
-                  {!loading && results.length > 0 && (
+                  {!loading && cabinMatchedResults.length > 0 && (
                     <>
                       {' · '}
                       <span className="font-semibold text-emerald-700">Direct: {filteredStopCounts.direct}</span>
@@ -1142,12 +1485,35 @@ export function FlightResultsView({
               </div>
             </div>
 
-            {!loading && results.length > 0 && (
+            {!loading && cabinMatchedResults.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-selected={showFilters ? 'true' : 'false'}
+                  onClick={() => setShowFilters((s) => !s)}
+                  className={`mti-option-card rounded-lg border px-3 py-1.5 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                    showFilters
+                      ? 'border-[#00026E] bg-[#00026E] text-white shadow-xs'
+                      : 'border-blue-300 bg-blue-50 text-[#00026E] hover:bg-blue-100 shadow-xs'
+                  }`}
+                >
+                  {showFilters ? <PanelLeftClose className="h-3.5 w-3.5" /> : <PanelLeftOpen className="h-3.5 w-3.5" />}
+                  <span>{showFilters ? 'Hide Filters' : 'Show Filters'}</span>
+                  {activeFilterCount > 0 && (
+                    <span
+                      className={`inline-flex items-center justify-center min-w-[18px] h-[18px] rounded-full px-1 text-[10px] font-black tabular-nums ${
+                        showFilters ? 'bg-[#FCCD03] text-[#00026E]' : 'bg-[#00026E] text-[#FCCD03]'
+                      }`}
+                    >
+                      {activeFilterCount}
+                    </span>
+                  )}
+                </button>
+
                 <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50/90 p-0.5 text-[11px] font-bold">
                   {(
                     [
-                      ['all', `All (${results.length})`],
+                      ['all', `All (${cabinMatchedResults.length})`],
                       ['nonstop', `Direct (${stopCountsAll.direct})`],
                       ['1stop', `1 Stop (${stopCountsAll.oneStop})`],
                       ['2stop', `2+ Stops (${stopCountsAll.twoPlus})`],
@@ -1410,64 +1776,212 @@ export function FlightResultsView({
       )}
 
       {/* Main Content Grid */}
-      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 mt-5 grid grid-cols-1 lg:grid-cols-12 gap-5">
-        {/* Left Sidebar Filters */}
-        <aside className="lg:col-span-3 space-y-4">
-          <div className="mti-fare-list-bg rounded-2xl border border-slate-200/90 p-4 space-y-5 shadow-xs">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-extrabold text-[#00026E] flex items-center gap-1.5">
-                <SlidersHorizontal className="h-4 w-4" /> Filters
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setScopeFilter('all');
-                  setSelectedAirlines([]);
-                  setStopsFilter('all');
-                  setTimeSlot('all');
-                  setMaxPriceLimit(sliderMaxPrice);
-                  if (agentPricingEligible) setShowAgentPrice(true);
-                }}
-                className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
-              >
-                Reset
-              </button>
-            </div>
-
-            {agentPricingEligible && (
-              <div className="rounded-xl border border-emerald-300/85 bg-gradient-to-br from-emerald-50 via-teal-50/80 to-cyan-50/75 p-3 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-extrabold text-emerald-900 flex items-center gap-1">
-                      <Sparkles className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                      <span>Agent Price View</span>
-                    </p>
-                    <p className="text-[10px] font-semibold text-emerald-700 truncate">
-                      {userProfile?.agencyName ? `${userProfile.agencyName} · ` : ''}
-                      {calculateAgentFlightFare(100, settings.agentDiscountPercent ?? 6, userProfile?.agentCommissionPercent).appliedPercent}% B2B Net
-                    </p>
+      <div className="max-w-[1280px] mx-auto px-4 sm:px-6 mt-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left Sidebar Filters (Collapsible) */}
+        <AnimatePresence initial={false}>
+          {showFilters && (
+            <motion.aside
+              key="mti-flight-filters-sidebar"
+              initial={{ opacity: 0, x: -16 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={{ duration: 0.22, ease: 'easeOut' }}
+              className="lg:col-span-3 space-y-4"
+            >
+              <div className="mti-fare-list-bg rounded-2xl border border-slate-200/90 p-4 space-y-5 shadow-xs">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-3 gap-2">
+                  <h3 className="text-sm font-extrabold text-[#00026E] flex items-center gap-1.5">
+                    <SlidersHorizontal className="h-4 w-4" /> Filters
+                    {activeFilterCount > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] rounded-full bg-[#00026E] px-1 text-[10px] font-black text-[#FCCD03] tabular-nums">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </h3>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScopeFilter('all');
+                        setSelectedAirlines([]);
+                        setStopsFilter('all');
+                        setTimeSlot('all');
+                        setMaxPriceLimit(sliderMaxPrice);
+                        if (agentPricingEligible) setShowAgentPrice(true);
+                      }}
+                      className="text-xs font-bold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowFilters(false)}
+                      aria-label="Hide filters panel"
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 px-2 py-1 text-[11px] font-bold text-slate-600 cursor-pointer transition-colors"
+                    >
+                      <PanelLeftClose className="h-3.5 w-3.5" />
+                      <span>Hide</span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={showAgentPrice}
-                    aria-label="Toggle Agent Price display"
-                    onClick={() => setShowAgentPrice((prev) => !prev)}
-                    className={`mti-option-card inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-extrabold border cursor-pointer shrink-0 transition-all ${
+                </div>
+
+            {agentPricingEligible && (() => {
+              const appliedPct = resolveEffectiveAgentDiscountPercent(
+                settings.agentDiscountPercent ?? 6,
+                userProfile?.agentCommissionPercent,
+              );
+              return (
+                <div
+                  className="mti-agent-prism-border"
+                  data-active={showAgentPrice ? 'true' : 'false'}
+                >
+                  <div
+                    data-active={showAgentPrice ? 'true' : 'false'}
+                    className={`mti-agent-aurora p-3.5 space-y-3 transition-colors duration-300 ${
                       showAgentPrice
-                        ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white border-emerald-600 shadow-xs'
-                        : 'bg-white text-slate-600 border-slate-300'
+                        ? 'bg-gradient-to-br from-emerald-50/95 via-white to-cyan-50/90'
+                        : 'bg-gradient-to-br from-slate-50 via-white to-slate-100/90'
                     }`}
                   >
-                    {showAgentPrice ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                    <span>{showAgentPrice ? 'ON' : 'OFF'}</span>
-                  </button>
+                    <div className="relative z-10 flex items-center justify-between gap-2.5">
+                      <div className="min-w-0 flex items-start gap-2.5">
+                        <motion.span
+                          animate={{
+                            rotate: showAgentPrice ? [0, 12, -8, 0] : 0,
+                            scale: showAgentPrice ? 1 : 0.94,
+                          }}
+                          transition={{
+                            rotate: { duration: 3.4, repeat: showAgentPrice ? Infinity : 0, ease: 'easeInOut' },
+                            scale: { type: 'spring', stiffness: 420, damping: 24 },
+                          }}
+                          className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl shadow-xs transition-colors duration-300 ${
+                            showAgentPrice
+                              ? 'bg-gradient-to-br from-[#00026E] via-teal-600 to-emerald-500 text-[#FCCD03]'
+                              : 'bg-slate-200 text-slate-500'
+                          }`}
+                        >
+                          <Sparkles className="h-4 w-4" />
+                        </motion.span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <p
+                              className={`text-[11px] font-extrabold tracking-tight truncate ${
+                                showAgentPrice ? 'text-[#00026E]' : 'text-slate-700'
+                              }`}
+                            >
+                              Agent Price View
+                            </p>
+                            <span
+                              className={`inline-block h-2 w-2 rounded-full shrink-0 ${
+                                showAgentPrice
+                                  ? 'bg-emerald-500 mti-agent-beacon'
+                                  : 'bg-slate-300'
+                              }`}
+                              aria-hidden="true"
+                            />
+                          </div>
+                          <p
+                            className={`text-[10px] font-bold tabular-nums truncate ${
+                              showAgentPrice ? 'text-emerald-700' : 'text-slate-500'
+                            }`}
+                          >
+                            {userProfile?.agencyName ? `${userProfile.agencyName} · ` : ''}
+                            -{appliedPct}% off Base + Tax
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Tactile Sliding Orbital Toggle Button */}
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={showAgentPrice}
+                      aria-label="Toggle Agent Price display"
+                      onClick={() => setShowAgentPrice((prev) => !prev)}
+                      className={`relative z-10 w-full h-10 rounded-full p-1 flex items-center cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#00026E] transition-all duration-300 ${
+                        showAgentPrice
+                          ? 'mti-agent-track-on border border-emerald-400/50 justify-end'
+                          : 'bg-gradient-to-r from-slate-200 via-slate-300/80 to-slate-200 border border-slate-300 shadow-inner justify-start'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none absolute inset-y-0 flex items-center text-[10px] font-extrabold uppercase tracking-wider transition-all duration-200 ${
+                          showAgentPrice
+                            ? 'left-3.5 text-white drop-shadow-2xs'
+                            : 'right-3.5 text-slate-700'
+                        }`}
+                      >
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.span
+                            key={showAgentPrice ? 'lbl-on' : 'lbl-off'}
+                            initial={{ opacity: 0, y: showAgentPrice ? -5 : 5 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: showAgentPrice ? 5 : -5 }}
+                            transition={{ duration: 0.16 }}
+                            className="inline-flex items-center gap-1"
+                          >
+                            {showAgentPrice ? 'NET PRICE ON' : 'GROSS ONLY'}
+                          </motion.span>
+                        </AnimatePresence>
+                      </span>
+
+                      <motion.span
+                        layout
+                        transition={{ type: 'spring', stiffness: 520, damping: 30 }}
+                        className={`relative z-10 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full shadow-md transition-colors duration-200 ${
+                          showAgentPrice
+                            ? 'bg-gradient-to-br from-[#FCCD03] via-amber-300 to-yellow-200 text-[#00026E] ring-2 ring-white/80'
+                            : 'bg-white text-slate-500 ring-1 ring-slate-300'
+                        }`}
+                      >
+                        <AnimatePresence mode="wait" initial={false}>
+                          <motion.span
+                            key={showAgentPrice ? 'eye-on' : 'eye-off'}
+                            initial={{ scale: 0.55, rotate: -90, opacity: 0 }}
+                            animate={{ scale: 1, rotate: 0, opacity: 1 }}
+                            exit={{ scale: 0.55, rotate: 90, opacity: 0 }}
+                            transition={{ duration: 0.18 }}
+                            className="inline-flex items-center justify-center"
+                          >
+                            {showAgentPrice ? <Eye className="h-4 w-4" /> : <EyeOff className="h-4 w-4" />}
+                          </motion.span>
+                        </AnimatePresence>
+                      </motion.span>
+                    </button>
+
+                    {/* Animated Mode Indicator Bar */}
+                    <div className="relative z-10 space-y-1">
+                      <div className="h-1.5 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                        <motion.div
+                          initial={false}
+                          animate={{
+                            width: showAgentPrice ? '100%' : '36%',
+                          }}
+                          transition={{ type: 'spring', stiffness: 260, damping: 24 }}
+                          className={`h-full rounded-full ${
+                            showAgentPrice
+                              ? 'bg-gradient-to-r from-[#00026E] via-emerald-500 to-[#FCCD03] mti-agent-bar-shimmer'
+                              : 'bg-slate-400'
+                          }`}
+                        />
+                      </div>
+                      <p
+                        className={`text-[10px] leading-snug font-medium flex items-center justify-between gap-2 ${
+                          showAgentPrice ? 'text-emerald-800' : 'text-slate-500'
+                        }`}
+                      >
+                        <span>
+                          {showAgentPrice
+                            ? 'Showing B2B Net & Savings on every flight'
+                            : 'Net fares hidden for client presentation'}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
                 </div>
-                <p className="text-[10px] text-emerald-800/85 leading-snug">
-                  Toggle Net Agent fares on or off when presenting Gross vs Agent pricing.
-                </p>
-              </div>
-            )}
+              );
+            })()}
 
             <div>
               <p className="text-xs font-bold text-[#00026E] mb-2">Flight Scope</p>
@@ -1534,7 +2048,7 @@ export function FlightResultsView({
               <p className="text-xs font-bold text-[#00026E] mb-2">Stops</p>
               <div className="space-y-1.5 text-xs">
                 {[
-                  ['all', 'All Flights', results.length],
+                  ['all', 'All Flights', cabinMatchedResults.length],
                   ['nonstop', 'Direct / Non-Stop', stopCountsAll.direct],
                   ['1stop', '1 Stop', stopCountsAll.oneStop],
                   ['2stop', '2+ Stops', stopCountsAll.twoPlus],
@@ -1607,35 +2121,84 @@ export function FlightResultsView({
               </div>
             </div>
           </div>
-        </aside>
+            </motion.aside>
+          )}
+        </AnimatePresence>
 
         {/* Right Flight Cards Column */}
-        <div className="lg:col-span-9 space-y-4">
+        <div className={`${showFilters ? 'lg:col-span-9' : 'lg:col-span-12'} space-y-4 transition-all duration-200`}>
           {/* Cheapest | Fastest Sort Bar */}
-          <div className="rounded-xl bg-[#00026E] text-white grid grid-cols-2 overflow-hidden shadow-xs">
+          <div className="rounded-2xl bg-[#00026E] text-white grid grid-cols-2 overflow-hidden shadow-sm border border-[#00026E]">
             <button
               type="button"
+              data-selected={sortBy === 'cheapest' ? 'true' : 'false'}
               onClick={() => setSortBy('cheapest')}
-              className={`py-3 px-4 text-left border-b-4 transition-colors cursor-pointer ${
-                sortBy === 'cheapest' ? 'border-[#FCCD03] bg-white/10' : 'border-transparent hover:bg-white/5'
+              className={`relative py-3.5 px-4 text-left transition-colors cursor-pointer ${
+                sortBy === 'cheapest' ? 'bg-white/12 text-white' : 'text-blue-100 hover:bg-white/6'
               }`}
             >
-              <span className="block text-xs font-extrabold">Cheapest</span>
-              <span className="block text-[11px] text-blue-200">Lowest available fares first</span>
+              {sortBy === 'cheapest' && (
+                <motion.span
+                  layoutId="mtiSortActiveBar"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-[#FCCD03] via-amber-300 to-[#FCCD03]"
+                  aria-hidden="true"
+                />
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                  <BadgePercent className={`h-4 w-4 ${sortBy === 'cheapest' ? 'text-[#FCCD03]' : 'text-blue-300'}`} />
+                  Cheapest
+                </span>
+                {sortSummary && (
+                  <span className={`text-xs font-black tabular-nums ${sortBy === 'cheapest' ? 'text-[#FCCD03]' : 'text-white'}`}>
+                    {formatPrice(sortSummary.cheapestPrice)}
+                  </span>
+                )}
+              </div>
+              <span className="block text-[11px] text-blue-200 mt-0.5 tabular-nums">
+                {sortSummary
+                  ? `Lowest fare · ${formatDurationMinutes(sortSummary.cheapestDuration)}`
+                  : 'Lowest available fares first'}
+              </span>
             </button>
+
             <button
               type="button"
+              data-selected={sortBy === 'fastest' ? 'true' : 'false'}
               onClick={() => setSortBy('fastest')}
-              className={`py-3 px-4 text-left border-b-4 transition-colors cursor-pointer ${
-                sortBy === 'fastest' ? 'border-[#FCCD03] bg-white/10' : 'border-transparent hover:bg-white/5'
+              className={`relative py-3.5 px-4 text-left border-l border-white/10 transition-colors cursor-pointer ${
+                sortBy === 'fastest' ? 'bg-white/12 text-white' : 'text-blue-100 hover:bg-white/6'
               }`}
             >
-              <span className="block text-xs font-extrabold">Fastest</span>
-              <span className="block text-[11px] text-blue-200">Shortest flight duration first</span>
+              {sortBy === 'fastest' && (
+                <motion.span
+                  layoutId="mtiSortActiveBar"
+                  transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  className="absolute inset-x-0 bottom-0 h-1 bg-gradient-to-r from-[#FCCD03] via-emerald-300 to-[#FCCD03]"
+                  aria-hidden="true"
+                />
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-extrabold">
+                  <Zap className={`h-4 w-4 ${sortBy === 'fastest' ? 'text-[#FCCD03]' : 'text-blue-300'}`} />
+                  Fastest
+                </span>
+                {sortSummary && (
+                  <span className={`text-xs font-black tabular-nums ${sortBy === 'fastest' ? 'text-[#FCCD03]' : 'text-white'}`}>
+                    {formatDurationMinutes(sortSummary.fastestDuration)}
+                  </span>
+                )}
+              </div>
+              <span className="block text-[11px] text-blue-200 mt-0.5 tabular-nums">
+                {sortSummary
+                  ? `Shortest trip · ${formatPrice(sortSummary.fastestPrice)}`
+                  : 'Shortest flight duration first'}
+              </span>
             </button>
           </div>
 
-          {/* Animated GDS · NDC Direct · Sabre GDS Fare Channel Switcher & Guide */}
+          {/* Duffel-Style Fare, Schedule & Rules Filter Bar */}
           <div className="mti-fare-list-bg rounded-2xl border border-slate-200/90 p-3.5 shadow-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -1644,10 +2207,12 @@ export function FlightResultsView({
                 </div>
                 <div className="min-w-0">
                   <p className="text-xs font-extrabold text-[#00026E] truncate">
-                    Live Fare Channels · APIHiver Aviation Telemetry
+                    {results.some((r) => Boolean(r.duffelOfferId))
+                      ? 'Duffel API v2 · Live Flight Offers, Schedules & Fare Rules'
+                      : 'Flight Schedules, Itemized Fares & Rules'}
                   </p>
                   <p className="text-[11px] text-slate-500 truncate">
-                    Cheapest fare channel automatically pre-selected first across Sabre GDS, IATA NDC Direct &amp; Global GDS
+                    Base fare + taxes itemized with baggage allowances, change &amp; refund penalties, and exact arrival day offsets
                   </p>
                 </div>
               </div>
@@ -1657,7 +2222,7 @@ export function FlightResultsView({
                 className="mti-option-card inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white/90 hover:bg-slate-50 px-3 py-1.5 text-[11px] font-extrabold text-[#00026E] whitespace-nowrap cursor-pointer"
               >
                 <Info className="h-3.5 w-3.5" />
-                <span>{showChannelGuide ? 'Hide Fare Guide' : 'GDS vs NDC vs Sabre Guide'}</span>
+                <span>{showChannelGuide ? 'Hide Rules Guide' : 'Fare Rules Guide'}</span>
                 {showChannelGuide ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </button>
             </div>
@@ -1716,42 +2281,85 @@ export function FlightResultsView({
                   transition={{ duration: 0.2, ease: 'easeOut' }}
                   className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1"
                 >
-                  <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
-                        <Radio className="h-3.5 w-3.5 text-[#00026E]" />
-                        Sabre GDS Fare
-                      </span>
-                      <span className="text-[10px] font-mono font-bold text-slate-600">Red 360 · EDIFACT</span>
-                    </div>
-                    <p className="text-[11px] text-slate-600 leading-relaxed">
-                      Published Global Distribution tariff plated in Sabre Red 360. Includes 24-hour GDS void safety, automated voluntary reissue (ATC), and multi-carrier interline plating.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-900">
-                        <Zap className="h-3.5 w-3.5 text-emerald-700" />
-                        NDC Direct Fare
-                      </span>
-                      <span className="text-[10px] font-mono font-bold text-emerald-800">IATA NDC 21.3</span>
-                    </div>
-                    <p className="text-[11px] text-emerald-900/90 leading-relaxed">
-                      Direct airline XML offer bypassing legacy GDS surcharges. Delivers lowest net dynamic prices, continuous fare buckets, and instant carrier OrderID seat/meal bundles.
-                    </p>
-                  </div>
-                  <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
-                        <Globe className="h-3.5 w-3.5 text-blue-700" />
-                        Global GDS Fare
-                      </span>
-                      <span className="text-[10px] font-mono font-bold text-blue-800">BSP Net · Consolidator</span>
-                    </div>
-                    <p className="text-[11px] text-slate-700 leading-relaxed">
-                      Negotiated consolidator &amp; interline net fare built for multi-city corridors and agency holds. Supports 12-hour PNR hold locks and manual desk endorsements.
-                    </p>
-                  </div>
+                  {results.some((r) => Boolean(r.duffelOfferId)) ? (
+                    <>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
+                            <Luggage className="h-3.5 w-3.5 text-[#00026E]" />
+                            Baggage &amp; Cabin
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-slate-600">Per Segment</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          Checked and carry-on allowances are read directly from each airline offer alongside Wi-Fi, seat power, pitch, and CO₂ estimates where published.
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-900">
+                            <RefreshCw className="h-3.5 w-3.5 text-emerald-700" />
+                            Refund &amp; Change Rules
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-emerald-800">Before Departure</span>
+                        </div>
+                        <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                          Shows exact airline penalty fees, free changes/refunds, or non-refundable conditions directly from Duffel offer conditions plus official Conditions of Carriage.
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
+                            <Clock className="h-3.5 w-3.5 text-blue-700" />
+                            Schedules &amp; Expiry
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-blue-800">Live Offer TTL</span>
+                        </div>
+                        <p className="text-[11px] text-slate-700 leading-relaxed">
+                          Arrival times mark overnight legs with +1/+2 day offsets. Live fares include itemized base + taxes and an expiry countdown from the carrier.
+                        </p>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
+                            <Radio className="h-3.5 w-3.5 text-[#00026E]" />
+                            Sabre GDS Fare
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-slate-600">Red 360 · EDIFACT</span>
+                        </div>
+                        <p className="text-[11px] text-slate-600 leading-relaxed">
+                          Published Global Distribution tariff plated in Sabre Red 360. Includes 24-hour GDS void safety, automated voluntary reissue (ATC), and multi-carrier interline plating.
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-emerald-900">
+                            <Zap className="h-3.5 w-3.5 text-emerald-700" />
+                            NDC Direct Fare
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-emerald-800">IATA NDC 21.3</span>
+                        </div>
+                        <p className="text-[11px] text-emerald-900/90 leading-relaxed">
+                          Direct airline XML offer bypassing legacy GDS surcharges. Delivers lowest net dynamic prices, continuous fare buckets, and instant carrier OrderID seat/meal bundles.
+                        </p>
+                      </div>
+                      <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#00026E]">
+                            <Globe className="h-3.5 w-3.5 text-blue-700" />
+                            Global GDS Fare
+                          </span>
+                          <span className="text-[10px] font-mono font-bold text-blue-800">BSP Net · Consolidator</span>
+                        </div>
+                        <p className="text-[11px] text-slate-700 leading-relaxed">
+                          Negotiated consolidator &amp; interline net fare built for multi-city corridors and agency holds. Supports 12-hour PNR hold locks and manual desk endorsements.
+                        </p>
+                      </div>
+                    </>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -1770,26 +2378,121 @@ export function FlightResultsView({
             </div>
           ) : (
             filteredResults.map((flight) => {
+              const isDuffelOffer = Boolean(flight.duffelOfferId);
               const expanded = expandedFlightId === flight.id;
-              const fares = [...(flight.fareOptions ?? [])].sort((a, b) => a.totalPrice - b.totalPrice);
+              const showAdvanced = Boolean(showAdvancedByFlight[flight.id]);
+              const rawFares = flight.fareOptions ?? [];
+              const matchingCabinFares = rawFares.filter(
+                (t) => !t.cabinCode || normalizeCabinCode(t.cabinCode) === activeCabinCode,
+              );
+              const fares = [...(matchingCabinFares.length > 0 ? matchingCabinFares : rawFares)].sort(
+                (a, b) => a.totalPrice - b.totalPrice,
+              );
+              const pickedTierId = selectedTierIdByFlight[flight.id];
+              const activeTier = pickedTierId ? fares.find((t) => t.id === pickedTierId) : fares[0];
               const gdsClasses = getSortedGdsClasses(flight);
               const lowestGds = getLowestGdsClass(flight);
               const activeGds = getActiveGdsClass(flight);
               const channelFares = resolveFlightChannels(flight);
               const activeChannel = resolveActiveChannelForFlight(flight);
-              const isLowestActive = Boolean(
-                (activeChannel.isLowest || activeChannel.channelKey === channelFares[0]?.channelKey) &&
-                  (!lowestGds || !activeGds || activeGds.rbd === lowestGds.rbd),
+
+              const appliedAgentPct = agentPricingEligible
+                ? resolveEffectiveAgentDiscountPercent(
+                    settings.agentDiscountPercent ?? 6,
+                    userProfile?.agentCommissionPercent,
+                  )
+                : 0;
+              const cardGroupFare = calculateFlightGroupFare({
+                unitTotalPrice: isDuffelOffer
+                  ? (activeTier?.totalPrice ?? flight.basePrice)
+                  : (pickedTierId && activeTier ? activeTier.totalPrice : resolveChannelScaledPrice(activeChannel, activeGds, flight.basePrice)),
+                unitBaseFare: isDuffelOffer
+                  ? activeTier?.baseFare
+                  : (pickedTierId && activeTier ? activeTier.baseFare : activeGds?.baseFare),
+                unitTaxFare: isDuffelOffer
+                  ? (activeTier?.taxFare ?? flight.taxAmount)
+                  : (pickedTierId && activeTier ? activeTier.taxFare : (activeGds?.taxFare ?? flight.taxAmount)),
+                adults: searchParams.adults,
+                children: searchParams.children,
+                infants: searchParams.infants,
+                isDuffelOffer,
+                duffelTotalAmount: flight.duffelTotalAmount,
+                duffelBaseAmount: flight.duffelBaseAmount,
+                duffelTaxAmount: flight.duffelTaxAmount,
+                useExactDuffelAggregate: !pickedTierId || activeTier?.id === fares[0]?.id,
+                applyAgentDiscount: agentPricingEligible && appliedAgentPct > 0,
+                agentDiscountPercent: appliedAgentPct,
+              });
+              const travelersCount = cardGroupFare.totalCount;
+              const displayPrice = cardGroupFare.unitTotalPrice;
+              const displayTax = cardGroupFare.unitTaxFare;
+              const displayBase = cardGroupFare.unitBaseFare;
+              const aggregateDisplayTotal = cardGroupFare.grossTotalAmount;
+              const cardUnitAgentFare = calculateAgentFlightFare(
+                displayPrice,
+                settings.agentDiscountPercent ?? 6,
+                userProfile?.agentCommissionPercent,
+                displayBase,
+                displayTax,
               );
-              const displayPrice = resolveChannelScaledPrice(activeChannel, activeGds, flight.basePrice);
-              const displaySeats = activeChannel.seatsAvailable ?? (activeGds ? activeGds.seatsAvailable : (flight.availableSeats ?? 9));
-              const displayRbd = activeGds ? activeGds.rbd : activeChannel.rbd || flight.bookingCode || 'Y';
-              const displayCabinName = activeGds ? activeGds.cabinName : activeChannel.cabinName || flight.cabinName || flight.cabinClass;
-              const displayChecked = activeGds ? activeGds.checkedBaggage : activeChannel.baggageAllowance || flight.baggageSummary?.checked || '30kg Checked';
-              const displayCarryOn = activeGds ? activeGds.carryOn : activeChannel.carryOn || flight.baggageSummary?.carryOn || '7kg Cabin';
-              const displayRefundable = activeChannel.refundable ?? (activeGds ? activeGds.refundable : flight.refundable);
+              const paxBreakdownText = formatTravelerBreakdownLabel({
+                adults: cardGroupFare.adultsCount,
+                children: cardGroupFare.childrenCount,
+                infants: cardGroupFare.infantsCount,
+              });
+
+              const displaySeats = activeTier?.seatsAvailable ?? activeChannel.seatsAvailable ?? (activeGds ? activeGds.seatsAvailable : (flight.availableSeats ?? 9));
+              const displayRbd = activeTier?.rbd || (activeGds ? activeGds.rbd : activeChannel.rbd || flight.bookingCode || 'Y');
+              const displayFareBrand = activeTier?.tierName || flight.fareBrandName || flight.cabinName || flight.cabinClass;
+              const displayCabinName = activeTier?.cabinMarketingName || (activeGds ? activeGds.cabinName : activeChannel.cabinName || flight.cabinName || flight.cabinClass);
+              const displayChecked = activeTier?.checkedBaggage || (activeGds ? activeGds.checkedBaggage : activeChannel.baggageAllowance || flight.baggageSummary?.checked || '1 Pc (23kg)');
+              const displayCarryOn = activeTier?.carryOn || (activeGds ? activeGds.carryOn : activeChannel.carryOn || flight.baggageSummary?.carryOn || '1 Pc × 7kg');
+              const displayRefundable = activeTier?.refundable ?? (activeGds ? activeGds.refundable : activeChannel.refundable ?? flight.refundable);
+              const displayChangeable = activeTier?.changeable ?? (activeGds ? activeGds.changeable : activeChannel.changeable ?? flight.refundable);
+
+              const refundInfo = formatRuleConditionBadge(
+                'Refund',
+                activeTier?.refundCondition ?? flight.refundCondition,
+                displayRefundable,
+                formatPrice,
+                flight.currency,
+              );
+              const changeInfo = formatRuleConditionBadge(
+                'Change',
+                activeTier?.changeCondition ?? flight.changeCondition,
+                displayChangeable,
+                formatPrice,
+                flight.currency,
+              );
+              const amenitiesList = formatAmenitiesList(activeTier?.amenities ?? flight.amenities);
+              const expiryLabel = formatOfferExpiryLabel(activeTier?.offerExpiresAt ?? flight.duffelOfferExpiresAt);
+              const carriageUrl = getSafeHttpsHref(activeTier?.conditionsOfCarriageUrl ?? flight.conditionsOfCarriageUrl);
+              const emissionsKg = activeTier?.emissionsKg ?? flight.emissionsKg;
+
+              const baseBookingFare: FlightFareOption =
+                !isDuffelOffer && !pickedTierId
+                  ? buildFareOptionFromChannel(activeChannel, activeGds, flight.basePrice)
+                  : activeTier ?? buildFareOptionFromChannel(activeChannel, activeGds, flight.basePrice);
+              const effectiveBookingFare: FlightFareOption = {
+                ...baseBookingFare,
+                baseFare: displayBase,
+                taxFare: displayTax,
+                totalPrice: displayPrice,
+              };
+
               const savedId = `flight_${flight.id}`.replace(/[^a-zA-Z0-9_-]/g, '_');
               const isSaved = savedItems.some((s) => s.id === savedId);
+
+              const outFirstSeg = flight.segments?.[0];
+              const outLastSeg = flight.segments?.[flight.segments.length - 1];
+              const outDayOffset = resolveDayOffset(flight.departureTime, flight.arrivalTime, flight.arrivalDayOffset);
+              const outOperatingDiff = outFirstSeg?.operatingCarrierName;
+              const isLowestActive = isDuffelOffer
+                ? (fares.length <= 1 || activeTier?.id === fares[0]?.id)
+                : Boolean(
+                    (activeChannel.isLowest || activeChannel.channelKey === channelFares[0]?.channelKey) &&
+                      (!lowestGds || !activeGds || activeGds.rbd === lowestGds.rbd),
+                  );
 
               return (
                 <motion.div
@@ -1798,900 +2501,588 @@ export function FlightResultsView({
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.22, ease: 'easeOut' }}
-                  className="mti-card-interactive mti-flight-result-colorful rounded-2xl border border-blue-200/85 shadow-sm overflow-hidden"
+                  className="mti-card-interactive mti-flight-result-colorful rounded-2xl border border-slate-200/95 bg-white shadow-xs overflow-hidden"
                 >
                   <div className="mti-colorful-top-ribbon" aria-hidden="true" />
-                  {/* Main Itinerary Row (Supports One Way, Round Way Outbound + Return, and Multi-City Leg 1..N) */}
-                  <div className="relative z-10 p-4 sm:p-5 grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                    <div className="md:col-span-8 space-y-3.5">
+                  {/* Main Duffel-Style Slice Schedule & Offer Pricing Row */}
+                  <div className="relative z-10 p-4 sm:p-5 grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
+                    {/* Left: Schedules, Stops, Terminals, Baggage & Rules */}
+                    <div className="md:col-span-8 flex flex-col justify-between space-y-3.5">
                       {flight.multiLegs && flight.multiLegs.length > 0 ? (
                         flight.multiLegs.map((mLeg, mIdx) => {
-                          const legGds = activeGds?.legBreakdown?.[mIdx];
-                          const legRbd = legGds?.rbd ?? displayRbd;
-                          const legSeats = legGds?.seatsAvailable ?? displaySeats;
-                          const legFareBasis = legGds?.fareBasis;
-                          const legCabin = legGds?.cabinName ?? displayCabinName;
-                          const legBaggage = legGds?.checkedBaggage ?? mLeg.checkedBaggage ?? displayChecked;
+                          const mDayOffset = resolveDayOffset(mLeg.departureTime, mLeg.arrivalTime, mLeg.arrivalDayOffset);
+                          const mOpName = mLeg.segments?.[0]?.operatingCarrierName;
+                          const mTechStops = mLeg.segments?.reduce((acc, s) => acc + (s.technicalStops?.length || 0), 0) || 0;
                           return (
                             <div
                               key={`${flight.id}_mleg_${mIdx}`}
-                              className={`${mIdx > 0 ? 'pt-3 border-t border-dashed border-slate-200' : ''} space-y-2`}
+                              className={`${mIdx > 0 ? 'pt-3.5 border-t border-dashed border-slate-200' : ''} space-y-1.5`}
                             >
                               <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                                <div className="sm:col-span-5 flex items-center gap-3.5">
-                                  <AirlineLogo code={mLeg.airlineCode} name={mLeg.airline} size={mIdx === 0 ? 'xl' : 'lg'} />
+                                <div className="sm:col-span-5 flex items-center gap-3 min-w-0">
+                                  <AirlineLogo
+                                    code={mLeg.airlineCode}
+                                    name={mLeg.airline}
+                                    size="md"
+                                    logoUrl={mIdx === 0 ? flight.airlineLogoUrl : undefined}
+                                  />
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
-                                        {mLeg.legLabel || `Leg ${mIdx + 1}`} of {flight.multiLegs?.length}
-                                      </span>
-                                      <span className="text-slate-300">·</span>
-                                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                        {mLeg.departureTime.split(' ')[0]}
-                                      </span>
-                                    </div>
+                                    <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 tabular-nums whitespace-nowrap">
+                                      {mLeg.legLabel || `Leg ${mIdx + 1}`} · {mLeg.departureTime.split(' ')[0]}
+                                    </p>
                                     <p className="text-sm font-extrabold text-[#00026E] truncate">{mLeg.airline}</p>
                                     <p className="text-[11px] text-slate-500 truncate">
-                                      {mLeg.flightNumber} · {mLeg.aircraft} · {resolveFlightScope({ ...flight, origin: mLeg.origin, destination: mLeg.destination }) === 'domestic' ? 'Domestic' : 'Int\'l'}
+                                      {mLeg.flightNumber}
+                                      {mLeg.aircraft ? ` · ${mLeg.aircraft}` : ''}
+                                      {mOpName ? ` · Operated by ${mOpName}` : ''}
                                     </p>
                                   </div>
                                 </div>
 
-                                <div className="sm:col-span-7 grid grid-cols-3 items-center text-center">
-                                  <div>
-                                    <p className="text-base font-extrabold text-[#00026E] tabular-nums">
+                                <div className="sm:col-span-7 grid grid-cols-3 items-center text-center gap-2">
+                                  <div className="text-left sm:text-center">
+                                    <p className="text-lg font-extrabold text-[#00026E] tabular-nums leading-tight">
                                       {mLeg.departureTime.split(' ').pop()}
                                     </p>
                                     <p className="text-xs font-bold text-slate-800">{mLeg.origin}</p>
-                                    <p className="text-[10px] text-slate-500 truncate">{mLeg.originCity}</p>
-                                    {(mLeg.originTerminal || mLeg.segments?.[0]?.originTerminal) && (
-                                      <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                        {mLeg.originTerminal || mLeg.segments?.[0]?.originTerminal}
-                                      </p>
-                                    )}
+                                    <p className="text-[10px] text-slate-500 truncate">
+                                      {mLeg.originCity || mLeg.origin}
+                                      {(mLeg.originTerminal || mLeg.segments?.[0]?.originTerminal)
+                                        ? ` · ${mLeg.originTerminal || mLeg.segments?.[0]?.originTerminal}`
+                                        : ''}
+                                    </p>
                                   </div>
                                   <div>
-                                    <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                                    <p className="text-[11px] font-semibold text-slate-600 tabular-nums">
                                       {formatDurationMinutes(mLeg.durationMinutes)}
                                     </p>
                                     <div className="flex items-center gap-1 my-1">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
                                       <span className="flex-1 h-px bg-slate-300" />
-                                      <Plane className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
+                                      <Plane className="h-3 w-3 text-[#00026E] shrink-0" />
                                       <span className="flex-1 h-px bg-slate-300" />
-                                      <span className="h-1.5 w-1.5 rounded-full bg-[#00026E]" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[#00026E] shrink-0" />
                                     </div>
-                                    <p className={`text-[10px] font-extrabold ${mLeg.stops === 0 ? 'text-emerald-700' : mLeg.stops === 1 ? 'text-[#00026E]' : 'text-amber-700'}`}>
-                                      {mLeg.stops === 0 ? 'Direct Non-Stop' : `${mLeg.stops} ${mLeg.stops === 1 ? 'Stop' : 'Stops'}`}
+                                    <p className={`text-[10px] font-bold ${mLeg.stops === 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
+                                      {mLeg.stops === 0
+                                        ? mTechStops > 0
+                                          ? `Direct (${mTechStops} tech stop)`
+                                          : 'Non-stop'
+                                        : `${mLeg.stops} ${mLeg.stops === 1 ? 'stop' : 'stops'}`}
                                     </p>
-                                    <p className="text-[10px] font-semibold text-slate-600 tabular-nums">
-                                      {formatFlightDistance(resolveLegDistanceKm(mLeg))}
+                                    <p className="text-[10px] text-slate-500 truncate tabular-nums">
+                                      {mLeg.stops > 0 && mLeg.segments && mLeg.segments.length > 1
+                                        ? `via ${mLeg.segments.slice(0, -1).map((s) => s.destination).join(', ')}`
+                                        : formatFlightDistance(resolveLegDistanceKm(mLeg))}
                                     </p>
                                   </div>
-                                  <div>
-                                    <p className="text-base font-extrabold text-[#00026E] tabular-nums">
+                                  <div className="text-right sm:text-center">
+                                    <p className="text-lg font-extrabold text-[#00026E] tabular-nums leading-tight">
                                       {mLeg.arrivalTime.split(' ').pop()}
+                                      {mDayOffset > 0 && (
+                                        <sup className="ml-0.5 text-[10px] font-extrabold text-amber-700">
+                                          +{mDayOffset}
+                                        </sup>
+                                      )}
                                     </p>
                                     <p className="text-xs font-bold text-slate-800">{mLeg.destination}</p>
-                                    <p className="text-[10px] text-slate-500 truncate">{mLeg.destinationCity}</p>
-                                    {(mLeg.destinationTerminal || mLeg.segments?.[mLeg.segments.length - 1]?.destinationTerminal) && (
-                                      <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                        {mLeg.destinationTerminal || mLeg.segments?.[mLeg.segments.length - 1]?.destinationTerminal}
-                                      </p>
-                                    )}
+                                    <p className="text-[10px] text-slate-500 truncate">
+                                      {mLeg.destinationCity || mLeg.destination}
+                                      {(mLeg.destinationTerminal || mLeg.segments?.[mLeg.segments.length - 1]?.destinationTerminal)
+                                        ? ` · ${mLeg.destinationTerminal || mLeg.segments?.[mLeg.segments.length - 1]?.destinationTerminal}`
+                                        : ''}
+                                    </p>
                                   </div>
                                 </div>
                               </div>
-
-                              <div className="rounded-lg bg-blue-50/50 border border-blue-100 px-3 py-1.5 text-[11px] text-slate-700 flex items-start gap-2">
-                                <MapPin className="h-3.5 w-3.5 text-[#00026E] shrink-0 mt-0.5" />
-                                <p className="leading-snug">
-                                  <span className="font-extrabold text-[#00026E]">Terminal &amp; Route: </span>
-                                  <span>{formatTerminalCorridorLabel(mLeg)}</span>
-                                </p>
-                              </div>
-
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50/90 border border-slate-200/80 px-3 py-1.5 text-[11px] tabular-nums">
-                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                  <span className="font-bold text-[#00026E]">
-                                    {mLeg.legLabel || `Leg ${mIdx + 1}`}: {legCabin} · Class {legRbd}
-                                  </span>
-                                  {legFareBasis && (
-                                    <>
-                                      <span className="text-slate-300">·</span>
-                                      <span className="font-mono text-[10px] text-slate-500">{legFareBasis}</span>
-                                    </>
-                                  )}
-                                  <span className="text-slate-300">·</span>
-                                  <span className={`font-bold ${legSeats <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                    {legSeats >= 9 ? '9+ Seats' : `${legSeats} Left`}
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2 text-slate-600 font-medium">
-                                  <span>{legBaggage}</span>
-                                  {typeof legGds?.legTotalPrice === 'number' && (
-                                    <>
-                                      <span className="text-slate-300">·</span>
-                                      <span className="font-bold text-[#00026E]">{formatPrice(legGds.legTotalPrice, flight.currency)}</span>
-                                    </>
-                                  )}
-                                </div>
-                              </div>
-
                               {mLeg.stops > 0 && mLeg.transitSummary && (
-                                <div className="rounded-lg bg-amber-50/70 border border-amber-200/80 px-3 py-1.5 text-[11px] text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                                  <span className="font-extrabold text-amber-800">
-                                    {mLeg.legLabel || `Leg ${mIdx + 1}`} Transit:
-                                  </span>
-                                  <span className="font-medium text-slate-800">{mLeg.transitSummary}</span>
-                                </div>
+                                <p className="text-[11px] text-slate-600 pl-0 sm:pl-15 tabular-nums">
+                                  {mLeg.transitSummary}
+                                </p>
                               )}
                             </div>
                           );
                         })
                       ) : (
                         <>
-                          {/* Outbound Leg */}
-                          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                            <div className="sm:col-span-5 flex items-center gap-3.5">
-                              <AirlineLogo code={flight.airlineCode} name={flight.airline} size="xl" />
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
-                                    {flight.returnLeg ? 'Outbound' : 'Departure'}
-                                  </span>
-                                  <span className="text-slate-300">·</span>
-                                  <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                    {flight.departureTime.split(' ')[0]}
-                                  </span>
-                                </div>
-                                <p className="text-sm font-extrabold text-[#00026E] truncate">{flight.airline}</p>
-                                <p className="text-[11px] text-slate-500 truncate">
-                                  {flight.flightNumber} · {flight.aircraft} · {resolveFlightScope(flight) === 'domestic' ? 'Domestic' : 'Int\'l'}
-                                </p>
-                                <div className="mt-1 flex flex-wrap items-center gap-1">
-                                  <span className="inline-flex items-center gap-1 rounded bg-[#00026E]/8 px-1.5 py-0.5 text-[9px] font-extrabold text-[#00026E]">
-                                    <Radio className="h-2.5 w-2.5 text-[#00026E]" />
-                                    {flight.gdsMeta?.gdsSystem || 'Sabre GDS'}
-                                  </span>
-                                  {flight.gdsMeta?.airlineIcao && (
-                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-700">
-                                      {flight.gdsMeta.airlineIcao}{flight.gdsMeta.airlineCallsign ? ` · ${flight.gdsMeta.airlineCallsign}` : ''}
-                                    </span>
-                                  )}
-                                  {flight.gdsMeta?.originIcao && flight.gdsMeta?.destIcao && (
-                                    <span className="inline-flex items-center gap-0.5 rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-800">
-                                      <Compass className="h-2.5 w-2.5" />
-                                      {flight.gdsMeta.originIcao}→{flight.gdsMeta.destIcao}
-                                    </span>
+                          {/* Outbound / One-Way Slice */}
+                          <div className="space-y-1.5">
+                            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                              <div className="sm:col-span-5 flex items-center gap-3 min-w-0">
+                                <AirlineLogo
+                                  code={flight.airlineCode}
+                                  name={flight.airline}
+                                  size="md"
+                                  logoUrl={flight.airlineLogoUrl}
+                                />
+                                <div className="min-w-0">
+                                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 tabular-nums whitespace-nowrap">
+                                    {flight.returnLeg ? 'Outbound' : 'Departure'} · {flight.departureTime.split(' ')[0]}
+                                  </p>
+                                  <p className="text-sm font-extrabold text-[#00026E] truncate">{flight.airline}</p>
+                                  <p className="text-[11px] text-slate-500 truncate">
+                                    {flight.flightNumber}
+                                    {flight.aircraft ? ` · ${flight.aircraft}` : ''}
+                                  </p>
+                                  {outOperatingDiff && (
+                                    <p className="text-[10px] text-slate-500 truncate">
+                                      Operated by {outOperatingDiff}
+                                    </p>
                                   )}
                                 </div>
                               </div>
-                            </div>
 
-                            <div className="sm:col-span-7 grid grid-cols-3 items-center text-center">
-                              <div>
-                                <p className="text-base font-extrabold text-[#00026E] tabular-nums">
-                                  {flight.departureTime.split(' ').pop()}
-                                </p>
-                                <p className="text-xs font-bold text-slate-800">{flight.origin}</p>
-                                <p className="text-[10px] text-slate-500 truncate">{flight.originCity}</p>
-                                {(flight.originTerminal || flight.segments?.[0]?.originTerminal) && (
-                                  <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                    {flight.originTerminal || flight.segments?.[0]?.originTerminal}
+                              <div className="sm:col-span-7 grid grid-cols-3 items-center text-center gap-2">
+                                <div className="text-left sm:text-center">
+                                  <p className="text-lg sm:text-xl font-extrabold text-[#00026E] tabular-nums leading-tight">
+                                    {flight.departureTime.split(' ').pop()}
                                   </p>
-                                )}
-                              </div>
-                              <div>
-                                <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                  {formatDurationMinutes(flight.durationMinutes)}
-                                </p>
-                                <div className="flex items-center gap-1 my-1">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
-                                  <span className="flex-1 h-px bg-slate-300" />
-                                  <Plane className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
-                                  <span className="flex-1 h-px bg-slate-300" />
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[#00026E]" />
+                                  <p className="text-xs font-bold text-slate-800">{flight.origin}</p>
+                                  <p className="text-[10px] text-slate-500 truncate">
+                                    {flight.originCity || flight.origin}
+                                    {(flight.originTerminal || outFirstSeg?.originTerminal)
+                                      ? ` · ${flight.originTerminal || outFirstSeg?.originTerminal}`
+                                      : ''}
+                                  </p>
                                 </div>
-                                <p className={`text-[10px] font-extrabold ${flight.stops === 0 ? 'text-emerald-700' : flight.stops === 1 ? 'text-[#00026E]' : 'text-amber-700'}`}>
-                                  {flight.stops === 0 ? 'Direct Non-Stop' : `${flight.stops} ${flight.stops === 1 ? 'Stop' : 'Stops'}`}
-                                </p>
-                                <p className="text-[10px] font-semibold text-slate-600 tabular-nums">
-                                  {formatFlightDistance(resolveLegDistanceKm(flight))}
-                                </p>
-                              </div>
-                              <div>
-                                <p className="text-base font-extrabold text-[#00026E] tabular-nums">
-                                  {flight.arrivalTime.split(' ').pop()}
-                                </p>
-                                <p className="text-xs font-bold text-slate-800">{flight.destination}</p>
-                                <p className="text-[10px] text-slate-500 truncate">{flight.destinationCity}</p>
-                                {(flight.destinationTerminal || flight.segments?.[flight.segments.length - 1]?.destinationTerminal) && (
-                                  <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                    {flight.destinationTerminal || flight.segments?.[flight.segments.length - 1]?.destinationTerminal}
+                                <div>
+                                  <p className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                                    {formatDurationMinutes(flight.durationMinutes)}
                                   </p>
-                                )}
+                                  <div className="flex items-center gap-1 my-1">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
+                                    <span className="flex-1 h-px bg-slate-300" />
+                                    <Plane className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
+                                    <span className="flex-1 h-px bg-slate-300" />
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[#00026E] shrink-0" />
+                                  </div>
+                                  <p className={`text-[10px] font-bold ${flight.stops === 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
+                                    {flight.stops === 0 ? 'Non-stop' : `${flight.stops} ${flight.stops === 1 ? 'stop' : 'stops'}`}
+                                  </p>
+                                  <p className="text-[10px] text-slate-500 truncate tabular-nums">
+                                    {flight.stops > 0 && flight.segments && flight.segments.length > 1
+                                      ? `via ${flight.segments.slice(0, -1).map((s) => `${s.destination}${s.layoverMinutesAfter ? ` (${formatDurationMinutes(s.layoverMinutesAfter)})` : ''}`).join(', ')}`
+                                      : formatFlightDistance(resolveLegDistanceKm(flight))}
+                                  </p>
+                                </div>
+                                <div className="text-right sm:text-center">
+                                  <p className="text-lg sm:text-xl font-extrabold text-[#00026E] tabular-nums leading-tight">
+                                    {flight.arrivalTime.split(' ').pop()}
+                                    {outDayOffset > 0 && (
+                                      <sup className="ml-0.5 text-[10px] font-extrabold text-amber-700" title={`Arrives +${outDayOffset} day${outDayOffset > 1 ? 's' : ''} later`}>
+                                        +{outDayOffset}
+                                      </sup>
+                                    )}
+                                  </p>
+                                  <p className="text-xs font-bold text-slate-800">{flight.destination}</p>
+                                  <p className="text-[10px] text-slate-500 truncate">
+                                    {flight.destinationCity || flight.destination}
+                                    {(flight.destinationTerminal || outLastSeg?.destinationTerminal)
+                                      ? ` · ${flight.destinationTerminal || outLastSeg?.destinationTerminal}`
+                                      : ''}
+                                  </p>
+                                </div>
                               </div>
                             </div>
                           </div>
 
-                          <div className="rounded-lg bg-blue-50/50 border border-blue-100 px-3 py-1.5 text-[11px] text-slate-700 flex items-start gap-2">
-                            <MapPin className="h-3.5 w-3.5 text-[#00026E] shrink-0 mt-0.5" />
-                            <p className="leading-snug">
-                              <span className="font-extrabold text-[#00026E]">
-                                {flight.returnLeg ? 'Outbound Terminal & Route: ' : 'Terminal & Route: '}
-                              </span>
-                              <span>{formatTerminalCorridorLabel(flight)}</span>
-                            </p>
-                          </div>
-
-                          {/* Outbound GDS Class Line (for Round Way clarity) */}
-                          {flight.returnLeg && activeGds?.legBreakdown?.[0] && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50/90 border border-slate-200/80 px-3 py-1.5 text-[11px] tabular-nums">
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                <span className="font-bold text-[#00026E]">
-                                  Outbound: {activeGds.legBreakdown[0].cabinName} · Class {activeGds.legBreakdown[0].rbd}
-                                </span>
-                                <span className="text-slate-300">·</span>
-                                <span className="font-mono text-[10px] text-slate-500">{activeGds.legBreakdown[0].fareBasis}</span>
-                                <span className="text-slate-300">·</span>
-                                <span className={`font-bold ${activeGds.legBreakdown[0].seatsAvailable <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                  {activeGds.legBreakdown[0].seatsAvailable >= 9 ? '9+ Seats' : `${activeGds.legBreakdown[0].seatsAvailable} Left`}
-                                </span>
-                              </div>
-                              <span className="font-bold text-[#00026E]">
-                                {formatPrice(activeGds.legBreakdown[0].legTotalPrice, flight.currency)}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Outbound Transit & Layover Summary Line */}
-                          {flight.stops > 0 && (
-                            <div className="rounded-lg bg-amber-50/70 border border-amber-200/80 px-3 py-1.5 text-[11px] text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                              <span className="font-extrabold text-amber-800">
-                                {flight.stops === 1 ? '1 Transit Stop:' : `${flight.stops} Transit Stops:`}
-                              </span>
-                              <span className="font-medium text-slate-800">
-                                {flight.transitSummary || `${flight.stops} connecting stop(s)`}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Return Leg (when Round Way) */}
-                          {flight.returnLeg && (
-                            <div className="pt-3 border-t border-dashed border-slate-200 space-y-2.5">
-                              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
-                                <div className="sm:col-span-5 flex items-center gap-3.5">
-                                  <AirlineLogo
-                                    code={flight.returnLeg.airlineCode}
-                                    name={flight.returnLeg.airline}
-                                    size="lg"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-blue-700">
-                                        Return
-                                      </span>
-                                      <span className="text-slate-300">·</span>
-                                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                        {flight.returnLeg.departureTime.split(' ')[0]}
-                                      </span>
-                                    </div>
-                                    <p className="text-sm font-bold text-[#00026E] truncate">
-                                      {flight.returnLeg.airline}
-                                    </p>
-                                    <p className="text-[11px] text-slate-500 truncate">
-                                      {flight.returnLeg.flightNumber} · {flight.returnLeg.aircraft}
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="sm:col-span-7 grid grid-cols-3 items-center text-center">
-                                  <div>
-                                    <p className="text-base font-extrabold text-[#00026E] tabular-nums">
-                                      {flight.returnLeg.departureTime.split(' ').pop()}
-                                    </p>
-                                    <p className="text-xs font-bold text-slate-800">{flight.returnLeg.origin}</p>
-                                    <p className="text-[10px] text-slate-500 truncate">{flight.returnLeg.originCity}</p>
-                                    {(flight.returnLeg.originTerminal || flight.returnLeg.segments?.[0]?.originTerminal) && (
-                                      <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                        {flight.returnLeg.originTerminal || flight.returnLeg.segments?.[0]?.originTerminal}
+                          {/* Return Slice (Round Trip) */}
+                          {flight.returnLeg && (() => {
+                            const retDayOffset = resolveDayOffset(
+                              flight.returnLeg.departureTime,
+                              flight.returnLeg.arrivalTime,
+                              flight.returnLeg.arrivalDayOffset,
+                            );
+                            const retOpName = flight.returnLeg.segments?.[0]?.operatingCarrierName;
+                            return (
+                              <div className="pt-3.5 border-t border-dashed border-slate-200 space-y-1.5">
+                                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                                  <div className="sm:col-span-5 flex items-center gap-3 min-w-0">
+                                    <AirlineLogo
+                                      code={flight.returnLeg.airlineCode}
+                                      name={flight.returnLeg.airline}
+                                      size="md"
+                                      logoUrl={flight.returnLeg.airlineCode === flight.airlineCode ? flight.airlineLogoUrl : undefined}
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 tabular-nums whitespace-nowrap">
+                                        Return · {flight.returnLeg.departureTime.split(' ')[0]}
                                       </p>
-                                    )}
-                                  </div>
-                                  <div>
-                                    <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
-                                      {formatDurationMinutes(flight.returnLeg.durationMinutes)}
-                                    </p>
-                                    <div className="flex items-center gap-1 my-1">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-slate-300" />
-                                      <span className="flex-1 h-px bg-slate-300" />
-                                      <Plane className="h-3.5 w-3.5 text-blue-700 rotate-180 shrink-0" />
-                                      <span className="flex-1 h-px bg-slate-300" />
-                                      <span className="h-1.5 w-1.5 rounded-full bg-blue-700" />
-                                    </div>
-                                    <p className={`text-[10px] font-extrabold ${flight.returnLeg.stops === 0 ? 'text-emerald-700' : flight.returnLeg.stops === 1 ? 'text-blue-800' : 'text-amber-700'}`}>
-                                      {flight.returnLeg.stops === 0 ? 'Direct Non-Stop' : `${flight.returnLeg.stops} ${flight.returnLeg.stops === 1 ? 'Stop' : 'Stops'}`}
-                                    </p>
-                                    <p className="text-[10px] font-semibold text-slate-600 tabular-nums">
-                                      {formatFlightDistance(resolveLegDistanceKm(flight.returnLeg))}
-                                    </p>
-                                  </div>
-                                  <div>
-                                    <p className="text-base font-extrabold text-[#00026E] tabular-nums">
-                                      {flight.returnLeg.arrivalTime.split(' ').pop()}
-                                    </p>
-                                    <p className="text-xs font-bold text-slate-800">{flight.returnLeg.destination}</p>
-                                    <p className="text-[10px] text-slate-500 truncate">{flight.returnLeg.destinationCity}</p>
-                                    {(flight.returnLeg.destinationTerminal || flight.returnLeg.segments?.[flight.returnLeg.segments.length - 1]?.destinationTerminal) && (
-                                      <p className="text-[10px] font-semibold text-blue-700 truncate">
-                                        {flight.returnLeg.destinationTerminal || flight.returnLeg.segments?.[flight.returnLeg.segments.length - 1]?.destinationTerminal}
+                                      <p className="text-sm font-extrabold text-[#00026E] truncate">
+                                        {flight.returnLeg.airline}
                                       </p>
-                                    )}
+                                      <p className="text-[11px] text-slate-500 truncate">
+                                        {flight.returnLeg.flightNumber}
+                                        {flight.returnLeg.aircraft ? ` · ${flight.returnLeg.aircraft}` : ''}
+                                      </p>
+                                      {retOpName && (
+                                        <p className="text-[10px] text-slate-500 truncate">
+                                          Operated by {retOpName}
+                                        </p>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="sm:col-span-7 grid grid-cols-3 items-center text-center gap-2">
+                                    <div className="text-left sm:text-center">
+                                      <p className="text-lg sm:text-xl font-extrabold text-[#00026E] tabular-nums leading-tight">
+                                        {flight.returnLeg.departureTime.split(' ').pop()}
+                                      </p>
+                                      <p className="text-xs font-bold text-slate-800">{flight.returnLeg.origin}</p>
+                                      <p className="text-[10px] text-slate-500 truncate">
+                                        {flight.returnLeg.originCity || flight.returnLeg.origin}
+                                        {(flight.returnLeg.originTerminal || flight.returnLeg.segments?.[0]?.originTerminal)
+                                          ? ` · ${flight.returnLeg.originTerminal || flight.returnLeg.segments?.[0]?.originTerminal}`
+                                          : ''}
+                                      </p>
+                                    </div>
+                                    <div>
+                                      <p className="text-[11px] font-semibold text-slate-600 tabular-nums">
+                                        {formatDurationMinutes(flight.returnLeg.durationMinutes)}
+                                      </p>
+                                      <div className="flex items-center gap-1 my-1">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-slate-300 shrink-0" />
+                                        <span className="flex-1 h-px bg-slate-300" />
+                                        <Plane className="h-3.5 w-3.5 text-blue-700 rotate-180 shrink-0" />
+                                        <span className="flex-1 h-px bg-slate-300" />
+                                        <span className="h-1.5 w-1.5 rounded-full bg-blue-700 shrink-0" />
+                                      </div>
+                                      <p className={`text-[10px] font-bold ${flight.returnLeg.stops === 0 ? 'text-emerald-700' : 'text-slate-700'}`}>
+                                        {flight.returnLeg.stops === 0 ? 'Non-stop' : `${flight.returnLeg.stops} ${flight.returnLeg.stops === 1 ? 'stop' : 'stops'}`}
+                                      </p>
+                                      <p className="text-[10px] text-slate-500 truncate tabular-nums">
+                                        {flight.returnLeg.stops > 0 && flight.returnLeg.segments && flight.returnLeg.segments.length > 1
+                                          ? `via ${flight.returnLeg.segments.slice(0, -1).map((s) => `${s.destination}${s.layoverMinutesAfter ? ` (${formatDurationMinutes(s.layoverMinutesAfter)})` : ''}`).join(', ')}`
+                                          : formatFlightDistance(resolveLegDistanceKm(flight.returnLeg))}
+                                      </p>
+                                    </div>
+                                    <div className="text-right sm:text-center">
+                                      <p className="text-lg sm:text-xl font-extrabold text-[#00026E] tabular-nums leading-tight">
+                                        {flight.returnLeg.arrivalTime.split(' ').pop()}
+                                        {retDayOffset > 0 && (
+                                          <sup className="ml-0.5 text-[10px] font-extrabold text-amber-700" title={`Arrives +${retDayOffset} day${retDayOffset > 1 ? 's' : ''} later`}>
+                                            +{retDayOffset}
+                                          </sup>
+                                        )}
+                                      </p>
+                                      <p className="text-xs font-bold text-slate-800">{flight.returnLeg.destination}</p>
+                                      <p className="text-[10px] text-slate-500 truncate">
+                                        {flight.returnLeg.destinationCity || flight.returnLeg.destination}
+                                        {(flight.returnLeg.destinationTerminal || flight.returnLeg.segments?.[flight.returnLeg.segments.length - 1]?.destinationTerminal)
+                                          ? ` · ${flight.returnLeg.destinationTerminal || flight.returnLeg.segments?.[flight.returnLeg.segments.length - 1]?.destinationTerminal}`
+                                          : ''}
+                                      </p>
+                                    </div>
                                   </div>
                                 </div>
                               </div>
-
-                              <div className="rounded-lg bg-blue-50/40 border border-blue-100 px-3 py-1.5 text-[11px] text-slate-700 flex items-start gap-2">
-                                <MapPin className="h-3.5 w-3.5 text-blue-700 shrink-0 mt-0.5" />
-                                <p className="leading-snug">
-                                  <span className="font-extrabold text-blue-800">Return Terminal &amp; Route: </span>
-                                  <span>{formatTerminalCorridorLabel(flight.returnLeg)}</span>
-                                </p>
-                              </div>
-
-                              {activeGds?.legBreakdown?.[1] && (
-                                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50/50 border border-blue-200/70 px-3 py-1.5 text-[11px] tabular-nums">
-                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                                    <span className="font-bold text-blue-800">
-                                      Return: {activeGds.legBreakdown[1].cabinName} · Class {activeGds.legBreakdown[1].rbd}
-                                    </span>
-                                    <span className="text-slate-300">·</span>
-                                    <span className="font-mono text-[10px] text-slate-500">{activeGds.legBreakdown[1].fareBasis}</span>
-                                    <span className="text-slate-300">·</span>
-                                    <span className={`font-bold ${activeGds.legBreakdown[1].seatsAvailable <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                      {activeGds.legBreakdown[1].seatsAvailable >= 9 ? '9+ Seats' : `${activeGds.legBreakdown[1].seatsAvailable} Left`}
-                                    </span>
-                                  </div>
-                                  <span className="font-bold text-blue-900">
-                                    {formatPrice(activeGds.legBreakdown[1].legTotalPrice, flight.currency)}
-                                  </span>
-                                </div>
-                              )}
-
-                              {flight.returnLeg.stops > 0 && flight.returnLeg.transitSummary && (
-                                <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-1.5 text-[11px] text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-0.5 tabular-nums">
-                                  <span className="font-bold text-blue-800">Return Transit:</span>
-                                  <span>{flight.returnLeg.transitSummary}</span>
-                                </div>
-                              )}
-                            </div>
-                          )}
+                            );
+                          })()}
                         </>
                       )}
 
-                      {/* Active Booking Class, Seat Inventory & Baggage Strip */}
-                      <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 tabular-nums">
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                          <span className="font-bold text-[#00026E]">
-                            {displayCabinName} · Class {displayRbd}
-                          </span>
-                          {activeGds?.fareBasis && (
-                            <>
-                              <span className="text-slate-300">·</span>
-                              <span className="font-mono text-[10px] text-slate-500">
-                                {activeGds.fareBasis}
-                              </span>
-                            </>
-                          )}
-                          <span className="text-slate-300">·</span>
-                          <span className={`font-bold ${displaySeats <= 4 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                            {displaySeats >= 9 ? '9+ Seats Available' : `${displaySeats} ${displaySeats === 1 ? 'Seat' : 'Seats'} Left`}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2 text-slate-700 font-medium">
+                      {/* Unboxed Duffel-Style Rules, Baggage, Amenities & Emissions Footer Line */}
+                      <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-600 tabular-nums">
+                        <span className="inline-flex items-center gap-1 font-semibold text-slate-800">
                           <Luggage className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
-                          <span>
-                            {displayChecked} · {displayCarryOn}
-                          </span>
-                        </div>
+                          {displayChecked}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Briefcase className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                          {displayCarryOn}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className={`font-semibold ${refundInfo.toneClass}`}>
+                          {refundInfo.text}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className={`font-semibold ${changeInfo.toneClass}`}>
+                          {changeInfo.text}
+                        </span>
+                        {amenitiesList.length > 0 && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="inline-flex items-center gap-1 text-slate-600">
+                              <Wifi className="h-3 w-3 text-slate-400 shrink-0" />
+                              {amenitiesList.join(', ')}
+                            </span>
+                          </>
+                        )}
+                        {typeof emissionsKg === 'number' && emissionsKg > 0 && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-300">·</span>
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                              <Leaf className="h-3 w-3 shrink-0" />
+                              {emissionsKg.toLocaleString()} kg CO₂
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true" className="text-slate-300">·</span>
+                        <span className={`font-semibold ${displaySeats <= 3 ? 'text-rose-700' : 'text-slate-600'}`}>
+                          {displaySeats >= 9 ? '9+ seats left' : `${displaySeats} left`}
+                        </span>
                       </div>
 
-                      {/* Interactive GDS · NDC Direct · Sabre GDS Fare Channel Selector Cards */}
-                      <div className="pt-2.5 border-t border-slate-100 space-y-2">
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                          <span className="font-extrabold uppercase tracking-wider text-[#00026E] flex items-center gap-1.5">
-                            <Cpu className="h-3.5 w-3.5 text-[#00026E]" />
-                            Distribution Channels · {activeChannel.channelLabel} Active
+                      {/* Subtle Duffel Fare Brand & Route Strip */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>
+                          <span className="font-semibold text-[#00026E]">{displayFareBrand}</span>
+                          {' · '}
+                          {displayCabinName} ({displayRbd})
+                          {activeGds?.fareBasis || activeTier?.fareBasis ? ` · ${activeTier?.fareBasis || activeGds?.fareBasis}` : ''}
+                          {' · '}
+                          {resolveFlightScope(flight) === 'domestic' ? 'Domestic' : 'International'}
+                        </span>
+                        {carriageUrl && (
+                          <a
+                            href={carriageUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-blue-700 hover:underline font-medium"
+                          >
+                            <span>Conditions of carriage</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Right: Duffel-Style Itemized Price Column & Actions */}
+                    <div className="md:col-span-4 md:border-l md:border-slate-200/80 md:pl-5 flex flex-col justify-between space-y-3">
+                      <div className="text-left md:text-right space-y-1">
+                        <div className="flex items-center md:justify-end gap-2 flex-wrap text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                          {isDuffelOffer && (
+                            <span className={flight.duffelLiveMode ? 'text-emerald-700' : 'text-amber-700'}>
+                              {flight.duffelLiveMode ? 'Live Offer' : 'Sandbox Offer'}
+                            </span>
+                          )}
+                          {isDuffelOffer && <span aria-hidden="true" className="text-slate-300">·</span>}
+                          <span>
+                            {flight.multiLegs?.length
+                              ? `Multi-City (${flight.multiLegs.length} legs)`
+                              : flight.returnLeg
+                                ? 'Round trip'
+                                : 'One way'}
                           </span>
-                          <span className="text-[10px] font-semibold text-slate-500 tabular-nums">
-                            {flight.gdsMeta?.apiHiverVerified
-                              ? `APIHiver Verified · ${flight.gdsMeta.airlineIcao || flight.airlineCode} (${flight.gdsMeta.originIcao || flight.origin}→${flight.gdsMeta.destIcao || flight.destination})`
-                              : 'IATA Multi-Channel Tariff Feed'}
-                          </span>
+                          {isLowestActive && (
+                            <>
+                              <span aria-hidden="true" className="text-slate-300">·</span>
+                              <span className="text-emerald-700">Lowest fare</span>
+                            </>
+                          )}
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                          {channelFares.map((ch, cIdx) => {
-                            const isPicked = activeChannel.channelKey === ch.channelKey;
-                            const scaledPrice = resolveChannelScaledPrice(ch, activeGds, flight.basePrice);
-                            const sabreCh = channelFares.find((c) => c.channelKey === 'sabre') ?? ch;
-                            const sabreScaled = resolveChannelScaledPrice(sabreCh, activeGds, flight.basePrice);
-                            const isNdc = ch.channelKey === 'ndc';
-                            const isSabre = ch.channelKey === 'sabre';
-                            const savingsLabel = resolveChannelSavingsLabel(ch, scaledPrice, sabreScaled, flight.currency);
-                            return (
-                              <motion.button
-                                key={`${flight.id}_ch_${ch.channelKey}`}
-                                type="button"
-                                data-selected={isPicked ? 'true' : 'false'}
-                                whileTap={{ scale: 0.985 }}
-                                onClick={() => {
-                                  setSelectedChannelByFlight((prev) => ({ ...prev, [flight.id]: ch.channelKey }));
-                                  setSelectedTierIdByFlight((prev) => {
-                                    if (!prev[flight.id]) return prev;
-                                    const next = { ...prev };
-                                    delete next[flight.id];
-                                    return next;
-                                  });
-                                }}
-                                className={`mti-option-card relative rounded-xl border p-2.5 text-left transition-all cursor-pointer ${
-                                  isPicked
-                                    ? 'border-[#00026E] bg-[#00026E]/[0.05] ring-1 ring-[#00026E]/25 shadow-xs'
-                                    : 'border-slate-200 bg-white/90 hover:border-[#00026E]/50 hover:bg-slate-50/70'
-                                }`}
-                              >
-                                {isPicked && (
-                                  <motion.span
-                                    layoutId={`mtiChActive_${flight.id}`}
-                                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                                    className="pointer-events-none absolute inset-0 rounded-xl border-2 border-[#00026E]"
-                                  />
-                                )}
-                                <div className="flex items-center justify-between gap-1.5">
-                                  <span className="inline-flex items-center gap-1 text-[11px] font-extrabold text-[#00026E] truncate">
-                                    {isSabre ? (
-                                      <Radio className="h-3 w-3 shrink-0 text-[#00026E]" />
-                                    ) : isNdc ? (
-                                      <Zap className="h-3 w-3 shrink-0 text-emerald-600" />
-                                    ) : (
-                                      <Globe className="h-3 w-3 shrink-0 text-blue-700" />
-                                    )}
-                                    <span className="truncate">{ch.channelLabel}</span>
-                                  </span>
-                                  {isPicked ? (
-                                    <span className="inline-flex items-center gap-1 text-[9px] font-extrabold uppercase text-emerald-700 whitespace-nowrap">
-                                      {(cIdx === 0 || ch.isLowest) && <span>LOWEST ·</span>}
-                                      <CheckCircle2 className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
-                                    </span>
-                                  ) : (cIdx === 0 || ch.isLowest) ? (
-                                    <span className="text-[9px] font-extrabold uppercase text-emerald-700 whitespace-nowrap">
-                                      Lowest 1st
-                                    </span>
-                                  ) : null}
-                                </div>
-
-                                <div className="mt-1 flex items-baseline justify-between gap-2 tabular-nums">
-                                  <span className="text-sm font-extrabold text-[#00026E]">
-                                    {formatPrice(scaledPrice, flight.currency)}
-                                  </span>
-                                  <span className="font-mono text-[10px] text-slate-500 truncate">
-                                    {ch.fareBasis}
-                                  </span>
-                                </div>
-
-                                <p className={`mt-0.5 text-[10px] font-bold truncate ${
-                                  isNdc ? 'text-emerald-700' : isSabre ? 'text-[#00026E]/80' : 'text-blue-800'
-                                }`}>
-                                  {savingsLabel}
-                                </p>
-                                <p className="text-[10px] text-slate-500 truncate mt-0.5">
-                                  {ch.ticketingMode}
-                                </p>
-                              </motion.button>
-                            );
-                          })}
-                        </div>
-
-                        {/* Animated Active Channel Protocol, Policy & Benefit Inspector */}
                         <AnimatePresence mode="wait">
                           <motion.div
-                            key={`${flight.id}_active_${activeChannel.channelKey}`}
+                            key={`${flight.id}_${activeTier?.id || activeChannel.channelKey}_${displayRbd}_${displayPrice}`}
                             initial={{ opacity: 0, y: 4 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -4 }}
-                            transition={{ duration: 0.18, ease: 'easeOut' }}
-                            className="rounded-xl border border-slate-200 bg-white/85 px-3 py-2 text-[11px] text-slate-700 space-y-1 shadow-2xs"
+                            transition={{ duration: 0.16 }}
+                            className="text-2xl sm:text-[26px] font-extrabold text-[#00026E] tabular-nums tracking-tight leading-tight"
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="font-extrabold text-[#00026E]">
-                                {activeChannel.channelLabel} · {activeChannel.protocol}
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                Class {activeChannel.rbd} · {activeChannel.seatsAvailable} seats left
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-slate-600">
-                              <span>{activeChannel.refundRule}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{activeChannel.reissueRule}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>{activeChannel.seatSelectionRule}</span>
-                            </div>
-                            {activeChannel.highlights && activeChannel.highlights.length > 0 && (
-                              <p className="text-[10px] font-medium text-[#00026E]/80">
-                                {activeChannel.highlights.join(' · ')}
-                              </p>
-                            )}
+                            {formatPrice(displayPrice, flight.currency)}
                           </motion.div>
                         </AnimatePresence>
+
+                        <p className="text-[11px] text-slate-600 tabular-nums">
+                          Base {formatPrice(displayBase, flight.currency)} + Taxes {formatPrice(displayTax, flight.currency)}
+                          <span className="text-slate-400"> / traveler</span>
+                        </p>
+
+                        {travelersCount > 1 && (
+                          <div className="text-[11px] font-bold text-[#00026E] tabular-nums leading-snug">
+                            <span className="block">{formatPrice(aggregateDisplayTotal, flight.currency)} total · {travelersCount} travelers</span>
+                            <span className="block text-[10px] font-semibold text-blue-700 whitespace-nowrap">({paxBreakdownText})</span>
+                          </div>
+                        )}
+
+                        {expiryLabel && (
+                          <p className="inline-flex items-center md:justify-end gap-1 text-[10px] font-semibold text-amber-800 w-full tabular-nums">
+                            <Clock className="h-3 w-3 shrink-0" />
+                            <span>{expiryLabel}</span>
+                          </p>
+                        )}
+
+                        {agentPricingEligible && showAgentPrice && (
+                          <div className="mt-1.5 rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-right space-y-0.5">
+                            <div className="flex items-center justify-between gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
+                              <span>Agent Net</span>
+                              <span className="tabular-nums">-{cardGroupFare.agentAppliedPercent}% on Base</span>
+                            </div>
+                            <div className="text-base font-black text-emerald-900 tabular-nums">
+                              {formatPrice(cardUnitAgentFare.agentPriceUsd, flight.currency)}
+                              {travelersCount > 1 && <span className="text-[10px] font-semibold text-emerald-700"> / pax</span>}
+                            </div>
+                            <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                              Base {formatPrice(cardUnitAgentFare.agentBaseUsd, flight.currency)} + Tax {formatPrice(cardUnitAgentFare.agentTaxUsd, flight.currency)}
+                            </div>
+                            {travelersCount > 1 ? (
+                              <div className="pt-0.5 border-t border-emerald-200/70 text-[10px] font-extrabold text-emerald-900 tabular-nums">
+                                Total Booking: {formatPrice(cardGroupFare.totalAmount, flight.currency)} (Save {formatPrice(cardGroupFare.agentDiscountAmount, flight.currency)})
+                              </div>
+                            ) : (
+                              <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
+                                Save {formatPrice(cardUnitAgentFare.savingsUsd, flight.currency)}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        <p className="inline-flex items-center md:justify-end gap-1 text-[10px] font-semibold text-amber-800 w-full tabular-nums">
+                          <Award className="h-3 w-3" /> +{flight.loyaltyPoints ?? 120} MTI pts
+                        </p>
                       </div>
 
-                      {/* GDS Interactive RBD Booking-Class Availability & Pricing Strip */}
-                      {showGdsMatrix && gdsClasses.length > 0 && (
-                        <div className="mti-fare-list-bg rounded-xl border border-slate-200 p-3 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
-                            <span className="font-extrabold uppercase tracking-wider text-[#00026E]">
-                              GDS Seat Classes ({gdsClasses.length} RBDs · Lowest Default: Class {lowestGds?.rbd || gdsClasses[0].rbd})
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDrawerTab('seats');
-                                setDrawerFlight(flight);
-                              }}
-                              className="font-bold text-blue-700 hover:underline cursor-pointer"
-                            >
-                              Full GDS Seat Matrix →
-                            </button>
-                          </div>
-                          <div className="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-7 gap-1.5">
-                            {gdsClasses.map((gds, gIdx) => {
-                              const isSelected = activeGds?.rbd === gds.rbd;
-                              const isFirstLowest = gIdx === 0;
-                              const lowSeats = gds.seatsAvailable <= 3;
-                              const rbdScaledPrice = resolveChannelScaledPrice(activeChannel, gds, flight.basePrice);
-                              return (
-                                <button
-                                  key={`${flight.id}_rbd_${gds.rbd}`}
-                                  type="button"
-                                  data-selected={isSelected ? 'true' : 'false'}
-                                  onClick={() => {
-                                    setSelectedGdsByFlight((prev) => ({ ...prev, [flight.id]: gds.rbd }));
-                                    setSelectedTierIdByFlight((prev) => {
-                                      if (!prev[flight.id]) return prev;
-                                      const next = { ...prev };
-                                      delete next[flight.id];
-                                      return next;
-                                    });
-                                  }}
-                                  title={`${gds.cabinName} · Class ${gds.rbd} (${gds.fareBasis}) · ${gds.seatStatusText} · ${gds.checkedBaggage}`}
-                                  className={`mti-option-card rounded-lg border px-2 py-1.5 text-left transition-colors cursor-pointer tabular-nums ${
-                                    isSelected
-                                      ? 'border-[#00026E] bg-[#00026E] text-white shadow-xs'
-                                      : isFirstLowest
-                                        ? 'border-emerald-300 bg-emerald-50/70 hover:border-[#00026E]/60 text-slate-800'
-                                        : 'border-slate-200 bg-white hover:border-[#00026E]/50 text-slate-800'
-                                  }`}
-                                >
-                                  <div className="flex items-center justify-between gap-1 font-mono text-[11px] font-extrabold leading-tight">
-                                    <span>{gds.rbd}{gds.seatsAvailable}</span>
-                                    <span className={`text-[9px] font-sans font-bold ${
-                                      isSelected
-                                        ? 'text-[#FCCD03]'
-                                        : isFirstLowest
-                                          ? 'text-emerald-700'
-                                          : lowSeats
-                                            ? 'text-rose-700'
-                                            : 'text-slate-500'
-                                    }`}>
-                                      {isFirstLowest ? '1ST' : gds.cabinCode}
-                                    </span>
-                                  </div>
-                                  <div className={`text-[10px] font-bold mt-0.5 truncate ${
-                                    isSelected ? 'text-blue-100' : 'text-[#00026E]'
-                                  }`}>
-                                    {formatPrice(rbdScaledPrice, flight.currency)}
-                                  </div>
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="md:col-span-4 md:border-l md:border-slate-200/70 md:pl-4 flex flex-col justify-center">
-                      <div className="mti-price-box-animated rounded-2xl p-4 w-full space-y-3">
-                        <div className="relative z-10 text-right space-y-1">
-                          <div className="flex items-center justify-end gap-1.5 flex-wrap">
-                            {isLowestActive && (
-                              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-emerald-800">
-                                <Sparkles className="h-3 w-3 text-emerald-700" /> Lowest Selected 1st
-                              </span>
-                            )}
-                            <span className="text-[10px] uppercase tracking-wider font-extrabold text-[#00026E]/80">
-                              {activeChannel.shortLabel}
-                              {' · '}
-                              {flight.multiLegs && flight.multiLegs.length > 0
-                                ? `Multi-City (${flight.multiLegs.length} Legs) · Class ${displayRbd}`
-                                : flight.returnLeg
-                                  ? `Round Trip · Class ${displayRbd}`
-                                  : `Class ${displayRbd}`}
-                            </span>
-                          </div>
-                          <AnimatePresence mode="wait">
-                            <motion.div
-                              key={`${flight.id}_${activeChannel.channelKey}_${displayRbd}_${displayPrice}`}
-                              initial={{ opacity: 0, y: 5, scale: 0.98 }}
-                              animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={{ opacity: 0, y: -5, scale: 0.98 }}
-                              transition={{ duration: 0.18, ease: 'easeOut' }}
-                              className="text-2xl font-extrabold text-[#00026E] tabular-nums tracking-tight"
-                            >
-                              {formatPrice(displayPrice, flight.currency)}
-                            </motion.div>
-                          </AnimatePresence>
-                          {agentPricingEligible && showAgentPrice && (() => {
-                            const agentFare = calculateAgentFlightFare(
-                              displayPrice,
-                              settings.agentDiscountPercent ?? 6,
-                              userProfile?.agentCommissionPercent,
-                            );
-                            return (
-                              <motion.div
-                                initial={{ opacity: 0, y: 4 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                className="mt-1.5 rounded-xl bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 border border-emerald-300/90 px-2.5 py-2 text-right shadow-2xs"
-                              >
-                                <div className="flex items-center justify-between gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-800">
-                                  <span className="inline-flex items-center gap-1">
-                                    <Sparkles className="h-3 w-3 text-emerald-600" />
-                                    Agent Net Price
-                                  </span>
-                                  <span className="rounded bg-emerald-600 text-white px-1.5 py-0.5 text-[9px] tabular-nums">
-                                    -{agentFare.appliedPercent}%
-                                  </span>
-                                </div>
-                                <div className="text-base font-black text-emerald-900 tabular-nums mt-0.5">
-                                  {formatPrice(agentFare.agentPriceUsd, flight.currency)}
-                                </div>
-                                <div className="text-[10px] font-semibold text-emerald-700 tabular-nums">
-                                  Save {formatPrice(agentFare.savingsUsd, flight.currency)} vs Gross
-                                </div>
-                              </motion.div>
-                            );
-                          })()}
-                          <p className="text-[10px] font-semibold text-slate-600 truncate">
-                            {activeChannel.protocol}
-                          </p>
-                          <p className="inline-flex items-center justify-end gap-1 text-[10px] font-bold text-amber-800 w-full tabular-nums">
-                            <Award className="h-3 w-3" /> +{flight.loyaltyPoints ?? 120} pts
-                            {displayRefundable ? ' · Refundable' : ' · Non-Ref'}
-                          </p>
-                        </div>
-
-                        <div className="relative z-10 pt-2 border-t border-slate-200/80 space-y-2">
-                          <div className="flex items-center justify-end gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!firebaseUser) {
-                                  onOpenAuth();
-                                  return;
-                                }
-                                void toggleSavedItem({
-                                  id: savedId,
-                                  itemType: 'flight',
-                                  title: `${flight.airline} (${formatFlightRouteChain(flight)})`,
-                                  subtitle: `${activeChannel.shortLabel} · ${flight.multiLegs?.length ? flight.multiLegs.map((lg) => lg.flightNumber).join(' / ') : flight.flightNumber} · Class ${displayRbd} · ${flight.departureTime}`,
-                                  price: displayPrice,
-                                  currency: flight.currency,
-                                });
-                              }}
-                              className={`mti-option-card p-2 rounded-lg border cursor-pointer ${
-                                isSaved
-                                  ? 'bg-amber-50 border-amber-300 text-amber-700'
-                                  : 'bg-white/90 border-slate-200 text-slate-600 hover:bg-white'
-                              }`}
-                              aria-label="Save flight"
-                            >
-                              <Bookmark className="h-4 w-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setDrawerTab('itinerary');
-                                setDrawerFlight(flight);
-                              }}
-                              className="mti-option-card flex-1 rounded-lg border border-slate-200 bg-white/90 hover:bg-white px-3 py-2 text-xs font-bold text-[#00026E] whitespace-nowrap cursor-pointer"
-                            >
-                              Flight Details
-                            </button>
-                          </div>
+                      <div className="space-y-2 pt-2 border-t border-slate-100">
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() =>
-                              onSelectFare(
-                                flight,
-                                buildFareOptionFromChannel(activeChannel, activeGds, flight.basePrice),
-                              )
-                            }
-                            className="mti-cta-sheen w-full rounded-xl bg-[#00026E] hover:bg-[#05088f] px-3.5 py-2.5 text-xs font-extrabold text-white whitespace-nowrap shadow-xs cursor-pointer"
+                            onClick={() => {
+                              if (!firebaseUser) {
+                                onOpenAuth();
+                                return;
+                              }
+                              void toggleSavedItem({
+                                id: savedId,
+                                itemType: 'flight',
+                                title: `${flight.airline} (${formatFlightRouteChain(flight)})`,
+                                subtitle: `${displayFareBrand} · ${flight.multiLegs?.length ? flight.multiLegs.map((lg) => lg.flightNumber).join(' / ') : flight.flightNumber} · Class ${displayRbd} · ${flight.departureTime}`,
+                                price: agentPricingEligible ? cardUnitAgentFare.agentPriceUsd : displayPrice,
+                                currency: flight.currency,
+                              });
+                            }}
+                            className={`mti-option-card p-2 rounded-lg border cursor-pointer shrink-0 ${
+                              isSaved
+                                ? 'bg-amber-50 border-amber-300 text-amber-700'
+                                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                            }`}
+                            aria-label="Save flight"
                           >
-                            Book {activeChannel.shortLabel} ({displayRbd})
+                            <Bookmark className="h-4 w-4" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => setExpandedFlightId(expanded ? null : flight.id)}
-                            className="mti-cta-sheen w-full rounded-xl bg-[#FCCD03] hover:bg-[#eec100] px-4 py-2 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                            onClick={() => {
+                              setDrawerTab('itinerary');
+                              setDrawerFlight(flight);
+                            }}
+                            className="mti-option-card flex-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-bold text-[#00026E] whitespace-nowrap cursor-pointer"
                           >
-                            <span>Compare Fares</span>
-                            {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            Flight Details
                           </button>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => onSelectFare(flight, effectiveBookingFare)}
+                          className="mti-cta-sheen w-full rounded-xl bg-[#00026E] hover:bg-[#05088f] px-3.5 py-2.5 text-xs font-extrabold text-white whitespace-nowrap shadow-xs cursor-pointer"
+                        >
+                          Select Offer ·{' '}
+                          {formatPrice(
+                            agentPricingEligible && showAgentPrice
+                              ? cardGroupFare.totalAmount
+                              : travelersCount > 1
+                                ? aggregateDisplayTotal
+                                : displayPrice,
+                            flight.currency,
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedFlightId(expanded ? null : flight.id)}
+                          className="mti-cta-sheen w-full rounded-xl bg-[#FCCD03] hover:bg-[#eec100] px-4 py-2 text-xs font-extrabold text-[#00026E] inline-flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer"
+                        >
+                          <span>
+                            {expanded
+                              ? 'Hide Fares & Rules'
+                              : `Compare Fares${fares.length > 1 ? ` (${fares.length})` : ''}`}
+                          </span>
+                          {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                        </button>
                       </div>
                     </div>
                   </div>
 
-                  {/* Expandable Select Your Fare Grid (Sabre / NDC / Global GDS + 4 Class-Based Tiers + Full All-Class GDS Seat Inventory) */}
+                  {/* Expandable Duffel-Style Fare Brands, Rules & Optional GDS Comparison */}
                   <AnimatePresence initial={false}>
-                  {expanded && (channelFares.length > 0 || fares.length > 0 || gdsClasses.length > 0) && (
+                  {expanded && (fares.length > 0 || channelFares.length > 0 || gdsClasses.length > 0) && (
                     <motion.div
                       initial={{ opacity: 0, y: -6 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, y: -6 }}
                       transition={{ duration: 0.2, ease: 'easeOut' }}
-                      className="mti-fare-list-bg border-t border-slate-200 p-4 space-y-5"
+                      className="mti-fare-list-bg border-t border-slate-200 p-4 sm:p-5 space-y-5 bg-slate-50/75"
                     >
-                      {/* Animated 3-Column Channel Comparison: Sabre GDS vs NDC Direct vs Global GDS */}
-                      <div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                          <div>
-                            <h4 className="text-xs font-extrabold text-[#00026E]">
-                              Sabre GDS · NDC Direct · Global GDS Fare Architecture (Class {displayRbd})
-                            </h4>
-                            <p className="text-[11px] text-slate-500">
-                              Full protocol, refund, reissue, and baggage comparison across all 3 distribution engines
-                            </p>
-                          </div>
-                          {flight.gdsMeta?.apiHiverVerified && (
-                            <span className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums">
-                              APIHiver ICAO Verified: {flight.gdsMeta.originIcao || flight.origin} → {flight.gdsMeta.destIcao || flight.destination}
-                            </span>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                          {channelFares.map((ch, cIdx) => {
-                            const isPickedChannel = activeChannel.channelKey === ch.channelKey;
-                            const scaledTotal = resolveChannelScaledPrice(ch, activeGds, flight.basePrice);
-                            const sabreRefCh = channelFares.find((c) => c.channelKey === 'sabre') ?? ch;
-                            const sabreScaledTotal = resolveChannelScaledPrice(sabreRefCh, activeGds, flight.basePrice);
-                            const savingsLabel = resolveChannelSavingsLabel(ch, scaledTotal, sabreScaledTotal, flight.currency);
-                            const taxPortion = Math.round(scaledTotal * (ch.channelKey === 'ndc' ? 0.23 : 0.25) * 100) / 100;
-                            const basePortion = Math.round((scaledTotal - taxPortion) * 100) / 100;
-                            return (
-                              <motion.div
-                                key={`${flight.id}_exp_ch_${ch.channelKey}`}
-                                data-selected={isPickedChannel ? 'true' : 'false'}
-                                initial={{ opacity: 0, y: 8 }}
-                                animate={{ opacity: 1, y: 0 }}
-                                transition={{ duration: 0.2, delay: cIdx * 0.04 }}
-                                className={`mti-option-card rounded-xl bg-white p-4 flex flex-col justify-between transition-all ${
-                                  isPickedChannel
-                                    ? 'border-2 border-[#00026E] shadow-sm'
-                                    : 'border border-slate-200 hover:border-[#00026E]/45'
-                                }`}
-                              >
-                                <div className="space-y-2.5">
-                                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
-                                    <div>
-                                      <p className="text-xs font-extrabold text-[#00026E] flex items-center gap-1.5">
-                                        {ch.channelKey === 'sabre' ? (
-                                          <Radio className="h-3.5 w-3.5 text-[#00026E]" />
-                                        ) : ch.channelKey === 'ndc' ? (
-                                          <Zap className="h-3.5 w-3.5 text-emerald-600" />
-                                        ) : (
-                                          <Globe className="h-3.5 w-3.5 text-blue-700" />
-                                        )}
-                                        <span>{ch.channelLabel}</span>
-                                      </p>
-                                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">{ch.protocol}</p>
-                                    </div>
-                                    <span className={`text-[10px] font-bold tabular-nums whitespace-nowrap ${
-                                      ch.isLowest ? 'text-emerald-700' : 'text-[#00026E]'
-                                    }`}>
-                                      {ch.isLowest ? 'Lowest Fare' : `${ch.seatsAvailable} Left`}
-                                    </span>
-                                  </div>
-
-                                  <div>
-                                    <p className="text-lg font-extrabold text-[#00026E] tabular-nums">
-                                      {formatPrice(scaledTotal, flight.currency)}
-                                    </p>
-                                    <p className="text-[10px] text-slate-500 tabular-nums">
-                                      Base {formatPrice(basePortion, flight.currency)} + Tax {formatPrice(taxPortion, flight.currency)} · {ch.fareBasis}
-                                    </p>
-                                    <p className={`text-[11px] font-bold mt-1 ${
-                                      ch.channelKey === 'ndc' ? 'text-emerald-700' : 'text-[#00026E]'
-                                    }`}>
-                                      {savingsLabel}
-                                    </p>
-                                  </div>
-
-                                  <div className="space-y-1.5 text-[11px] text-slate-600 border-t border-slate-100 pt-2">
-                                    <p><strong className="text-[#00026E]">Ticketing:</strong> {ch.ticketingMode}</p>
-                                    <p><strong className="text-[#00026E]">Baggage:</strong> {ch.baggageAllowance} · {ch.carryOn}</p>
-                                    <p><strong className="text-[#00026E]">Seats:</strong> {ch.seatSelectionRule}</p>
-                                    <p><strong className="text-[#00026E]">Refund:</strong> {ch.refundRule}</p>
-                                    <p><strong className="text-[#00026E]">Reissue:</strong> {ch.reissueRule}</p>
-                                  </div>
-
-                                  <ul className="space-y-1 pt-1 text-[10px] text-slate-600">
-                                    {ch.highlights.map((hl) => (
-                                      <li key={hl} className="flex items-start gap-1.5">
-                                        <Check className="h-3 w-3 text-emerald-600 shrink-0 mt-0.5" />
-                                        <span>{hl}</span>
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </div>
-
-                                <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedChannelByFlight((prev) => ({ ...prev, [flight.id]: ch.channelKey }))
-                                    }
-                                    className={`mti-option-card rounded-lg border py-2 text-[11px] font-bold whitespace-nowrap cursor-pointer ${
-                                      isPickedChannel
-                                        ? 'border-[#00026E] bg-blue-50 text-[#00026E]'
-                                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-                                    }`}
-                                  >
-                                    {isPickedChannel ? 'Active Channel' : 'Preview'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onSelectFare(
-                                        flight,
-                                        buildFareOptionFromChannel(ch, activeGds, flight.basePrice),
-                                      )
-                                    }
-                                    className="mti-cta-sheen rounded-lg bg-[#FCCD03] hover:bg-[#eec100] py-2 text-[11px] font-extrabold text-[#00026E] whitespace-nowrap cursor-pointer"
-                                  >
-                                    Book {ch.shortLabel}
-                                  </button>
-                                </div>
-                              </motion.div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
+                      {/* Primary Fare Brands & Conditions Comparison Grid */}
                       {fares.length > 0 && (
                         <div>
                           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                             <div>
                               <h4 className="text-xs font-extrabold text-[#00026E]">
-                                Select Fare by Class &amp; Seat Availability ({fares.length} Tiers · Lowest Selected First)
+                                Fare Options &amp; Conditions ({fares.length} {fares.length === 1 ? 'fare' : 'fares'} · lowest first)
                               </h4>
                               <p className="text-[11px] text-slate-500">
-                                Each fare package maps to its GDS booking class (RBD), remaining seats, baggage allowance, and tariff price
+                                {isDuffelOffer
+                                  ? 'Live Duffel API v2 fare brands with exact baggage counts, refund & change penalties, and itemized taxes'
+                                  : 'Compare baggage allowances, refund & change rules, and itemized base + tax breakdown'}
                               </p>
                             </div>
-                            {lowestGds && (
-                              <span className="text-[11px] font-mono font-bold text-emerald-700 tabular-nums">
-                                1st Default: Class {lowestGds.rbd} · {formatPrice(lowestGds.totalPrice, flight.currency)}
-                              </span>
+                            {carriageUrl && (
+                              <a
+                                href={carriageUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 hover:underline"
+                              >
+                                <span>Carrier Conditions of Carriage</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </a>
                             )}
                           </div>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+
+                          <div className={`grid grid-cols-1 sm:grid-cols-2 ${fares.length >= 3 ? 'xl:grid-cols-3' : 'lg:grid-cols-2'} gap-3`}>
                             {fares.map((fare, idx) => {
-                              const isFirstLowest = idx === 0;
-                              const isPickedFare = activeGds?.rbd && fare.rbd ? activeGds.rbd === fare.rbd : isFirstLowest;
-                              const seatsRemaining = fare.seatsAvailable ?? (isFirstLowest ? lowestGds?.seatsAvailable : undefined) ?? flight.availableSeats ?? 9;
+                              const isPickedFare = activeTier?.id === fare.id;
+                              const fareRefund = formatRuleConditionBadge(
+                                'Refund',
+                                fare.refundCondition ?? flight.refundCondition,
+                                fare.refundable,
+                                formatPrice,
+                                flight.currency,
+                              );
+                              const fareChange = formatRuleConditionBadge(
+                                'Change',
+                                fare.changeCondition ?? flight.changeCondition,
+                                fare.changeable,
+                                formatPrice,
+                                flight.currency,
+                              );
+                              const fareAmenities = formatAmenitiesList(fare.amenities ?? flight.amenities);
+                              const seatsRemaining = fare.seatsAvailable ?? flight.availableSeats ?? 9;
+                              const tierGroupFare = calculateFlightGroupFare({
+                                unitTotalPrice: fare.totalPrice,
+                                unitBaseFare: fare.baseFare,
+                                unitTaxFare: fare.taxFare,
+                                adults: searchParams.adults,
+                                children: searchParams.children,
+                                infants: searchParams.infants,
+                                isDuffelOffer,
+                                duffelTotalAmount: flight.duffelTotalAmount,
+                                duffelBaseAmount: flight.duffelBaseAmount,
+                                duffelTaxAmount: flight.duffelTaxAmount,
+                                useExactDuffelAggregate: idx === 0,
+                                applyAgentDiscount: agentPricingEligible && appliedAgentPct > 0,
+                                agentDiscountPercent: appliedAgentPct,
+                              });
+                              const fareTotalAll = tierGroupFare.grossTotalAmount;
+                              const tierUnitAgent = calculateAgentFlightFare(
+                                tierGroupFare.unitTotalPrice,
+                                settings.agentDiscountPercent ?? 6,
+                                userProfile?.agentCommissionPercent,
+                                tierGroupFare.unitBaseFare,
+                                tierGroupFare.unitTaxFare,
+                              );
                               return (
                                 <div
                                   key={fare.id}
@@ -2699,65 +3090,111 @@ export function FlightResultsView({
                                   className={`mti-option-card rounded-xl bg-white p-4 flex flex-col justify-between transition-all ${
                                     isPickedFare
                                       ? 'border-2 border-[#00026E] shadow-sm'
-                                      : 'border border-slate-200 hover:border-[#00026E]/40'
+                                      : 'border border-slate-200 hover:border-[#00026E]/45'
                                   }`}
                                 >
-                                  <div>
-                                    <div className="flex items-center justify-between gap-1.5 text-[10px] font-mono uppercase tracking-wider pb-2 border-b border-slate-100">
-                                      <span className={`font-extrabold ${isFirstLowest ? 'text-emerald-700' : 'text-[#00026E]'}`}>
-                                        {fare.rbd ? `Class ${fare.rbd}` : `Tier ${idx + 1}`}
-                                        {isFirstLowest ? ' · 1st Lowest' : ''}
-                                      </span>
-                                      <span className={`font-bold tabular-nums ${seatsRemaining <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                        {seatsRemaining >= 9 ? '9+ Seats' : `${seatsRemaining} Left`}
+                                  <div className="space-y-3">
+                                    <div className="flex items-start justify-between gap-2 pb-2 border-b border-slate-100">
+                                      <div className="min-w-0">
+                                        <p className="text-sm font-extrabold text-[#00026E] truncate">
+                                          {fare.tierName}
+                                        </p>
+                                        <p className="text-[10px] font-mono text-slate-500 mt-0.5 truncate">
+                                          {fare.cabinMarketingName || displayCabinName}
+                                          {fare.rbd ? ` · ${fare.rbd}` : ''}
+                                          {fare.fareBasis ? ` · ${fare.fareBasis}` : ''}
+                                        </p>
+                                      </div>
+                                      <span className={`text-[10px] font-bold whitespace-nowrap tabular-nums ${idx === 0 ? 'text-emerald-700' : seatsRemaining <= 3 ? 'text-rose-700' : 'text-slate-500'}`}>
+                                        {idx === 0 ? 'Lowest' : seatsRemaining >= 9 ? '9+ left' : `${seatsRemaining} left`}
                                       </span>
                                     </div>
-                                    <p className="text-xs font-extrabold text-[#00026E] mt-2">{fare.tierName}</p>
-                                    {fare.fareBasis && (
-                                      <p className="text-[10px] font-mono text-slate-500 mt-0.5">
-                                        Fare Basis: {fare.fareBasis} · {fare.cabinCode || 'ECO'}
+
+                                    <div className="space-y-1.5 text-[11px] text-slate-700">
+                                      <p className="flex items-center gap-2">
+                                        <Luggage className="h-3.5 w-3.5 text-[#00026E] shrink-0" />
+                                        <span>Checked: <strong>{fare.checkedBaggage}</strong></span>
                                       </p>
-                                    )}
-                                    <div className="mt-2.5 space-y-1.5 text-[11px] text-slate-600">
-                                      <p className="flex items-center gap-1.5">
-                                        <Briefcase className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Carry-on: {fare.carryOn}
+                                      <p className="flex items-center gap-2">
+                                        <Briefcase className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                        <span>Carry-on: {fare.carryOn}</span>
                                       </p>
-                                      <p className="flex items-center gap-1.5">
-                                        <Luggage className="h-3.5 w-3.5 text-slate-400 shrink-0" /> Baggage: {fare.checkedBaggage}
+                                      <p className={`flex items-center gap-2 font-semibold ${fareRefund.toneClass}`}>
+                                        <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{fareRefund.text}</span>
                                       </p>
-                                      <p className="flex items-center gap-1.5">
-                                        <ShieldCheck className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
-                                        {fare.refundable ? 'Refundable' : 'Non-Refundable'} · {fare.changeable ? 'Changeable' : 'Fixed'}
+                                      <p className={`flex items-center gap-2 font-semibold ${fareChange.toneClass}`}>
+                                        <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+                                        <span>{fareChange.text}</span>
                                       </p>
-                                      <p className="text-[10px] text-slate-500 tabular-nums pt-0.5">
-                                        Base {formatPrice(fare.baseFare, flight.currency)} + Tax {formatPrice(fare.taxFare, flight.currency)}
-                                      </p>
+                                      {fareAmenities.length > 0 && (
+                                        <p className="flex items-center gap-2 text-slate-600">
+                                          <PlugZap className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                                          <span>{fareAmenities.join(' · ')}</span>
+                                        </p>
+                                      )}
+                                      {typeof fare.emissionsKg === 'number' && fare.emissionsKg > 0 && (
+                                        <p className="flex items-center gap-2 text-emerald-700">
+                                          <Leaf className="h-3.5 w-3.5 shrink-0" />
+                                          <span>{fare.emissionsKg.toLocaleString()} kg CO₂</span>
+                                        </p>
+                                      )}
                                     </div>
                                   </div>
-                                  <div className="mt-4 pt-3 border-t border-slate-100">
-                                    <div className="flex items-center justify-between mb-2">
-                                      <span className="text-base font-extrabold text-[#00026E] tabular-nums">
-                                        {formatPrice(fare.totalPrice, flight.currency)}
-                                      </span>
+
+                                  <div className="mt-4 pt-3 border-t border-slate-100 space-y-2">
+                                    <div className="flex items-end justify-between gap-2">
+                                      <div>
+                                        <p className="text-lg font-extrabold text-[#00026E] tabular-nums leading-tight">
+                                          {formatPrice(fare.totalPrice, flight.currency)}
+                                        </p>
+                                        <p className="text-[10px] text-slate-500 tabular-nums">
+                                          Base {formatPrice(fare.baseFare, flight.currency)} + Tax {formatPrice(fare.taxFare, flight.currency)}
+                                        </p>
+                                        {travelersCount > 1 && (
+                                          <p className="text-[10px] font-bold text-slate-700 tabular-nums">
+                                            {formatPrice(fareTotalAll, flight.currency)} total · {travelersCount} ({paxBreakdownText})
+                                          </p>
+                                        )}
+                                        {agentPricingEligible && showAgentPrice && (
+                                          <p className="text-[10px] font-extrabold text-emerald-700 tabular-nums mt-0.5">
+                                            Agent Net: {formatPrice(travelersCount > 1 ? tierGroupFare.totalAmount : tierUnitAgent.agentPriceUsd, flight.currency)} (-{tierGroupFare.agentAppliedPercent}% base)
+                                          </p>
+                                        )}
+                                      </div>
                                       <button
                                         type="button"
-                                        onClick={() => setFareDetailModal({ flight, fare, tab: 'baggage' })}
-                                        className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                                        onClick={() => setFareDetailModal({ flight, fare, tab: 'policies' })}
+                                        className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer whitespace-nowrap"
                                       >
-                                        View More
+                                        Full Rules
                                       </button>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => onSelectFare(flight, fare)}
-                                      className={`w-full rounded-lg py-2 text-xs font-extrabold cursor-pointer transition-colors ${
-                                        isPickedFare
-                                          ? 'bg-[#00026E] hover:bg-[#05088f] text-white'
-                                          : 'bg-[#FCCD03] hover:bg-[#eec100] text-[#00026E]'
-                                      }`}
-                                    >
-                                      {fare.rbd ? `Select Class ${fare.rbd}` : 'Select Fare'}
-                                    </button>
+                                    <div className="grid grid-cols-2 gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedTierIdByFlight((prev) => ({ ...prev, [flight.id]: fare.id }));
+                                          if (fare.rbd) {
+                                            setSelectedGdsByFlight((prev) => ({ ...prev, [flight.id]: fare.rbd! }));
+                                          }
+                                        }}
+                                        className={`rounded-lg border py-1.5 text-[11px] font-bold cursor-pointer transition-colors ${
+                                          isPickedFare
+                                            ? 'border-[#00026E] bg-blue-50 text-[#00026E]'
+                                            : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {isPickedFare ? 'Selected' : 'Preview'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => onSelectFare(flight, fare)}
+                                        className="rounded-lg bg-[#00026E] hover:bg-[#05088f] py-1.5 text-[11px] font-extrabold text-white cursor-pointer transition-colors"
+                                      >
+                                        Book Fare
+                                      </button>
+                                    </div>
                                   </div>
                                 </div>
                               );
@@ -2766,114 +3203,120 @@ export function FlightResultsView({
                         </div>
                       )}
 
-                      {gdsClasses.length > 0 && (
-                        <div>
-                          <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                            <div>
-                              <h4 className="text-xs font-extrabold text-[#00026E]">
-                                All GDS Seat Classes &amp; Tariff Table ({gdsClasses.length} Booking Classes)
-                              </h4>
-                              <p className="text-[11px] text-slate-500">
-                                Ordered from lowest fare first — click Pick to preview or Book to reserve any class
-                              </p>
-                            </div>
-                            <span className="text-[11px] font-mono font-bold text-slate-600">
-                              {flight.aircraft} · {flight.multiLegs && flight.multiLegs.length > 0 ? `Multi-City (${flight.multiLegs.length} Legs) Tariff` : flight.returnLeg ? 'Round-Trip Tariff' : 'One-Way Tariff'}
+                      {/* Optional Channels & RBD Tariff Table (shown only for non-Duffel catalog flights on toggle) */}
+                      {!isDuffelOffer && (channelFares.length > 0 || (showGdsMatrix && gdsClasses.length > 0)) && (
+                        <div className="pt-3 border-t border-slate-200 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-slate-600">
+                              Advanced Channels &amp; Booking Classes ({gdsClasses.length} RBDs)
                             </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowAdvancedByFlight((prev) => ({ ...prev, [flight.id]: !prev[flight.id] }))
+                              }
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-[#00026E] cursor-pointer"
+                            >
+                              <span>{showAdvanced ? 'Hide Channels & RBDs' : 'Show Channels & RBDs'}</span>
+                              {showAdvanced ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                            </button>
                           </div>
-                          <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                            <table className="w-full text-xs text-left">
-                              <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                                <tr>
-                                  <th className="py-2 px-3">RBD</th>
-                                  <th className="py-2 px-3">Cabin</th>
-                                  <th className="py-2 px-3">Fare Basis</th>
-                                  <th className="py-2 px-3">Seats Left</th>
-                                  <th className="py-2 px-3">Baggage</th>
-                                  <th className="py-2 px-3">Rules</th>
-                                  <th className="py-2 px-3 text-right">Total Fare</th>
-                                  <th className="py-2 px-3 text-right">Action</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-100 tabular-nums">
-                                {gdsClasses.map((gds, gIdx) => {
-                                  const isPicked = activeGds?.rbd === gds.rbd;
+
+                          {showAdvanced && (
+                            <div className="space-y-4">
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                                {channelFares.map((ch) => {
+                                  const isPickedChannel = activeChannel.channelKey === ch.channelKey;
+                                  const scaledTotal = resolveChannelScaledPrice(ch, activeGds, flight.basePrice);
                                   return (
-                                    <tr
-                                      key={`exp_gds_${flight.id}_${gds.rbd}`}
-                                      className={isPicked ? 'bg-blue-50/70' : 'hover:bg-slate-50/70'}
+                                    <div
+                                      key={`${flight.id}_exp_ch_${ch.channelKey}`}
+                                      className={`rounded-xl bg-white p-3.5 flex flex-col justify-between ${
+                                        isPickedChannel ? 'border-2 border-[#00026E]' : 'border border-slate-200'
+                                      }`}
                                     >
-                                      <td className="py-2 px-3 font-mono font-extrabold text-[#00026E]">
-                                        {gds.rbd}
-                                        {gIdx === 0 && (
-                                          <span className="ml-1.5 text-[9px] font-sans font-extrabold text-emerald-700 uppercase">
-                                            1st Lowest
+                                      <div className="space-y-1.5 text-[11px] text-slate-600">
+                                        <div className="flex items-center justify-between gap-2">
+                                          <p className="font-extrabold text-[#00026E]">{ch.channelLabel}</p>
+                                          <span className="font-bold text-[#00026E] tabular-nums">
+                                            {formatPrice(scaledTotal, flight.currency)}
                                           </span>
-                                        )}
-                                      </td>
-                                      <td className="py-2 px-3 font-semibold text-slate-800">
-                                        {gds.cabinName}
-                                      </td>
-                                      <td className="py-2 px-3 font-mono text-[11px] text-slate-500">
-                                        {gds.fareBasis}
-                                      </td>
-                                      <td className={`py-2 px-3 font-bold ${gds.seatsAvailable <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                        <span>{gds.seatStatusText}</span>
-                                        {gds.legBreakdown && gds.legBreakdown.length > 1 && (
-                                          <span className="block text-[10px] font-mono font-normal text-slate-500 mt-0.5">
-                                            {gds.legBreakdown.map((lb) => `${lb.legLabel}: ${lb.rbd}${lb.seatsAvailable}`).join(' · ')}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="py-2 px-3 text-[11px] text-slate-600">
-                                        {gds.checkedBaggage} · {gds.carryOn}
-                                      </td>
-                                      <td className="py-2 px-3 text-[11px] text-slate-600">
-                                        {gds.refundable ? 'Refundable' : 'Non-Ref'} · {gds.changeable ? 'Changeable' : 'Fixed'}
-                                      </td>
-                                      <td className="py-2 px-3 text-right font-extrabold text-[#00026E]">
-                                        <span>{formatPrice(gds.totalPrice, flight.currency)}</span>
-                                        {agentPricingEligible && showAgentPrice && (
-                                          <span className="block text-[10px] font-extrabold text-emerald-700">
-                                            Agent: {formatPrice(calculateAgentFlightFare(gds.totalPrice, settings.agentDiscountPercent ?? 6, userProfile?.agentCommissionPercent).agentPriceUsd, flight.currency)}
-                                          </span>
-                                        )}
-                                      </td>
-                                      <td className="py-2 px-3 text-right">
-                                        <div className="inline-flex items-center gap-1.5">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              setSelectedGdsByFlight((prev) => ({ ...prev, [flight.id]: gds.rbd }))
-                                            }
-                                            className={`rounded-md border px-2 py-1 text-[10px] font-bold cursor-pointer ${
-                                              isPicked
-                                                ? 'border-[#00026E] bg-[#00026E] text-white'
-                                                : 'border-slate-300 text-slate-700 hover:bg-slate-100'
-                                            }`}
-                                          >
-                                            {isPicked ? 'Active' : 'Pick'}
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              onSelectFare(
-                                                flight,
-                                                buildFareOptionFromGds(gds, activeChannel, flight.basePrice),
-                                              )
-                                            }
-                                            className="rounded-md bg-[#FCCD03] hover:bg-[#eec100] px-2.5 py-1 text-[11px] font-extrabold text-[#00026E] cursor-pointer"
-                                          >
-                                            Book {gds.rbd}
-                                          </button>
                                         </div>
-                                      </td>
-                                    </tr>
+                                        <p className="text-[10px] font-mono text-slate-500">{ch.protocol} · {ch.fareBasis}</p>
+                                        <p>{ch.refundRule} · {ch.reissueRule}</p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedChannelByFlight((prev) => ({ ...prev, [flight.id]: ch.channelKey }));
+                                          setSelectedTierIdByFlight((prev) => {
+                                            if (!prev[flight.id]) return prev;
+                                            const next = { ...prev };
+                                            delete next[flight.id];
+                                            return next;
+                                          });
+                                        }}
+                                        className={`mt-2.5 w-full rounded-lg py-1.5 text-[11px] font-bold cursor-pointer ${
+                                          isPickedChannel
+                                            ? 'bg-[#00026E] text-white'
+                                            : 'border border-slate-200 text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {isPickedChannel ? 'Active Channel' : `Use ${ch.shortLabel}`}
+                                      </button>
+                                    </div>
                                   );
                                 })}
-                              </tbody>
-                            </table>
-                          </div>
+                              </div>
+
+                              {gdsClasses.length > 0 && (
+                                <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                                  <table className="w-full text-xs text-left">
+                                    <thead className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-200">
+                                      <tr>
+                                        <th className="py-2 px-3">RBD</th>
+                                        <th className="py-2 px-3">Cabin</th>
+                                        <th className="py-2 px-3">Fare Basis</th>
+                                        <th className="py-2 px-3">Seats</th>
+                                        <th className="py-2 px-3">Baggage</th>
+                                        <th className="py-2 px-3">Rules</th>
+                                        <th className="py-2 px-3 text-right">Total</th>
+                                        <th className="py-2 px-3 text-right">Action</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100 tabular-nums">
+                                      {gdsClasses.map((gds) => (
+                                        <tr key={`exp_gds_${flight.id}_${gds.rbd}`} className={activeGds?.rbd === gds.rbd ? 'bg-blue-50/70' : 'hover:bg-slate-50/70'}>
+                                          <td className="py-2 px-3 font-mono font-extrabold text-[#00026E]">{gds.rbd}</td>
+                                          <td className="py-2 px-3 font-semibold text-slate-800">{gds.cabinName}</td>
+                                          <td className="py-2 px-3 font-mono text-[11px] text-slate-500">{gds.fareBasis}</td>
+                                          <td className={`py-2 px-3 font-bold ${gds.seatsAvailable <= 3 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                                            {gds.seatStatusText}
+                                          </td>
+                                          <td className="py-2 px-3 text-[11px] text-slate-600">{gds.checkedBaggage}</td>
+                                          <td className="py-2 px-3 text-[11px] text-slate-600">
+                                            {gds.refundable ? 'Refundable' : 'Non-Ref'} · {gds.changeable ? 'Changeable' : 'Fixed'}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-extrabold text-[#00026E]">
+                                            {formatPrice(gds.totalPrice, flight.currency)}
+                                          </td>
+                                          <td className="py-2 px-3 text-right">
+                                            <button
+                                              type="button"
+                                              onClick={() => onSelectFare(flight, buildFareOptionFromGds(gds, activeChannel, flight.basePrice))}
+                                              className="rounded-md bg-[#FCCD03] hover:bg-[#eec100] px-2.5 py-1 text-[11px] font-extrabold text-[#00026E] cursor-pointer"
+                                            >
+                                              Book {gds.rbd}
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </div>
+                          )}
                         </div>
                       )}
                     </motion.div>
@@ -2888,6 +3331,7 @@ export function FlightResultsView({
 
       {/* Upgraded Aviation Boarding-Pass Style Flight Details Slide-Over Drawer (Viewport Portal Fixed) */}
       {drawerFlight && typeof document !== 'undefined' && createPortal((() => {
+        const isDrawerDuffel = Boolean(drawerFlight.duffelOfferId);
         const activeDrawerGds = getActiveGdsClass(drawerFlight);
         const drawerChannel = resolveActiveChannelForFlight(drawerFlight);
         const drawerGdsList = getSortedGdsClasses(drawerFlight);
@@ -2896,7 +3340,9 @@ export function FlightResultsView({
         const pickedTierId = selectedTierIdByFlight[drawerFlight.id];
         const activeDrawerTier = pickedTierId
           ? sortedDrawerTiers.find((t) => t.id === pickedTierId)
-          : undefined;
+          : isDrawerDuffel
+            ? sortedDrawerTiers[0]
+            : undefined;
         const effectiveDrawerFare: FlightFareOption =
           activeDrawerTier ?? buildFareOptionFromChannel(drawerChannel, activeDrawerGds, drawerFlight.basePrice);
 
@@ -2907,9 +3353,35 @@ export function FlightResultsView({
           drawerFlight.cabinName ||
           drawerFlight.cabinClass;
         const drawerSeats = effectiveDrawerFare.seatsAvailable ?? activeDrawerGds?.seatsAvailable ?? drawerFlight.availableSeats ?? 9;
-        const drawerPrice = effectiveDrawerFare.totalPrice;
-        const drawerTravelerCount = Math.max(1, searchParams.adults + searchParams.children);
-        const drawerTotalPrice = Math.round(drawerPrice * drawerTravelerCount * 100) / 100;
+        const drawerAgentPct = agentPricingEligible
+          ? resolveEffectiveAgentDiscountPercent(
+              settings.agentDiscountPercent ?? 6,
+              userProfile?.agentCommissionPercent,
+            )
+          : 0;
+        const drawerGroupFare = calculateFlightGroupFare({
+          unitTotalPrice: effectiveDrawerFare.totalPrice,
+          unitBaseFare: effectiveDrawerFare.baseFare,
+          unitTaxFare: effectiveDrawerFare.taxFare,
+          adults: searchParams.adults,
+          children: searchParams.children,
+          infants: searchParams.infants,
+          isDuffelOffer: isDrawerDuffel,
+          duffelTotalAmount: drawerFlight.duffelTotalAmount,
+          duffelBaseAmount: drawerFlight.duffelBaseAmount,
+          duffelTaxAmount: drawerFlight.duffelTaxAmount,
+          useExactDuffelAggregate: !pickedTierId || activeDrawerTier?.id === sortedDrawerTiers[0]?.id,
+          applyAgentDiscount: agentPricingEligible && drawerAgentPct > 0,
+          agentDiscountPercent: drawerAgentPct,
+        });
+        const drawerPrice = drawerGroupFare.unitTotalPrice;
+        const drawerTravelerCount = drawerGroupFare.totalCount;
+        const drawerTotalPrice = drawerGroupFare.grossTotalAmount;
+        const drawerPaxBreakdown = formatTravelerBreakdownLabel({
+          adults: drawerGroupFare.adultsCount,
+          children: drawerGroupFare.childrenCount,
+          infants: drawerGroupFare.infantsCount,
+        });
 
         return (
         <div
@@ -2929,7 +3401,7 @@ export function FlightResultsView({
               <div className="relative z-10">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3.5 min-w-0">
-                    <AirlineLogo code={drawerFlight.airlineCode} name={drawerFlight.airline} size="xl" />
+                    <AirlineLogo code={drawerFlight.airlineCode} name={drawerFlight.airline} size="xl" logoUrl={drawerFlight.airlineLogoUrl} />
                     <div className="min-w-0">
                       <p className="text-[11px] uppercase tracking-wider font-extrabold text-[#FCCD03] truncate">
                         {drawerFlight.multiLegs && drawerFlight.multiLegs.length > 0
@@ -2960,10 +3432,10 @@ export function FlightResultsView({
                 <div className="flex flex-wrap gap-1.5 mt-4 pt-3 border-t border-white/15">
                   {(
                     [
-                      ['itinerary', 'Itinerary & Transits'],
-                      ['seats', 'GDS Seats & Fares'],
+                      ['itinerary', 'Itinerary & Schedules'],
+                      ['seats', drawerFlight.duffelOfferId ? 'Cabin & Availability' : 'Seats & Classes'],
                       ['baggage', 'Baggage & Fares'],
-                      ['breakdown', 'Fare Summary'],
+                      ['breakdown', 'Fare Rules & Price'],
                     ] as const
                   ).map(([tabKey, tabLabel]) => {
                     const activeTab = drawerTab === tabKey;
@@ -2999,7 +3471,9 @@ export function FlightResultsView({
                           Customize Booking Option &amp; Fare
                         </span>
                         <p className="text-[11px] text-slate-600 mt-0.5">
-                          Select channel, booking class, or baggage tier below — live price updates in the bottom booking bar.
+                          {isDrawerDuffel
+                            ? 'Live Duffel airline offer — base fare, taxes, baggage allowances, and refund/change rules below.'
+                            : 'Select channel, booking class, or baggage tier below — live price updates in the bottom booking bar.'}
                         </p>
                       </div>
                       <span className="rounded-lg bg-[#00026E] text-[#FCCD03] px-2.5 py-1 text-[10px] font-extrabold tabular-nums">
@@ -3007,59 +3481,61 @@ export function FlightResultsView({
                       </span>
                     </div>
 
-                    {/* 1. Distribution Channel Switcher */}
-                    <div className="relative z-10 space-y-1.5">
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
-                        1. Distribution Channel
-                      </span>
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                        {drawerChannels.map((ch) => {
-                          const isPicked = !activeDrawerTier && drawerChannel.channelKey === ch.channelKey;
-                          const chPrice = resolveChannelScaledPrice(ch, activeDrawerGds, drawerFlight.basePrice);
-                          return (
-                            <motion.button
-                              key={`drw_opt_ch_${ch.channelKey}`}
-                              type="button"
-                              whileTap={{ scale: 0.98 }}
-                              data-selected={isPicked ? 'true' : 'false'}
-                              onClick={() => {
-                                setSelectedChannelByFlight((prev) => ({
-                                  ...prev,
-                                  [drawerFlight.id]: ch.channelKey,
-                                }));
-                                setSelectedTierIdByFlight((prev) => {
-                                  if (!prev[drawerFlight.id]) return prev;
-                                  const next = { ...prev };
-                                  delete next[drawerFlight.id];
-                                  return next;
-                                });
-                              }}
-                              className={`mti-option-card rounded-xl border p-2.5 text-left cursor-pointer transition-all ${
-                                isPicked
-                                  ? 'border-[#00026E] bg-gradient-to-br from-blue-50 to-amber-50/70 ring-2 ring-[#00026E]/20 shadow-xs'
-                                  : 'border-slate-200 bg-white/90 hover:border-blue-400'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-[11px] font-extrabold text-[#00026E] truncate">
-                                  {ch.channelLabel}
-                                </span>
-                                {isPicked && <CheckCircle2 className="h-3.5 w-3.5 text-[#00026E] shrink-0" />}
-                              </div>
-                              <p className="text-sm font-extrabold text-[#00026E] tabular-nums mt-0.5">
-                                {formatPrice(chPrice, drawerFlight.currency)}
-                              </p>
-                              <p className="text-[10px] text-slate-500 truncate">
-                                {ch.protocol} · {ch.baggageAllowance}
-                              </p>
-                            </motion.button>
-                          );
-                        })}
+                    {/* 1. Distribution Channel Switcher (hidden for live Duffel offers to preserve exact carrier offer totals) */}
+                    {!isDrawerDuffel && (
+                      <div className="relative z-10 space-y-1.5">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                          1. Distribution Channel
+                        </span>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          {drawerChannels.map((ch) => {
+                            const isPicked = !activeDrawerTier && drawerChannel.channelKey === ch.channelKey;
+                            const chPrice = resolveChannelScaledPrice(ch, activeDrawerGds, drawerFlight.basePrice);
+                            return (
+                              <motion.button
+                                key={`drw_opt_ch_${ch.channelKey}`}
+                                type="button"
+                                whileTap={{ scale: 0.98 }}
+                                data-selected={isPicked ? 'true' : 'false'}
+                                onClick={() => {
+                                  setSelectedChannelByFlight((prev) => ({
+                                    ...prev,
+                                    [drawerFlight.id]: ch.channelKey,
+                                  }));
+                                  setSelectedTierIdByFlight((prev) => {
+                                    if (!prev[drawerFlight.id]) return prev;
+                                    const next = { ...prev };
+                                    delete next[drawerFlight.id];
+                                    return next;
+                                  });
+                                }}
+                                className={`mti-option-card rounded-xl border p-2.5 text-left cursor-pointer transition-all ${
+                                  isPicked
+                                    ? 'border-[#00026E] bg-gradient-to-br from-blue-50 to-amber-50/70 ring-2 ring-[#00026E]/20 shadow-xs'
+                                    : 'border-slate-200 bg-white/90 hover:border-blue-400'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[11px] font-extrabold text-[#00026E] truncate">
+                                    {ch.channelLabel}
+                                  </span>
+                                  {isPicked && <CheckCircle2 className="h-3.5 w-3.5 text-[#00026E] shrink-0" />}
+                                </div>
+                                <p className="text-sm font-extrabold text-[#00026E] tabular-nums mt-0.5">
+                                  {formatPrice(chPrice, drawerFlight.currency)}
+                                </p>
+                                <p className="text-[10px] text-slate-500 truncate">
+                                  {ch.protocol} · {ch.baggageAllowance}
+                                </p>
+                              </motion.button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     {/* 2. GDS Booking Class (RBD) Switcher */}
-                    {drawerGdsList.length > 0 && (
+                    {!isDrawerDuffel && drawerGdsList.length > 0 && (
                       <div className="relative z-10 space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
@@ -3113,9 +3589,9 @@ export function FlightResultsView({
                       <div className="relative z-10 space-y-1.5">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                            3. Fare Packages &amp; Flexibility Tiers
+                            {isDrawerDuffel ? 'Live Airline Fare Packages' : '3. Fare Packages & Flexibility Tiers'}
                           </span>
-                          {activeDrawerTier && (
+                          {!isDrawerDuffel && activeDrawerTier && (
                             <button
                               type="button"
                               onClick={() =>
@@ -3355,7 +3831,12 @@ export function FlightResultsView({
                             <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 space-y-3">
                               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 pb-2">
                                 <div className="flex items-center gap-2.5">
-                                  <AirlineLogo code={seg.airlineCode} name={seg.airline} size="sm" />
+                                  <AirlineLogo
+                                    code={seg.airlineCode}
+                                    name={seg.airline}
+                                    size="sm"
+                                    logoUrl={seg.airlineCode === drawerFlight.airlineCode ? drawerFlight.airlineLogoUrl : undefined}
+                                  />
                                   <div>
                                     <p className="font-bold text-[#00026E]">
                                       {seg.airline} · {seg.flightNumber}
@@ -3363,6 +3844,11 @@ export function FlightResultsView({
                                     <p className="text-[11px] text-slate-500">
                                       {seg.aircraft || drawerFlight.aircraft} · {group.legCabin} ({group.legRbd}){group.legFareBasis ? ` · ${group.legFareBasis}` : ''}
                                     </p>
+                                    {seg.operatingCarrierName && (
+                                      <p className="text-[10px] font-semibold text-slate-600">
+                                        Operated by {seg.operatingCarrierName}{seg.operatingFlightNumber ? ` (${seg.operatingFlightNumber})` : ''}
+                                      </p>
+                                    )}
                                   </div>
                                 </div>
                                 <div className="text-right text-[11px] tabular-nums">
@@ -3370,7 +3856,7 @@ export function FlightResultsView({
                                     {group.legSeats} seats left
                                   </span>
                                   <span className="text-slate-500">
-                                    {group.legChecked}
+                                    {seg.baggageChecked || group.legChecked}
                                   </span>
                                 </div>
                               </div>
@@ -3398,26 +3884,45 @@ export function FlightResultsView({
                                   )}
                                 </div>
 
-                                <div className="py-1 px-3 rounded-lg bg-white border border-slate-200 inline-flex items-center gap-2 text-[11px] font-semibold text-slate-600 tabular-nums">
-                                  <Clock className="h-3.5 w-3.5 text-[#00026E]" />
-                                  Flight Segment {segIdx + 1}: {formatDurationMinutes(seg.durationMinutes)} ·{' '}
-                                  <span className="font-bold text-[#00026E]">
-                                    {formatFlightDistance(
-                                      seg.distanceKm ??
-                                        resolveFlightSegmentDistance({
-                                          origin: seg.origin,
-                                          destination: seg.destination,
-                                          durationMinutes: seg.durationMinutes,
-                                        }).distanceKm,
-                                    )}
-                                  </span>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <div className="py-1 px-3 rounded-lg bg-white border border-slate-200 inline-flex items-center gap-2 text-[11px] font-semibold text-slate-600 tabular-nums">
+                                    <Clock className="h-3.5 w-3.5 text-[#00026E]" />
+                                    Segment {segIdx + 1}: {formatDurationMinutes(seg.durationMinutes)} ·{' '}
+                                    <span className="font-bold text-[#00026E]">
+                                      {formatFlightDistance(
+                                        seg.distanceKm ??
+                                          resolveFlightSegmentDistance({
+                                            origin: seg.origin,
+                                            destination: seg.destination,
+                                            durationMinutes: seg.durationMinutes,
+                                          }).distanceKm,
+                                      )}
+                                    </span>
+                                  </div>
+                                  {formatAmenitiesList(seg.amenities).length > 0 && (
+                                    <span className="text-[10px] font-medium text-slate-600">
+                                      {formatAmenitiesList(seg.amenities).join(' · ')}
+                                    </span>
+                                  )}
                                 </div>
+
+                                {seg.technicalStops && seg.technicalStops.length > 0 && (
+                                  <div className="rounded-md bg-amber-50 border border-amber-200 px-2.5 py-1.5 text-[11px] text-amber-900 tabular-nums">
+                                    <strong>Technical stop{seg.technicalStops.length > 1 ? 's' : ''}: </strong>
+                                    {seg.technicalStops.map((ts) => `${ts.city || ts.airportCode} (${ts.airportCode})${ts.durationMinutes ? ` · ${formatDurationMinutes(ts.durationMinutes)}` : ''}`).join(', ')}
+                                  </div>
+                                )}
 
                                 <div className="relative">
                                   <span className="absolute -left-[19px] top-1 h-2.5 w-2.5 rounded-full bg-emerald-600 ring-4 ring-white" />
                                   <div className="flex items-baseline justify-between gap-2">
                                     <span className="text-sm font-extrabold text-[#00026E] tabular-nums">
                                       {seg.arrivalTime.split(' ').pop()}
+                                      {resolveDayOffset(seg.departureTime, seg.arrivalTime, seg.arrivalDayOffset) > 0 && (
+                                        <sup className="ml-0.5 text-[10px] font-extrabold text-amber-700">
+                                          +{resolveDayOffset(seg.departureTime, seg.arrivalTime, seg.arrivalDayOffset)}
+                                        </sup>
+                                      )}
                                     </span>
                                     <span className="text-[11px] font-semibold text-emerald-700 tabular-nums">
                                       {seg.arrivalTime.split(' ')[0]} {seg.destinationTerminal ? `· ${seg.destinationTerminal}` : ''}
@@ -3479,59 +3984,61 @@ export function FlightResultsView({
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {resolveFlightChannels(drawerFlight).map((ch) => {
-                        const drawerChannel = resolveActiveChannelForFlight(drawerFlight);
-                        const isPicked = drawerChannel.channelKey === ch.channelKey;
-                        const chPrice = resolveChannelScaledPrice(ch, activeDrawerGds, drawerFlight.basePrice);
-                        const sabreDrawerCh =
-                          resolveFlightChannels(drawerFlight).find((c) => c.channelKey === 'sabre') ?? ch;
-                        const sabreDrawerPrice = resolveChannelScaledPrice(
-                          sabreDrawerCh,
-                          activeDrawerGds,
-                          drawerFlight.basePrice,
-                        );
-                        const drawerSavings = resolveChannelSavingsLabel(
-                          ch,
-                          chPrice,
-                          sabreDrawerPrice,
-                          drawerFlight.currency,
-                        );
-                        return (
-                          <button
-                            key={`drw_ch_${ch.channelKey}`}
-                            type="button"
-                            onClick={() => {
-                              setSelectedChannelByFlight((prev) => ({
-                                ...prev,
-                                [drawerFlight.id]: ch.channelKey,
-                              }));
-                              setSelectedTierIdByFlight((prev) => {
-                                if (!prev[drawerFlight.id]) return prev;
-                                const next = { ...prev };
-                                delete next[drawerFlight.id];
-                                return next;
-                              });
-                            }}
-                            className={`rounded-lg border p-2.5 text-left cursor-pointer transition-colors ${
-                              isPicked
-                                ? 'border-[#00026E] bg-blue-50/70'
-                                : 'border-slate-200 bg-slate-50/60 hover:border-[#00026E]/50'
-                            }`}
-                          >
-                            <span className="block text-[11px] font-extrabold text-[#00026E]">
-                              {ch.channelLabel}
-                            </span>
-                            <span className="block text-sm font-extrabold text-[#00026E] tabular-nums mt-0.5">
-                              {formatPrice(chPrice, drawerFlight.currency)}
-                            </span>
-                            <span className="block text-[10px] text-slate-600 truncate mt-0.5">
-                              {drawerSavings}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
+                    {!isDrawerDuffel && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        {resolveFlightChannels(drawerFlight).map((ch) => {
+                          const drawerChannel = resolveActiveChannelForFlight(drawerFlight);
+                          const isPicked = drawerChannel.channelKey === ch.channelKey;
+                          const chPrice = resolveChannelScaledPrice(ch, activeDrawerGds, drawerFlight.basePrice);
+                          const sabreDrawerCh =
+                            resolveFlightChannels(drawerFlight).find((c) => c.channelKey === 'sabre') ?? ch;
+                          const sabreDrawerPrice = resolveChannelScaledPrice(
+                            sabreDrawerCh,
+                            activeDrawerGds,
+                            drawerFlight.basePrice,
+                          );
+                          const drawerSavings = resolveChannelSavingsLabel(
+                            ch,
+                            chPrice,
+                            sabreDrawerPrice,
+                            drawerFlight.currency,
+                          );
+                          return (
+                            <button
+                              key={`drw_ch_${ch.channelKey}`}
+                              type="button"
+                              onClick={() => {
+                                setSelectedChannelByFlight((prev) => ({
+                                  ...prev,
+                                  [drawerFlight.id]: ch.channelKey,
+                                }));
+                                setSelectedTierIdByFlight((prev) => {
+                                  if (!prev[drawerFlight.id]) return prev;
+                                  const next = { ...prev };
+                                  delete next[drawerFlight.id];
+                                  return next;
+                                });
+                              }}
+                              className={`rounded-lg border p-2.5 text-left cursor-pointer transition-colors ${
+                                isPicked
+                                  ? 'border-[#00026E] bg-blue-50/70'
+                                  : 'border-slate-200 bg-slate-50/60 hover:border-[#00026E]/50'
+                              }`}
+                            >
+                              <span className="block text-[11px] font-extrabold text-[#00026E]">
+                                {ch.channelLabel}
+                              </span>
+                              <span className="block text-sm font-extrabold text-[#00026E] tabular-nums mt-0.5">
+                                {formatPrice(chPrice, drawerFlight.currency)}
+                              </span>
+                              <span className="block text-[10px] text-slate-600 truncate mt-0.5">
+                                {drawerSavings}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 text-[11px] tabular-nums">
                       <div className="rounded-lg bg-slate-50 border border-slate-200/80 px-2.5 py-2">
                         <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Carrier Identity</p>
@@ -3944,84 +4451,161 @@ export function FlightResultsView({
                 </div>
               )}
 
-              {drawerTab === 'breakdown' && (
-                <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h4 className="font-extrabold text-[#00026E] text-sm">
-                      {drawerFlight.multiLegs && drawerFlight.multiLegs.length > 0
-                        ? `Multi-City (${drawerFlight.multiLegs.length} Legs) Fare Breakdown`
-                        : drawerFlight.returnLeg
-                          ? 'Round-Trip Base Breakdown'
-                          : 'One-Way Fare Breakdown'}
-                    </h4>
-                    <span className="text-[11px] font-mono font-bold text-[#00026E]">
-                      Class {drawerRbd}{activeDrawerGds?.fareBasis ? ` · ${activeDrawerGds.fareBasis}` : ''}
-                    </span>
-                  </div>
-                  <div className="space-y-2 text-xs">
-                    {activeDrawerGds?.legBreakdown && activeDrawerGds.legBreakdown.length > 1 && (
-                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-1.5 mb-2">
-                        <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-                          Per-Leg Fare Allocation (Class {drawerRbd})
+              {drawerTab === 'breakdown' && (() => {
+                const drwRefund = formatRuleConditionBadge(
+                  'Refund before departure',
+                  effectiveDrawerFare.refundCondition ?? drawerFlight.refundCondition,
+                  effectiveDrawerFare.refundable,
+                  formatPrice,
+                  drawerFlight.currency,
+                );
+                const drwChange = formatRuleConditionBadge(
+                  'Change before departure',
+                  effectiveDrawerFare.changeCondition ?? drawerFlight.changeCondition,
+                  effectiveDrawerFare.changeable,
+                  formatPrice,
+                  drawerFlight.currency,
+                );
+                const drwExpiry = formatOfferExpiryLabel(effectiveDrawerFare.offerExpiresAt ?? drawerFlight.duffelOfferExpiresAt);
+                const drwCarriage = getSafeHttpsHref(effectiveDrawerFare.conditionsOfCarriageUrl ?? drawerFlight.conditionsOfCarriageUrl);
+                const drwEmissions = effectiveDrawerFare.emissionsKg ?? drawerFlight.emissionsKg;
+                const drwAmenities = formatAmenitiesList(effectiveDrawerFare.amenities ?? drawerFlight.amenities);
+                return (
+                <div className="space-y-4">
+                  {/* Structured Duffel Fare Rules & Conditions */}
+                  <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                      <div>
+                        <h4 className="font-extrabold text-[#00026E] text-sm">Fare Rules &amp; Conditions</h4>
+                        <p className="text-[11px] text-slate-500">
+                          {effectiveDrawerFare.tierName} · Class {drawerRbd}
+                          {effectiveDrawerFare.fareBasis ? ` · ${effectiveDrawerFare.fareBasis}` : ''}
                         </p>
-                        {activeDrawerGds.legBreakdown.map((lb) => (
-                          <div key={`brk_lb_${lb.legIndex}`} className="flex justify-between text-[11px] tabular-nums">
-                            <span className="text-slate-700 font-medium">
-                              {lb.legLabel} ({lb.route} · {lb.flightNumber} · Class {lb.rbd})
-                            </span>
-                            <span className="font-bold text-[#00026E]">
-                              {formatPrice(lb.legTotalPrice, drawerFlight.currency)}
-                            </span>
-                          </div>
-                        ))}
+                      </div>
+                      {drwExpiry && (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 tabular-nums">
+                          <Clock className="h-3.5 w-3.5" /> {drwExpiry}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                        <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Refund Before Departure</p>
+                        <p className={`font-extrabold mt-1 ${drwRefund.toneClass}`}>{drwRefund.text}</p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                        <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Change Before Departure</p>
+                        <p className={`font-extrabold mt-1 ${drwChange.toneClass}`}>{drwChange.text}</p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                        <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Included Baggage</p>
+                        <p className="font-bold text-[#00026E] mt-1">
+                          {effectiveDrawerFare.checkedBaggage} · {effectiveDrawerFare.carryOn}
+                        </p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 border border-slate-200 p-3">
+                        <p className="text-[10px] uppercase tracking-wider font-bold text-slate-500">Cabin &amp; Emissions</p>
+                        <p className="font-bold text-[#00026E] mt-1">
+                          {drwAmenities.length > 0 ? drwAmenities.join(', ') : drawerCabin}
+                          {typeof drwEmissions === 'number' && drwEmissions > 0 ? ` · ${drwEmissions.toLocaleString()} kg CO₂` : ''}
+                        </p>
+                      </div>
+                    </div>
+
+                    {drwCarriage && (
+                      <div className="pt-1">
+                        <a
+                          href={drwCarriage}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-700 hover:underline"
+                        >
+                          <span>Read official airline Conditions of Carriage</span>
+                          <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
                       </div>
                     )}
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">Base Airfare (1 Adult · Class {drawerRbd})</span>
-                      <span className="font-bold text-slate-900 tabular-nums">
-                        {formatPrice(effectiveDrawerFare.baseFare, drawerFlight.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-600">Airport Taxes &amp; Carrier Fees</span>
-                      <span className="font-bold text-slate-900 tabular-nums">
-                        {formatPrice(effectiveDrawerFare.taxFare, drawerFlight.currency)}
-                      </span>
-                    </div>
-                    <div className="flex justify-between pt-2 border-t border-slate-200 font-extrabold text-[#00026E]">
-                      <span>Total ({drawerTravelerCount} Traveler{drawerTravelerCount > 1 ? 's' : ''})</span>
-                      <span className="tabular-nums">
-                        {formatPrice(drawerTotalPrice, drawerFlight.currency)}
-                      </span>
-                    </div>
-                    {agentPricingEligible && showAgentPrice && (() => {
-                      const drwAgent = calculateAgentFlightFare(
-                        drawerTotalPrice,
-                        settings.agentDiscountPercent ?? 6,
-                        userProfile?.agentCommissionPercent,
-                      );
-                      return (
-                        <div className="flex justify-between items-center rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-emerald-900 font-extrabold">
-                          <span>Agent Net Total (-{drwAgent.appliedPercent}%)</span>
-                          <span className="tabular-nums">{formatPrice(drwAgent.agentPriceUsd, drawerFlight.currency)}</span>
-                        </div>
-                      );
-                    })()}
                   </div>
-                  <p className="text-[11px] text-slate-500 pt-2 border-t border-slate-100">
-                    {effectiveDrawerFare.refundable
-                      ? 'Eligible for partial refund and date modification subject to airline policy.'
-                      : 'Promotional non-refundable fare tier.'}
-                  </p>
+
+                  {/* Itemized Price Breakdown */}
+                  <div className="rounded-xl bg-white border border-slate-200 p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="font-extrabold text-[#00026E] text-sm">
+                        {drawerFlight.multiLegs && drawerFlight.multiLegs.length > 0
+                          ? `Multi-City (${drawerFlight.multiLegs.length} Legs) Price Breakdown`
+                          : drawerFlight.returnLeg
+                            ? 'Round-Trip Price Breakdown'
+                            : 'One-Way Price Breakdown'}
+                      </h4>
+                      <span className="text-[11px] font-mono font-bold text-[#00026E]">
+                        {currency || drawerFlight.currency} · Class {drawerRbd}
+                      </span>
+                    </div>
+                    <div className="space-y-2 text-xs">
+                      {activeDrawerGds?.legBreakdown && activeDrawerGds.legBreakdown.length > 1 && (
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-1.5 mb-2">
+                          <p className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                            Per-Leg Fare Allocation
+                          </p>
+                          {activeDrawerGds.legBreakdown.map((lb) => (
+                            <div key={`brk_lb_${lb.legIndex}`} className="flex justify-between text-[11px] tabular-nums">
+                              <span className="text-slate-700 font-medium">
+                                {lb.legLabel} ({lb.route} · {lb.flightNumber} · Class {lb.rbd})
+                              </span>
+                              <span className="font-bold text-[#00026E]">
+                                {formatPrice(lb.legTotalPrice, drawerFlight.currency)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Base Airfare (per traveler)</span>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {formatPrice(effectiveDrawerFare.baseFare, drawerFlight.currency)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-600">Taxes &amp; Carrier Fees (per traveler)</span>
+                        <span className="font-bold text-slate-900 tabular-nums">
+                          {formatPrice(effectiveDrawerFare.taxFare, drawerFlight.currency)}
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-2 border-t border-slate-200 font-extrabold text-[#00026E]">
+                        <span>Total ({drawerTravelerCount} Traveler{drawerTravelerCount > 1 ? 's' : ''} · {drawerPaxBreakdown})</span>
+                        <span className="tabular-nums">
+                          {formatPrice(drawerTotalPrice, drawerFlight.currency)}
+                        </span>
+                      </div>
+                      {agentPricingEligible && showAgentPrice && (
+                        <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 space-y-1 text-emerald-900">
+                          <div className="flex justify-between items-center text-[11px] font-semibold text-emerald-800">
+                            <span>Agent Discount (-{drawerGroupFare.agentAppliedPercent}% on Base {formatPrice(drawerGroupFare.baseAmount, drawerFlight.currency)})</span>
+                            <span className="tabular-nums">-{formatPrice(drawerGroupFare.agentDiscountAmount, drawerFlight.currency)}</span>
+                          </div>
+                          <div className="flex justify-between items-center font-extrabold pt-1 border-t border-emerald-200/70">
+                            <span>Agent Net Total (Base Net + Tax)</span>
+                            <span className="tabular-nums">{formatPrice(drawerGroupFare.totalAmount, drawerFlight.currency)}</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Colorful Animated Sticky Drawer Booking Footer */}
             <div className="mti-drawer-footer-colorful shrink-0 border-t border-blue-200/90 px-4 sm:px-6 py-3.5 sm:py-4 flex flex-wrap items-center justify-between gap-3">
               <div className="relative z-10 min-w-0 flex-1">
                 <p className="text-[10px] uppercase tracking-wider font-extrabold text-blue-800 truncate">
-                  {activeDrawerTier ? activeDrawerTier.tierName : drawerChannel.shortLabel}
+                  {isDrawerDuffel
+                    ? `${drawerFlight.duffelLiveMode ? 'Duffel Live' : 'Duffel Sandbox'} · ${effectiveDrawerFare.tierName}`
+                    : activeDrawerTier
+                      ? activeDrawerTier.tierName
+                      : drawerChannel.shortLabel}
                   {' · '}
                   {drawerFlight.multiLegs && drawerFlight.multiLegs.length > 0
                     ? `Multi-City (${drawerFlight.multiLegs.length} Legs) · Class ${drawerRbd}`
@@ -4044,7 +4628,7 @@ export function FlightResultsView({
                   </AnimatePresence>
                   {agentPricingEligible && showAgentPrice && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-emerald-100 border border-emerald-300 px-2 py-0.5 text-[10px] font-extrabold text-emerald-900 tabular-nums">
-                      Agent Net: {formatPrice(calculateAgentFlightFare(drawerTotalPrice, settings.agentDiscountPercent ?? 6, userProfile?.agentCommissionPercent).agentPriceUsd, drawerFlight.currency)}
+                      Agent Net: {formatPrice(drawerGroupFare.totalAmount, drawerFlight.currency)}
                     </span>
                   )}
                   <span className="mti-check-pop inline-flex items-center gap-1 rounded-md bg-emerald-600/10 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
@@ -4052,7 +4636,7 @@ export function FlightResultsView({
                   </span>
                   {drawerTravelerCount > 1 && (
                     <span className="text-[11px] font-bold text-slate-700 tabular-nums">
-                      ({formatPrice(drawerPrice, drawerFlight.currency)}/adult × {drawerTravelerCount})
+                      ({drawerTravelerCount} pax: {drawerPaxBreakdown})
                     </span>
                   )}
                 </div>
@@ -4119,25 +4703,64 @@ export function FlightResultsView({
                     <p><strong>Checked Baggage:</strong> {fareDetailModal.fare.checkedBaggage}</p>
                   </div>
                 )}
-                {fareDetailModal.tab === 'policies' && (
-                  <div className="mti-profile-card-colorful rounded-xl border border-blue-200 p-4 space-y-2">
-                    <p><strong>Refund Policy:</strong> {fareDetailModal.fare.refundPolicyNote}</p>
-                    <p><strong>Date Change:</strong> Allowed subject to fare difference &amp; airline reissue fee.</p>
-                  </div>
-                )}
+                {fareDetailModal.tab === 'policies' && (() => {
+                  const mRefund = formatRuleConditionBadge(
+                    'Refund before departure',
+                    fareDetailModal.fare.refundCondition ?? fareDetailModal.flight.refundCondition,
+                    fareDetailModal.fare.refundable,
+                    formatPrice,
+                    fareDetailModal.flight.currency,
+                  );
+                  const mChange = formatRuleConditionBadge(
+                    'Change before departure',
+                    fareDetailModal.fare.changeCondition ?? fareDetailModal.flight.changeCondition,
+                    fareDetailModal.fare.changeable,
+                    formatPrice,
+                    fareDetailModal.flight.currency,
+                  );
+                  const mCarriage = getSafeHttpsHref(
+                    fareDetailModal.fare.conditionsOfCarriageUrl ?? fareDetailModal.flight.conditionsOfCarriageUrl,
+                  );
+                  const mExpiry = formatOfferExpiryLabel(
+                    fareDetailModal.fare.offerExpiresAt ?? fareDetailModal.flight.duffelOfferExpiresAt,
+                  );
+                  return (
+                    <div className="mti-profile-card-colorful rounded-xl border border-blue-200 p-4 space-y-2.5">
+                      <p className={mRefund.toneClass}><strong>{mRefund.text}</strong></p>
+                      <p className={mChange.toneClass}><strong>{mChange.text}</strong></p>
+                      {fareDetailModal.fare.refundPolicyNote && (
+                        <p className="text-[11px] text-slate-600">{fareDetailModal.fare.refundPolicyNote}</p>
+                      )}
+                      {mExpiry && (
+                        <p className="text-[11px] font-semibold text-amber-800">{mExpiry}</p>
+                      )}
+                      {mCarriage && (
+                        <a
+                          href={mCarriage}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-blue-700 font-bold hover:underline"
+                        >
+                          <span>Airline Conditions of Carriage</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      )}
+                    </div>
+                  );
+                })()}
                 {fareDetailModal.tab === 'breakdown' && (
                   <div className="mti-price-box-animated space-y-2 rounded-xl p-4">
                     <div className="flex justify-between">
-                      <span>Base Fare</span>
-                      <span className="font-bold tabular-nums">{formatPrice(fareDetailModal.fare.baseFare)}</span>
+                      <span>Base Fare (per traveler)</span>
+                      <span className="font-bold tabular-nums">{formatPrice(fareDetailModal.fare.baseFare, fareDetailModal.flight.currency)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span>Taxes &amp; Fees</span>
-                      <span className="font-bold tabular-nums">{formatPrice(fareDetailModal.fare.taxFare)}</span>
+                      <span>Taxes &amp; Carrier Fees</span>
+                      <span className="font-bold tabular-nums">{formatPrice(fareDetailModal.fare.taxFare, fareDetailModal.flight.currency)}</span>
                     </div>
                     <div className="flex justify-between pt-2 border-t border-blue-200 font-extrabold text-[#00026E]">
-                      <span>Total per Adult</span>
-                      <span className="tabular-nums">{formatPrice(fareDetailModal.fare.totalPrice)}</span>
+                      <span>Total per Traveler</span>
+                      <span className="tabular-nums">{formatPrice(fareDetailModal.fare.totalPrice, fareDetailModal.flight.currency)}</span>
                     </div>
                   </div>
                 )}
@@ -4165,99 +4788,456 @@ export function FlightResultsView({
         document.body,
       )}
 
-      {/* Explore Fares Modal (Fare Table | Fare Graph) - Viewport Portal */}
-      {exploreFaresModal && typeof document !== 'undefined' && createPortal(
-        <div className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/60 backdrop-blur-[3px] p-3 sm:p-5 overflow-hidden" onClick={() => setExploreFaresModal(null)}>
-          <div className="mti-modal-colorful w-full max-w-2xl max-h-[90dvh] rounded-2xl flex flex-col overflow-hidden shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mti-colorful-top-ribbon shrink-0" aria-hidden="true" />
-            <div className="mti-drawer-header-colorful text-white px-6 py-4 flex items-center justify-between gap-3 shrink-0">
-              <div className="relative z-10 min-w-0">
-                <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#FCCD03]">Flexible Date Calendar</p>
-                <h3 className="text-base sm:text-lg font-extrabold truncate">
-                  Explore Fares — {formatSearchRouteChain(searchParams)}
-                </h3>
-              </div>
-              <button type="button" onClick={() => setExploreFaresModal(null)} className="relative z-10 p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer"><X className="h-5 w-5" /></button>
-            </div>
-            <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6">
-              <div className="flex gap-2">
-                {(['table', 'graph'] as const).map((mode) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setExploreFaresModal(mode)}
-                    className={`mti-option-card px-4 py-2 rounded-xl text-xs font-extrabold capitalize cursor-pointer border ${
-                      exploreFaresModal === mode
-                        ? 'bg-gradient-to-r from-[#00026E] to-blue-700 text-white border-[#00026E]'
-                        : 'bg-white text-slate-600 border-blue-200 hover:border-blue-400'
-                    }`}
-                  >
-                    Fare {mode}
-                  </button>
-                ))}
-              </div>
-              {exploreFaresModal === 'table' ? (
-                <div className="mt-4 overflow-x-auto rounded-xl border border-blue-100 bg-white/90">
-                  <table className="w-full text-xs text-left">
-                    <thead className="bg-blue-50/70 text-[#00026E]">
-                      <tr>
-                        <th className="p-3 font-extrabold">Date</th>
-                        <th className="p-3 font-extrabold">Lowest Price</th>
-                        <th className="p-3 font-extrabold">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {dateStrip.map((d) => (
-                        <tr key={d.iso} className="hover:bg-blue-50/40">
-                          <td className="p-3 font-semibold">{d.label} ({d.iso})</td>
-                          <td className="p-3 font-extrabold text-[#00026E] tabular-nums">{formatPrice(d.price)}</td>
-                          <td className="p-3">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExploreFaresModal(null);
-                                const nextParams = buildAdjustedDateParams(d.iso);
-                                setQuickDate(nextParams.departureDate);
-                                setQuickReturnDate(nextParams.returnDate);
-                                onReSearch(nextParams);
-                              }}
-                              className="rounded-lg bg-blue-50 hover:bg-[#00026E] text-blue-700 hover:text-white px-3 py-1 font-bold transition-colors cursor-pointer"
-                            >
-                              Select Date
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+      {/* Explore Fares Modal (Scrollable Fare Table | Fare Graph) - Viewport Portal */}
+      {typeof document !== 'undefined' && createPortal(
+        <AnimatePresence>
+          {exploreFaresModal && (
+            <motion.div
+              key="explore-fares-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="fixed inset-0 z-[80] flex items-center justify-center bg-slate-950/60 backdrop-blur-[4px] p-3 sm:p-5 overflow-hidden"
+              onClick={() => setExploreFaresModal(null)}
+            >
+              <motion.div
+                key="explore-fares-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-label="Explore Fares Calendar"
+                initial={{ opacity: 0, y: 18, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 14, scale: 0.96 }}
+                transition={{ type: 'spring', stiffness: 360, damping: 30 }}
+                className="mti-modal-colorful w-full max-w-4xl max-h-[90dvh] rounded-2xl flex flex-col overflow-hidden shadow-2xl border border-blue-200/70 bg-white"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="mti-colorful-top-ribbon shrink-0" aria-hidden="true" />
+                <div className="mti-drawer-header-colorful text-white px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+                  <div className="relative z-10 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#FCCD03] flex items-center gap-1">
+                        <CalendarDays className="h-3.5 w-3.5" />
+                        Scrollable Date &amp; Fare Explorer
+                      </p>
+                      <span className="rounded-md bg-white/15 border border-white/25 px-2 py-0.5 text-[10px] font-bold text-cyan-100">
+                        {activeCabinMeta.label}
+                      </span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-extrabold truncate mt-0.5">
+                      Explore Fares — {formatSearchRouteChain(searchParams)}
+                    </h3>
+                  </div>
+
+                  <div className="relative z-10 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (exploreFaresModal === 'graph' && exploreGraphScrollRef.current) {
+                          exploreGraphScrollRef.current.scrollBy({ left: -320, behavior: 'smooth' });
+                          return;
+                        }
+                        const prevIso = addDaysIsoLocal(searchParams.departureDate, -7);
+                        const nextParams = buildAdjustedDateParams(prevIso);
+                        setQuickDate(nextParams.departureDate);
+                        setQuickReturnDate(nextParams.returnDate);
+                        onReSearch(nextParams);
+                      }}
+                      className="mti-flex-nav-prev inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-white cursor-pointer border border-white/20"
+                    >
+                      <ChevronLeft className="mti-flex-arrow-left h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Previous</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (exploreFaresModal === 'graph' && exploreGraphScrollRef.current) {
+                          exploreGraphScrollRef.current.scrollBy({ left: 320, behavior: 'smooth' });
+                          return;
+                        }
+                        const nextIso = addDaysIsoLocal(searchParams.departureDate, 7);
+                        const nextParams = buildAdjustedDateParams(nextIso);
+                        setQuickDate(nextParams.departureDate);
+                        setQuickReturnDate(nextParams.returnDate);
+                        onReSearch(nextParams);
+                      }}
+                      className="mti-flex-nav-next inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-extrabold text-white cursor-pointer border border-white/20"
+                    >
+                      <span className="hidden sm:inline">Next</span>
+                      <ChevronRight className="mti-flex-arrow-right h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Close Explore Fares"
+                      onClick={() => setExploreFaresModal(null)}
+                      className="p-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
+                    >
+                      <X className="h-5 w-5" />
+                    </button>
+                  </div>
                 </div>
-              ) : (
-                <div className="mt-6 flex items-end justify-between gap-3 h-52 pt-6 border-b border-slate-200 px-2">
-                  {dateStrip.map((d) => {
-                    const pct = Math.max(25, Math.min(100, Math.round((d.price / (lowestFare * 1.25)) * 100)));
-                    return (
-                      <div key={d.iso} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
-                        <span className="text-[10px] font-bold text-[#00026E] tabular-nums">{formatPrice(d.price)}</span>
-                        <div
-                          className="w-full max-w-[38px] rounded-t-lg bg-gradient-to-t from-[#00026E] via-blue-600 to-cyan-500 hover:from-[#FCCD03] hover:to-amber-400 transition-colors cursor-pointer"
-                          style={{ height: `${pct}%` }}
-                          onClick={() => {
-                            setExploreFaresModal(null);
-                            const nextParams = buildAdjustedDateParams(d.iso);
-                            setQuickDate(nextParams.departureDate);
-                            setQuickReturnDate(nextParams.returnDate);
-                            onReSearch(nextParams);
-                          }}
-                        />
-                        <span className="text-[10px] text-slate-600 font-semibold">{d.label}</span>
+
+                <div className="flex-1 min-h-0 flex flex-col p-4 sm:p-5 gap-3.5 bg-gradient-to-b from-slate-50/80 via-white to-blue-50/35 overflow-hidden">
+                  {/* Top Summary Cards */}
+                  {exploreStats && (
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 shrink-0">
+                      <div className="rounded-xl border border-blue-200/80 bg-gradient-to-r from-blue-50 via-white to-indigo-50/60 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-blue-700">Selected Date</p>
+                          <p className="text-xs font-extrabold text-[#00026E] mt-0.5">
+                            {exploreStats.selectedItem.weekdayShort}, {exploreStats.selectedItem.label}
+                          </p>
+                        </div>
+                        <span className="text-xs font-black text-[#00026E] tabular-nums">
+                          {formatPrice(exploreStats.selectedItem.price)}
+                        </span>
                       </div>
-                    );
-                  })}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setExploreFaresModal(null);
+                          const nextParams = buildAdjustedDateParams(exploreStats.minItem.iso);
+                          setQuickDate(nextParams.departureDate);
+                          setQuickReturnDate(nextParams.returnDate);
+                          onReSearch(nextParams);
+                        }}
+                        className="rounded-xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-teal-50/70 to-white px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:shadow-md transition-all cursor-pointer group"
+                      >
+                        <div>
+                          <p className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+                            <TrendingDown className="h-3 w-3" />
+                            Lowest Fare Found
+                          </p>
+                          <p className="text-xs font-extrabold text-emerald-950 mt-0.5 group-hover:text-emerald-700">
+                            {exploreStats.minItem.weekdayShort}, {exploreStats.minItem.label}
+                          </p>
+                        </div>
+                        <span className="rounded-lg bg-emerald-600 text-white px-2.5 py-1 text-xs font-black tabular-nums shadow-xs">
+                          {formatPrice(exploreStats.minItem.price)}
+                        </span>
+                      </button>
+
+                      <div className="rounded-xl border border-amber-200/80 bg-gradient-to-r from-amber-50/70 via-white to-orange-50/50 px-3.5 py-2.5 flex items-center justify-between gap-2">
+                        <div>
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Range &amp; Dates</p>
+                          <p className="text-xs font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                            {exploreStats.totalCount} Scrollable Dates
+                          </p>
+                        </div>
+                        <span className="text-[11px] font-bold text-amber-900 tabular-nums">
+                          up to {formatPrice(exploreStats.maxItem.price)}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Mode Switcher + 30/60 Day Forward Range Toggle */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+                    <div className="inline-flex items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200/80">
+                      {(
+                        [
+                          { id: 'table', label: 'Fare Table', icon: Table2 },
+                          { id: 'graph', label: 'Fare Graph', icon: BarChart3 },
+                        ] as const
+                      ).map((tab) => {
+                        const isActive = exploreFaresModal === tab.id;
+                        const TabIcon = tab.icon;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setExploreFaresModal(tab.id)}
+                            className={`relative inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-extrabold cursor-pointer transition-colors ${
+                              isActive ? 'text-white' : 'text-slate-600 hover:text-[#00026E]'
+                            }`}
+                          >
+                            {isActive && (
+                              <motion.span
+                                layoutId="mtiExploreModeTab"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                className="absolute inset-0 rounded-lg bg-gradient-to-r from-[#00026E] via-blue-700 to-cyan-600 shadow-xs"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <TabIcon className="relative z-10 h-3.5 w-3.5" />
+                            <span className="relative z-10">{tab.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="inline-flex items-center gap-1 rounded-xl bg-blue-50/80 p-1 border border-blue-200/70">
+                      {([30, 60] as const).map((days) => {
+                        const active = exploreRangeDays === days;
+                        return (
+                          <button
+                            key={days}
+                            type="button"
+                            onClick={() => setExploreRangeDays(days)}
+                            className={`relative px-3 py-1.5 rounded-lg text-[11px] font-extrabold cursor-pointer transition-colors ${
+                              active ? 'text-[#00026E]' : 'text-slate-600 hover:text-[#00026E]'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="mtiExploreDaysTab"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                                className="absolute inset-0 rounded-lg bg-[#FCCD03] shadow-xs"
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span className="relative z-10">Next {days} Days</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Main Scrollable Content */}
+                  <AnimatePresence mode="wait">
+                    {exploreFaresModal === 'table' ? (
+                      <motion.div
+                        key={`explore-table-${exploreRangeDays}-${searchParams.departureDate}`}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
+                        transition={{ duration: 0.22 }}
+                        className="flex-1 min-h-0 flex flex-col rounded-2xl border border-blue-200/80 bg-white shadow-xs overflow-hidden"
+                      >
+                        <div className="mti-explore-scroll flex-1 min-h-0 overflow-y-auto overflow-x-auto max-h-[50vh]">
+                          <table className="w-full text-xs text-left border-collapse">
+                            <thead className="sticky top-0 z-10 bg-gradient-to-r from-[#00026E] via-blue-800 to-teal-700 text-white shadow-xs">
+                              <tr>
+                                <th className="py-3 px-4 font-extrabold whitespace-nowrap">Travel Date</th>
+                                <th className="py-3 px-3 font-extrabold whitespace-nowrap">Lowest Fare</th>
+                                <th className="py-3 px-3 font-extrabold whitespace-nowrap hidden sm:table-cell">Price Trend</th>
+                                <th className="py-3 px-3 font-extrabold whitespace-nowrap hidden md:table-cell">vs Selected</th>
+                                <th className="py-3 px-4 font-extrabold text-right whitespace-nowrap">Action</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {exploreDateOptions.map((d, idx) => {
+                                const barGrad = d.isSelected
+                                  ? 'from-[#FCCD03] via-amber-400 to-blue-600'
+                                  : d.isCheapest
+                                    ? 'from-emerald-500 to-teal-400'
+                                    : d.tier === 'low'
+                                      ? 'from-emerald-400 to-cyan-500'
+                                      : d.tier === 'mid'
+                                        ? 'from-sky-500 to-blue-500'
+                                        : 'from-amber-400 to-orange-500';
+                                return (
+                                  <motion.tr
+                                    key={d.iso}
+                                    initial={{ opacity: 0, x: -8 }}
+                                    animate={{ opacity: 1, x: 0 }}
+                                    transition={{
+                                      duration: 0.2,
+                                      delay: Math.min(idx * 0.018, 0.35),
+                                    }}
+                                    className={`transition-colors ${
+                                      d.isSelected
+                                        ? 'bg-gradient-to-r from-blue-50 via-indigo-50/60 to-amber-50/40'
+                                        : d.isCheapest
+                                          ? 'bg-emerald-50/60 hover:bg-emerald-50'
+                                          : 'hover:bg-blue-50/40'
+                                    }`}
+                                  >
+                                    <td className="py-2.5 px-4 whitespace-nowrap">
+                                      <div className="flex items-center gap-2">
+                                        <span className="inline-flex h-7 w-9 items-center justify-center rounded-lg bg-slate-100 text-[10px] font-extrabold uppercase text-slate-600">
+                                          {d.weekdayShort}
+                                        </span>
+                                        <div>
+                                          <p className="font-extrabold text-[#00026E] leading-tight">
+                                            {d.label}
+                                          </p>
+                                          <p className="text-[10px] font-medium text-slate-500 tabular-nums">
+                                            {d.iso}
+                                          </p>
+                                        </div>
+                                        {d.isCheapest && (
+                                          <span className="mti-flex-lowest-pulse rounded-md bg-emerald-600 text-white px-1.5 py-0.5 text-[9px] font-extrabold uppercase">
+                                            Lowest
+                                          </span>
+                                        )}
+                                        {d.isSelected && (
+                                          <span className="rounded-md bg-[#00026E] text-[#FCCD03] px-1.5 py-0.5 text-[9px] font-extrabold uppercase">
+                                            Current
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-3 whitespace-nowrap">
+                                      <span
+                                        className={`text-sm font-black tabular-nums ${
+                                          d.isCheapest ? 'text-emerald-700' : 'text-[#00026E]'
+                                        }`}
+                                      >
+                                        {formatPrice(d.price)}
+                                      </span>
+                                    </td>
+                                    <td className="py-2.5 px-3 hidden sm:table-cell min-w-[120px]">
+                                      <div className="h-2 w-full rounded-full bg-slate-200/80 overflow-hidden">
+                                        <motion.div
+                                          initial={{ width: 0 }}
+                                          animate={{ width: `${Math.round(d.priceRatio * 100)}%` }}
+                                          transition={{
+                                            duration: 0.42,
+                                            delay: Math.min(idx * 0.015, 0.25),
+                                            ease: 'easeOut',
+                                          }}
+                                          className={`h-full rounded-full bg-gradient-to-r ${barGrad}`}
+                                        />
+                                      </div>
+                                    </td>
+                                    <td className="py-2.5 px-3 hidden md:table-cell whitespace-nowrap">
+                                      {d.isSelected ? (
+                                        <span className="rounded-md bg-blue-100 text-[#00026E] px-2 py-0.5 text-[10px] font-bold">
+                                          Selected
+                                        </span>
+                                      ) : d.diffFromSelected < -0.01 ? (
+                                        <span className="rounded-md bg-emerald-100 text-emerald-800 px-2 py-0.5 text-[10px] font-extrabold tabular-nums">
+                                          Save {formatPrice(Math.abs(d.diffFromSelected))}
+                                        </span>
+                                      ) : d.diffFromSelected > 0.01 ? (
+                                        <span className="rounded-md bg-amber-100 text-amber-800 px-2 py-0.5 text-[10px] font-bold tabular-nums">
+                                          +{formatPrice(d.diffFromSelected)}
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] font-semibold text-slate-500">Same fare</span>
+                                      )}
+                                    </td>
+                                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setExploreFaresModal(null);
+                                          const nextParams = buildAdjustedDateParams(d.iso);
+                                          setQuickDate(nextParams.departureDate);
+                                          setQuickReturnDate(nextParams.returnDate);
+                                          onReSearch(nextParams);
+                                        }}
+                                        className={`rounded-xl px-3 py-1.5 text-[11px] font-extrabold transition-all cursor-pointer ${
+                                          d.isSelected
+                                            ? 'bg-gradient-to-r from-[#00026E] to-blue-700 text-[#FCCD03] shadow-xs'
+                                            : d.isCheapest
+                                              ? 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white shadow-xs'
+                                              : 'bg-blue-50 hover:bg-[#00026E] text-blue-700 hover:text-white border border-blue-200 hover:border-[#00026E]'
+                                        }`}
+                                      >
+                                        {d.isSelected ? 'Viewing' : 'Select Date'}
+                                      </button>
+                                    </td>
+                                  </motion.tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="px-4 py-2 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between text-[11px] text-slate-500 font-semibold shrink-0">
+                          <span>Scroll vertically to compare all {exploreDateOptions.length} dates</span>
+                          <span className="text-[#00026E] font-bold">Tap any row button to search immediately</span>
+                        </div>
+                      </motion.div>
+                    ) : (
+                      <motion.div
+                        key={`explore-graph-${exploreRangeDays}-${searchParams.departureDate}`}
+                        initial={{ opacity: 0, y: 10 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: -8 }}
+                        transition={{ duration: 0.22 }}
+                        className="flex-1 min-h-0 flex flex-col rounded-2xl border border-blue-200/80 bg-white p-4 shadow-xs"
+                      >
+                        <div
+                          ref={exploreGraphScrollRef}
+                          className="mti-explore-scroll flex items-end gap-2.5 h-64 pt-8 pb-3 px-2 overflow-x-auto border-b border-slate-200"
+                        >
+                          {exploreDateOptions.map((d, idx) => {
+                            const maxP = exploreStats?.maxItem.price ?? lowestFare * 1.25;
+                            const minP = exploreStats?.minItem.price ?? lowestFare;
+                            const ratio = maxP > minP ? (d.price - minP) / (maxP - minP) : 0.5;
+                            const pct = Math.max(24, Math.min(96, Math.round(28 + ratio * 68)));
+                            const barClass = d.isSelected
+                              ? 'bg-gradient-to-t from-[#00026E] via-blue-600 to-[#FCCD03] ring-2 ring-[#FCCD03]'
+                              : d.isCheapest
+                                ? 'bg-gradient-to-t from-emerald-700 via-emerald-500 to-teal-300 mti-explore-bar-glow'
+                                : d.tier === 'low'
+                                  ? 'bg-gradient-to-t from-teal-700 via-cyan-500 to-sky-300'
+                                  : d.tier === 'mid'
+                                    ? 'bg-gradient-to-t from-blue-900 via-blue-600 to-sky-400'
+                                    : 'bg-gradient-to-t from-indigo-900 via-amber-500 to-yellow-300';
+                            return (
+                              <div
+                                key={d.iso}
+                                className="flex flex-col items-center gap-1.5 h-full justify-end min-w-[54px] shrink-0 group"
+                              >
+                                <span
+                                  className={`text-[9.5px] font-extrabold tabular-nums whitespace-nowrap ${
+                                    d.isCheapest
+                                      ? 'text-emerald-700'
+                                      : d.isSelected
+                                        ? 'text-[#00026E]'
+                                        : 'text-slate-600 group-hover:text-[#00026E]'
+                                  }`}
+                                >
+                                  {formatPrice(d.price)}
+                                </span>
+                                <motion.button
+                                  type="button"
+                                  aria-label={`Select ${d.weekdayShort} ${d.label} at ${formatPrice(d.price)}`}
+                                  initial={{ height: 0 }}
+                                  animate={{ height: `${pct}%` }}
+                                  transition={{
+                                    type: 'spring',
+                                    stiffness: 180,
+                                    damping: 22,
+                                    delay: Math.min(idx * 0.015, 0.35),
+                                  }}
+                                  whileHover={{ scaleY: 1.04, originY: 1 }}
+                                  onClick={() => {
+                                    setExploreFaresModal(null);
+                                    const nextParams = buildAdjustedDateParams(d.iso);
+                                    setQuickDate(nextParams.departureDate);
+                                    setQuickReturnDate(nextParams.returnDate);
+                                    onReSearch(nextParams);
+                                  }}
+                                  className={`w-10 rounded-t-xl cursor-pointer transition-shadow group-hover:shadow-lg ${barClass}`}
+                                />
+                                <div className="text-center leading-tight">
+                                  <span
+                                    className={`block text-[9px] font-extrabold uppercase ${
+                                      d.isSelected ? 'text-[#00026E]' : d.isCheapest ? 'text-emerald-700' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {d.weekdayShort}
+                                  </span>
+                                  <span className="block text-[10px] font-bold text-slate-700 whitespace-nowrap">
+                                    {d.label}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div className="pt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 font-semibold">
+                          <span>Scroll horizontally or use Previous / Next buttons above to view all {exploreDateOptions.length} dates</span>
+                          <div className="flex items-center gap-3">
+                            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />Lowest</span>
+                            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-[#FCCD03]" />Selected</span>
+                            <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-blue-600" />Standard</span>
+                          </div>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
-              )}
-            </div>
-          </div>
-        </div>,
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>,
         document.body,
       )}
     </div>
@@ -4288,26 +5268,49 @@ export function FlightCheckoutView({
   const {
     firebaseUser,
     userProfile,
+    userRole,
     walletBalance,
     refreshProfile,
     settings,
     promotions,
     formatPrice,
   } = useAuth();
+  const agentPricingEligible = canViewAgentFlightPrices(userProfile, userRole, settings);
+  const appliedAgentPercent = agentPricingEligible
+    ? resolveEffectiveAgentDiscountPercent(
+        settings.agentDiscountPercent ?? 6,
+        userProfile?.agentCommissionPercent,
+      )
+    : 0;
   const [payingWithWallet, setPayingWithWallet] = useState(false);
   const [savedTravelers, setSavedTravelers] = useState<SavedTraveler[]>([]);
-  const totalPassengers = Math.max(1, searchParams.adults + searchParams.children);
+  const clampedInfants = Math.max(0, Math.min(searchParams.adults, searchParams.infants || 0));
+  const totalPassengers = Math.max(1, searchParams.adults + (searchParams.children || 0) + clampedInfants);
+  const travelerBreakdownLabel = formatTravelerBreakdownLabel({
+    adults: searchParams.adults,
+    children: searchParams.children,
+    infants: clampedInfants,
+  });
+  const travelerFullSummary = formatTravelerFullSummary({
+    adults: searchParams.adults,
+    children: searchParams.children,
+    infants: clampedInfants,
+  });
   const [passengers, setPassengers] = useState<BookingPassenger[]>(() =>
     buildInitialPassengerList({
       count: totalPassengers,
       adults: searchParams.adults,
       children: searchParams.children,
+      infants: clampedInfants,
       userProfile,
       fallbackEmailName: firebaseUser?.displayName || firebaseUser?.email?.split('@')[0],
     }),
   );
   const [email, setEmail] = useState(userProfile?.email || firebaseUser?.email || '');
-  const [phone, setPhone] = useState(userProfile?.phone || '');
+  const [phone, setPhone] = useState(() => {
+    const p = userProfile?.phone?.trim();
+    return p ? p : '+880';
+  });
   const [specialRemarks, setSpecialRemarks] = useState('');
 
   const [selectedPromoCode, setSelectedPromoCode] = useState('');
@@ -4317,10 +5320,16 @@ export function FlightCheckoutView({
     travelInsurance: false,
     refundProtection: false,
     baggageProtection: false,
-    smsWeather: true,
+    smsWeather: false,
   });
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [error, setError] = useState('');
+
+  React.useEffect(() => {
+    setPassengers((prev) =>
+      resizePassengerList(prev, totalPassengers, searchParams.adults, searchParams.children || 0, clampedInfants),
+    );
+  }, [totalPassengers, searchParams.adults, searchParams.children, clampedInfants]);
 
   React.useEffect(() => {
     if (firebaseUser) {
@@ -4336,12 +5345,12 @@ export function FlightCheckoutView({
       if (!shouldHydrateName && p0.passportNumber && p0.dob) return prev;
       const next0: BookingPassenger = {
         ...p0,
-        firstName: p0.firstName || userProfile?.firstName || userProfile?.displayName?.split(' ')[0] || '',
-        lastName: p0.lastName || userProfile?.lastName || userProfile?.displayName?.split(' ').slice(1).join(' ') || '',
+        firstName: (p0.firstName || userProfile?.firstName || userProfile?.displayName?.split(' ')[0] || '').toUpperCase(),
+        lastName: (p0.lastName || userProfile?.lastName || userProfile?.displayName?.split(' ').slice(1).join(' ') || '').toUpperCase(),
         dob: p0.dob || userProfile?.dob || '',
         gender: p0.gender || userProfile?.gender || 'Male',
         nationality: p0.nationality || userProfile?.nationality || 'Bangladesh',
-        passportNumber: p0.passportNumber || userProfile?.passportNumber || '',
+        passportNumber: (p0.passportNumber || userProfile?.passportNumber || '').toUpperCase(),
         passportExpiry: p0.passportExpiry || userProfile?.passportExpiry || '',
         passportCountry: p0.passportCountry || userProfile?.passportCountry || 'Bangladesh',
       };
@@ -4350,7 +5359,9 @@ export function FlightCheckoutView({
     if (!email && (userProfile?.email || firebaseUser?.email)) {
       setEmail(userProfile?.email || firebaseUser?.email || '');
     }
-    if (!phone && userProfile?.phone) setPhone(userProfile.phone);
+    if ((!phone || phone.trim() === '+880') && userProfile?.phone?.trim()) {
+      setPhone(userProfile.phone.trim());
+    }
   }, [userProfile, firebaseUser, email, phone]);
 
   const activePromo: Promotion | null = useMemo(
@@ -4367,19 +5378,51 @@ export function FlightCheckoutView({
     (addons.baggageProtection ? 4.5 : 0) +
     (addons.smsWeather ? 0.5 : 0);
 
-  const travelersCount = Math.max(1, searchParams.adults + searchParams.children);
+  const isDuffelOffer = Boolean(flight.duffelOfferId);
+  const lowestFareTier = useMemo(() => {
+    const sorted = [...(flight.fareOptions ?? [])].sort((a, b) => a.totalPrice - b.totalPrice);
+    return sorted[0];
+  }, [flight.fareOptions]);
+  const isDefaultDuffelTier = !lowestFareTier || fare.id === lowestFareTier.id;
+
   const pricing = useMemo(
     () =>
-      calculateBookingPricing({
-        unitBasePrice: fare.totalPrice,
-        bookingType: 'flight',
-        travelersCount,
-        settings,
+      calculateFlightGroupFare({
+        unitTotalPrice: fare.totalPrice,
+        unitBaseFare: fare.baseFare,
+        unitTaxFare: fare.taxFare,
+        adults: searchParams.adults,
+        children: searchParams.children,
+        infants: clampedInfants,
+        isDuffelOffer,
+        duffelTotalAmount: flight.duffelTotalAmount,
+        duffelBaseAmount: flight.duffelBaseAmount,
+        duffelTaxAmount: flight.duffelTaxAmount,
+        useExactDuffelAggregate: isDefaultDuffelTier,
         addonsTotal: addonsTotalUsd,
         promo: activePromo,
+        applyAgentDiscount: agentPricingEligible && appliedAgentPercent > 0,
+        agentDiscountPercent: appliedAgentPercent,
       }),
-    [fare.totalPrice, travelersCount, settings, addonsTotalUsd, activePromo],
+    [
+      fare.totalPrice,
+      fare.baseFare,
+      fare.taxFare,
+      searchParams.adults,
+      searchParams.children,
+      clampedInfants,
+      isDuffelOffer,
+      flight.duffelTotalAmount,
+      flight.duffelBaseAmount,
+      flight.duffelTaxAmount,
+      isDefaultDuffelTier,
+      addonsTotalUsd,
+      activePromo,
+      agentPricingEligible,
+      appliedAgentPercent,
+    ],
   );
+  const travelersCount = pricing.totalCount;
 
   const flightPromos = useMemo(
     () =>
@@ -4401,7 +5444,7 @@ export function FlightCheckoutView({
       setPromoFeedback('Invalid or expired promo code.');
       return;
     }
-    const preEstimate = fare.totalPrice * travelersCount + addonsTotalUsd;
+    const preEstimate = pricing.airfareTotal + addonsTotalUsd;
     if (calculatePromoDiscount(found, preEstimate) <= 0) {
       setPromoFeedback(`Minimum spend of $${found.minSpend ?? 0} required for ${found.code}.`);
       return;
@@ -4422,8 +5465,14 @@ export function FlightCheckoutView({
       .filter(([, v]) => v)
       .map(([k]) => addonDisplayMap[k] || k)
       .join(', ');
-    const lead = passengers[0];
-    const fullName = `${lead.title} ${lead.firstName} ${lead.lastName}`.trim();
+    const upperPassengers: BookingPassenger[] = passengers.map((p) => ({
+      ...p,
+      firstName: (p.firstName || '').trim().toUpperCase(),
+      lastName: (p.lastName || '').trim().toUpperCase(),
+      passportNumber: p.passportNumber ? p.passportNumber.trim().toUpperCase() : undefined,
+    }));
+    const lead = upperPassengers[0];
+    const fullName = `${lead.title} ${lead.firstName} ${lead.lastName}`.trim().toUpperCase();
     const routeChain = formatFlightRouteChain(flight);
     const asciiRouteChain = routeChain.replace(/→/g, '->').replace(/⇄/g, '<->');
     const flightNumbersSummary =
@@ -4439,6 +5488,7 @@ export function FlightCheckoutView({
       : flight.returnLeg
         ? `Round Trip (${flight.departureTime} / Return ${flight.returnLeg.departureTime}).`
         : `One Way (${flight.departureTime} to ${flight.arrivalTime}).`;
+    const ssrRemark = specialRemarks.trim() ? `SSR / Assistance: ${specialRemarks.trim()}` : '';
     const leadDocSummary = [
       lead.passportNumber ? `Passport: ${lead.passportNumber}` : '',
       lead.passportExpiry ? `Exp: ${lead.passportExpiry}` : '',
@@ -4447,10 +5497,10 @@ export function FlightCheckoutView({
     ]
       .filter(Boolean)
       .join(' | ');
-    const combinedNotes = [tripSummaryNote, leadDocSummary, specialRemarks.trim()]
+    const combinedNotes = [tripSummaryNote, ssrRemark, leadDocSummary]
       .filter(Boolean)
-      .join(' ')
-      .slice(0, 490);
+      .join(' | ')
+      .slice(0, 495);
 
     return {
       bookingRef,
@@ -4466,16 +5516,21 @@ export function FlightCheckoutView({
       checkInDate: searchParams.departureDate.slice(0, 32),
       checkOutDate: (searchParams.returnDate || flight.returnDate || lastMultiDate || '').slice(0, 32),
       travelersCount,
-      passengers,
+      passengers: upperPassengers,
       baseAmount: pricing.baseAmount,
       markupAmount: pricing.markupAmount,
       taxAmount: pricing.taxAmount,
       discountAmount: pricing.discountAmount,
       totalAmount: pricing.totalAmount,
-      currency: 'USD',
+      currency: flight.currency || 'USD',
       provider: flight.provider,
       ticketDeliveryStatus: 'pending',
-      promoCode: activePromo?.code || '',
+      promoCode:
+        pricing.agentDiscountAmount > 0
+          ? activePromo?.code
+            ? `${activePromo.code} + AGENT-${pricing.agentAppliedPercent}%`
+            : `AGENT-${pricing.agentAppliedPercent}%`
+          : activePromo?.code || '',
       addonsSummary: addonsList,
       status: 'pending',
       paymentStatus: 'unpaid',
@@ -4743,8 +5798,8 @@ export function FlightCheckoutView({
                   <h3 className="text-base font-extrabold text-[#00026E]">
                     Enter Traveller Details ({passengers.length} {passengers.length === 1 ? 'Passenger' : 'Passengers'})
                   </h3>
-                  <p className="text-xs text-slate-600 mt-0.5">
-                    Provide full passport identity (Given Name, Surname, DOB, Nationality, Passport Number &amp; Expiry) for smooth check-in.
+                  <p className="text-xs text-slate-600 mt-0.5 tabular-nums">
+                    {travelerFullSummary} — Given Name &amp; Surname automatically format in CAPITAL LETTERS matching passport / NID.
                   </p>
                 </div>
               </div>
@@ -4779,25 +5834,131 @@ export function FlightCheckoutView({
                   <div className="mti-field-box mti-input-colorful relative rounded-xl">
                     <Phone className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
-                      type="text"
+                      type="tel"
                       required
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPhone(val.trim() === '' ? '+880' : val);
+                      }}
                       placeholder="+880 1XXX-XXXXXX"
-                      className="w-full min-h-[48px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold text-slate-900 focus:outline-none"
+                      className="w-full min-h-[48px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-bold tabular-nums text-[#00026E] focus:outline-none"
                     />
                   </div>
+                  <p className="text-[10px] font-semibold text-slate-500 mt-1">
+                    Default Bangladesh country code <span className="font-mono font-bold text-[#00026E]">+880</span> pre-filled for SMS e-ticket alerts.
+                  </p>
                 </div>
-                <div className="sm:col-span-2 space-y-2.5">
-                  <label className="block text-xs font-extrabold text-[#00026E]">
-                    Special Remarks / Quick Assistance Options (Optional)
-                  </label>
-                  <div className="flex flex-wrap gap-2">
-                    {['Wheelchair Assistance', 'Adjacent Seats', 'Bassinet Request', 'Corporate Billing Desk'].map((tag) => {
-                      const active = specialRemarks.toLowerCase().includes(tag.toLowerCase());
+                <div className="sm:col-span-2 space-y-3 pt-2 border-t border-slate-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <label className="block text-sm font-extrabold text-[#00026E]">
+                        Wheelchair &amp; Special Assistance Requests (Optional)
+                      </label>
+                      <p className="text-[11px] font-medium text-slate-600 mt-0.5">
+                        Select any airline SSR assistance boxes below — all chosen requests attach to your booking &amp; E-Ticket PDF.
+                      </p>
+                    </div>
+                    {specialRemarks.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setSpecialRemarks('')}
+                        className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                      >
+                        Clear All
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-2 gap-2.5">
+                    {(
+                      [
+                        {
+                          code: 'WCHR',
+                          label: 'Wheelchair — Ramp / Gate',
+                          desc: 'Walks short distances; needs chair across terminal & ramp',
+                          token: 'WCHR (Wheelchair - Ramp)',
+                          icon: Accessibility,
+                          accent: 'from-blue-600 to-indigo-600',
+                        },
+                        {
+                          code: 'WCHS',
+                          label: 'Wheelchair — Cabin Steps',
+                          desc: 'Cannot climb stairs; assistance up/down boarding steps',
+                          token: 'WCHS (Wheelchair - Steps)',
+                          icon: Accessibility,
+                          accent: 'from-indigo-600 to-violet-600',
+                        },
+                        {
+                          code: 'WCHC',
+                          label: 'Wheelchair — Full Cabin Seat',
+                          desc: 'Immobile traveler; full assist right to aircraft seat',
+                          token: 'WCHC (Wheelchair - Cabin)',
+                          icon: Accessibility,
+                          accent: 'from-violet-600 to-purple-600',
+                        },
+                        {
+                          code: 'MAAS',
+                          label: 'Meet & Assist / Elderly Care',
+                          desc: 'Airport escort through check-in, immigration & boarding',
+                          token: 'MAAS (Meet & Assist)',
+                          icon: HeartHandshake,
+                          accent: 'from-teal-600 to-emerald-600',
+                        },
+                        {
+                          code: 'BSCT',
+                          label: 'Baby Bassinet Request',
+                          desc: 'Bulkhead bassinet cot request for lap infant (<2 yrs)',
+                          token: 'BSCT (Baby Bassinet)',
+                          icon: Baby,
+                          accent: 'from-sky-500 to-cyan-600',
+                        },
+                        {
+                          code: 'SEAT',
+                          label: 'Adjacent Family Seats',
+                          desc: 'Request seats together for adults, children & infants',
+                          token: 'Adjacent Seats',
+                          icon: Armchair,
+                          accent: 'from-amber-500 to-orange-500',
+                        },
+                        {
+                          code: 'BLND',
+                          label: 'Visual Assistance',
+                          desc: 'Guided support for blind or visually impaired passengers',
+                          token: 'BLND (Visual Assistance)',
+                          icon: EyeOff,
+                          accent: 'from-slate-600 to-slate-800',
+                        },
+                        {
+                          code: 'DEAF',
+                          label: 'Hearing Assistance',
+                          desc: 'Visual gate & boarding alerts for deaf travelers',
+                          token: 'DEAF (Hearing Assistance)',
+                          icon: EarOff,
+                          accent: 'from-cyan-600 to-blue-700',
+                        },
+                        {
+                          code: 'MEDA',
+                          label: 'Medical Assistance',
+                          desc: 'Special medical clearance or mobility equipment notice',
+                          token: 'MEDA (Medical Assistance)',
+                          icon: Stethoscope,
+                          accent: 'from-rose-500 to-red-600',
+                        },
+                        {
+                          code: 'CORP',
+                          label: 'Corporate Billing Desk',
+                          desc: 'Priority invoice, GST/TIN & corporate desk support',
+                          token: 'Corporate Billing Desk',
+                          icon: Building2,
+                          accent: 'from-[#00026E] to-blue-700',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = specialRemarks.toLowerCase().includes(opt.token.toLowerCase());
                       return (
                         <button
-                          key={tag}
+                          key={opt.code}
                           type="button"
                           data-selected={active ? 'true' : 'false'}
                           onClick={() => {
@@ -4806,32 +5967,68 @@ export function FlightCheckoutView({
                               .map((s) => s.trim())
                               .filter(Boolean);
                             const nextParts = active
-                              ? parts.filter((s) => s.toLowerCase() !== tag.toLowerCase())
-                              : [...parts, tag];
+                              ? parts.filter((s) => s.toLowerCase() !== opt.token.toLowerCase())
+                              : [...parts, opt.token];
                             setSpecialRemarks(nextParts.join(', '));
                           }}
-                          className={`mti-option-card inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold cursor-pointer ${
+                          className={`mti-option-card group relative rounded-xl border p-3 text-left flex items-start gap-3 transition-all cursor-pointer ${
                             active
-                              ? 'bg-gradient-to-r from-[#00026E] to-blue-700 text-white border-[#00026E]'
-                              : 'bg-white text-slate-700 border-blue-200/80 hover:text-[#00026E]'
+                              ? 'border-[#00026E] bg-gradient-to-br from-blue-50/90 via-white to-indigo-50/80 ring-2 ring-[#00026E]/15 shadow-xs'
+                              : 'border-slate-200/90 bg-white hover:border-blue-400 hover:bg-blue-50/20'
                           }`}
                         >
-                          {active && <Check className="mti-check-pop h-3.5 w-3.5 text-[#FCCD03]" />}
-                          <span>{tag}</span>
+                          <span
+                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${opt.accent} text-white shadow-xs transition-transform group-hover:scale-105`}
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-extrabold tracking-tight text-[#00026E]">
+                                {opt.label}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wider ${
+                                  active
+                                    ? 'bg-[#00026E] text-[#FCCD03]'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {opt.code}
+                              </span>
+                            </span>
+                            <span className="block text-[11px] leading-snug text-slate-600 mt-0.5">
+                              {opt.desc}
+                            </span>
+                          </span>
+                          <span
+                            className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border mt-0.5 transition-colors ${
+                              active
+                                ? 'bg-[#00026E] border-[#00026E] text-[#FCCD03]'
+                                : 'border-slate-300 bg-white'
+                            }`}
+                          >
+                            {active && <Check className="mti-check-pop h-3.5 w-3.5" />}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
-                  <div className="mti-field-box mti-input-colorful relative rounded-xl">
-                    <MessageSquare className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      type="text"
-                      maxLength={220}
-                      value={specialRemarks}
-                      onChange={(e) => setSpecialRemarks(e.target.value)}
-                      placeholder="Special assistance, bassinet request, or corporate desk remark"
-                      className="w-full min-h-[48px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-medium text-slate-900 focus:outline-none"
-                    />
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                      Selected Requests &amp; Additional Desk Notes
+                    </label>
+                    <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                      <MessageSquare className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-3.5 pointer-events-none" />
+                      <textarea
+                        rows={2}
+                        maxLength={280}
+                        value={specialRemarks}
+                        onChange={(e) => setSpecialRemarks(e.target.value)}
+                        placeholder="Selected assistance boxes appear here — or add custom airline / medical / bassinet notes..."
+                        className="w-full rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-semibold leading-relaxed text-[#00026E] placeholder:font-normal placeholder:text-slate-400 focus:outline-none resize-none"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -4900,7 +6097,7 @@ export function FlightCheckoutView({
                   Step 2 of 3 · Verify Manifest &amp; Choose Settlement
                 </p>
                 <p className="text-lg sm:text-xl font-black text-[#00026E] tabular-nums">
-                  Total Payable: {formatPrice(pricing.totalAmount)}
+                  Total Payable: {formatPrice(pricing.totalAmount, flight.currency)}
                 </p>
                 <p className="text-xs text-slate-600">
                   Review full itinerary, terminal details, and choose Main Balance instant issue or Payment Gateway.
@@ -4925,28 +6122,59 @@ export function FlightCheckoutView({
                   Fare Summary
                 </h3>
                 <div className="relative z-10 space-y-2.5 text-xs text-slate-700">
-                  <div className="flex justify-between">
-                    <span>Base Fare ({travelersCount} Traveler{travelersCount > 1 ? 's' : ''})</span>
-                    <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.baseAmount)}</span>
+                  <div className="rounded-lg bg-white/80 border border-blue-100 px-3 py-2 text-[11px] font-bold text-[#00026E] flex items-center justify-between gap-2">
+                    <span>Travelers</span>
+                    <span className="tabular-nums">{travelersCount} Pax ({travelerBreakdownLabel})</span>
                   </div>
                   <div className="flex justify-between">
-                    <span>Service &amp; Add-ons</span>
-                    <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.markupAmount)}</span>
+                    <span>Base Airfare ({travelersCount} Traveler{travelersCount > 1 ? 's' : ''})</span>
+                    <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.baseAmount, flight.currency)}</span>
                   </div>
+                  {pricing.agentDiscountAmount > 0 && (
+                    <>
+                      <div className="flex justify-between text-emerald-700 font-bold">
+                        <span>Agent Discount (-{pricing.agentAppliedPercent}% on Base)</span>
+                        <span className="tabular-nums">-{formatPrice(pricing.agentDiscountAmount, flight.currency)}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-900 font-semibold">
+                        <span>Agent Net Base</span>
+                        <span className="tabular-nums">{formatPrice(pricing.agentBaseAmount, flight.currency)}</span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between">
-                    <span>Taxes &amp; Surcharges</span>
-                    <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.taxAmount)}</span>
+                    <span>Taxes &amp; Carrier Fees</span>
+                    <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.taxAmount, flight.currency)}</span>
                   </div>
-                  {pricing.discountAmount > 0 && (
+                  {pricing.infantLapTotal > 0 && (
+                    <p className="text-[10px] font-medium text-sky-700 -mt-1">
+                      Includes {pricing.infantsCount} lap infant fare ({formatPrice(pricing.infantLapTotal, flight.currency)}).
+                    </p>
+                  )}
+                  {pricing.addonsAmount > 0 && (
+                    <div className="flex justify-between">
+                      <span>Optional Protection Add-ons</span>
+                      <span className="font-bold text-slate-900 tabular-nums">{formatPrice(pricing.addonsAmount, flight.currency)}</span>
+                    </div>
+                  )}
+                  {pricing.promoDiscountAmount > 0 && (
                     <div className="flex justify-between text-emerald-700 font-bold">
                       <span>Promo Discount ({activePromo?.code})</span>
-                      <span className="tabular-nums">-{formatPrice(pricing.discountAmount)}</span>
+                      <span className="tabular-nums">-{formatPrice(pricing.promoDiscountAmount, flight.currency)}</span>
                     </div>
                   )}
                   <div className="pt-3 border-t border-blue-200 flex justify-between items-center text-sm font-extrabold text-[#00026E]">
-                    <span>Total Payable</span>
-                    <span className="text-xl font-black tabular-nums">{formatPrice(pricing.totalAmount)}</span>
+                    <span>{pricing.agentDiscountAmount > 0 ? 'Final Agent Net Total' : 'Total Payable'}</span>
+                    <span className="text-xl font-black tabular-nums">{formatPrice(pricing.totalAmount, flight.currency)}</span>
                   </div>
+                  <p className="text-[10px] font-semibold text-emerald-700 flex items-center gap-1">
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span>
+                      {pricing.agentDiscountAmount > 0
+                        ? 'Agent Net locked: (Base − %) + Taxes = Booking Total'
+                        : 'Exact match with selected search fare (zero hidden markup)'}
+                    </span>
+                  </p>
                 </div>
               </div>
 
@@ -5183,20 +6411,40 @@ export function FlightCheckoutView({
                     Payment &amp; Main Balance Summary
                   </h4>
                   <div className="relative z-10 flex justify-between text-slate-700">
-                    <span>Base + Markup + Taxes</span>
+                    <span>Base Airfare ({travelersCount} Pax)</span>
                     <span className="font-bold tabular-nums">
-                      {formatPrice(pricing.baseAmount + pricing.markupAmount + pricing.taxAmount)}
+                      {formatPrice(pricing.baseAmount, flight.currency)}
                     </span>
                   </div>
-                  {pricing.discountAmount > 0 && (
+                  {pricing.agentDiscountAmount > 0 && (
+                    <div className="relative z-10 flex justify-between text-emerald-700 font-bold">
+                      <span>Agent Discount (-{pricing.agentAppliedPercent}% on Base)</span>
+                      <span className="tabular-nums">-{formatPrice(pricing.agentDiscountAmount, flight.currency)}</span>
+                    </div>
+                  )}
+                  <div className="relative z-10 flex justify-between text-slate-700">
+                    <span>Taxes &amp; Carrier Fees</span>
+                    <span className="font-bold tabular-nums">
+                      {formatPrice(pricing.taxAmount, flight.currency)}
+                    </span>
+                  </div>
+                  {pricing.addonsAmount > 0 && (
+                    <div className="relative z-10 flex justify-between text-slate-700">
+                      <span>Optional Add-ons</span>
+                      <span className="font-bold tabular-nums">
+                        {formatPrice(pricing.addonsAmount, flight.currency)}
+                      </span>
+                    </div>
+                  )}
+                  {pricing.promoDiscountAmount > 0 && (
                     <div className="relative z-10 flex justify-between text-emerald-700 font-bold">
                       <span>Promo Discount ({activePromo?.code})</span>
-                      <span className="tabular-nums">-{formatPrice(pricing.discountAmount)}</span>
+                      <span className="tabular-nums">-{formatPrice(pricing.promoDiscountAmount, flight.currency)}</span>
                     </div>
                   )}
                   <div className="relative z-10 flex justify-between items-center pt-2 border-t border-blue-200 text-sm font-black text-[#00026E]">
-                    <span>Total Payable</span>
-                    <span className="text-lg tabular-nums">{formatPrice(pricing.totalAmount)}</span>
+                    <span>{pricing.agentDiscountAmount > 0 ? 'Final Agent Net Total' : 'Total Payable'}</span>
+                    <span className="text-lg tabular-nums">{formatPrice(pricing.totalAmount, flight.currency)}</span>
                   </div>
                   <div className="relative z-10 pt-2 border-t border-blue-200/70 flex items-center justify-between text-[11px]">
                     <span className="font-bold text-slate-700">Your Main Balance:</span>

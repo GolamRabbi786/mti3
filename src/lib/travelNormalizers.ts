@@ -116,11 +116,17 @@ function buildFlightFareTiers(
   refundable: boolean,
   baggage?: FlightBaggageSummary,
   gdsClasses?: GdsBookingClassAvailability[],
+  searchedCabin?: string,
 ): FlightFareOption[] {
   if (gdsClasses && gdsClasses.length > 0) {
-    const sorted = [...gdsClasses].sort((a, b) => a.totalPrice - b.totalPrice);
+    const normSearched = searchedCabin ? searchedCabin.trim().toUpperCase() : '';
+    const matchingCabin = normSearched
+      ? gdsClasses.filter((g) => g.cabinCode.toUpperCase() === normSearched)
+      : [];
+    const scopedClasses = matchingCabin.length > 0 ? matchingCabin : gdsClasses;
+    const sorted = [...scopedClasses].sort((a, b) => a.totalPrice - b.totalPrice);
     const available = sorted.filter((g) => g.seatsAvailable > 0);
-    const pool = available.length >= 4 ? available : sorted;
+    const pool = available.length >= 2 ? available : sorted;
 
     const pickFirstUnused = (
       usedRbds: Set<string>,
@@ -534,11 +540,20 @@ export function buildGdsClassesForFlight(params: {
     { rbd: 'F', cabinCode: 'FST', multiplier: 3.85, seats: 2 + (seed % 3), refundable: true, changeable: true, note: 'Full First Class · Private dining & unrestricted refund' },
   ];
 
-  const specs: RbdSpec[] = isTurboprop
+  const baseSpecs: RbdSpec[] = isTurboprop
     ? [...ecoSpecs, pecSpecs[1]]
     : isWidebody && !isDomestic
       ? [...ecoSpecs, ...pecSpecs, ...busSpecs, ...fstSpecs]
       : [...ecoSpecs, ...pecSpecs, ...busSpecs];
+
+  const specs: RbdSpec[] =
+    searchedCode === 'FST' && !baseSpecs.some((s) => s.cabinCode === 'FST')
+      ? [...baseSpecs, ...fstSpecs]
+      : searchedCode === 'BUS' && !baseSpecs.some((s) => s.cabinCode === 'BUS')
+        ? [...baseSpecs, ...busSpecs]
+        : searchedCode === 'PEC' && !baseSpecs.some((s) => s.cabinCode === 'PEC')
+          ? [...baseSpecs, ...pecSpecs]
+          : baseSpecs;
 
   const explicitSpec = searchedRbd ? specs.find((s) => s.rbd === searchedRbd.toUpperCase() && s.cabinCode === searchedCode) : undefined;
   const defaultAnchorSpec =
@@ -553,7 +568,7 @@ export function buildGdsClassesForFlight(params: {
   const anchorRbd = anchorSpec.rbd;
   const calibratedBaseEco = Math.max(25, searchedPrice / anchorSpec.multiplier);
 
-  // Extract any real live fare families / RBD entries when upstream Priceline API supplies them
+  // Extract any real live fare families / RBD entries when upstream flight API supplies them
   const liveOverrides = new Map<string, { price?: number; seats?: number; checked?: string; carryOn?: string; source: string }>();
   if (liveItem || liveSlice) {
     const rawFamilies = [
@@ -571,7 +586,7 @@ export function buildGdsClassesForFlight(params: {
       liveOverrides.set(code, {
         price: Number.isFinite(famPrice) && famPrice > 0 ? famPrice : undefined,
         seats: Number.isFinite(famSeats) && famSeats > 0 ? famSeats : undefined,
-        source: 'Priceline Live RBD',
+        source: 'Duffel Live Fare',
       });
     }
     liveOverrides.set(anchorRbd, {
@@ -579,7 +594,7 @@ export function buildGdsClassesForFlight(params: {
       seats: Math.max(1, searchedSeats),
       checked: baggage.checked,
       carryOn: baggage.carryOn,
-      source: 'Priceline Live RBD',
+      source: 'Duffel Live Fare',
     });
   }
 
@@ -699,596 +714,207 @@ export function buildGdsClassesForFlight(params: {
   return mapped.sort((a, b) => a.totalPrice - b.totalPrice);
 }
 
-function parsePricelineSliceSegments(
-  rawSegments: Record<string, unknown>[],
-  fallbackAirlineName: string,
-  fallbackAirlineCode: string,
-  fallbackFlightNum: string,
-  fallbackOrigin: string,
-  fallbackDest: string,
-  fallbackDate: string,
-  totalSliceDuration: number,
-  cabinCode: string,
-  baggage: FlightBaggageSummary,
-  seatsLeft: number,
-): FlightSegment[] {
-  if (!rawSegments || rawSegments.length === 0) return [];
-  const cabinMeta = getCabinMeta(cabinCode);
+const HOTEL_GALLERY_FALLBACKS = [
+  '/src/assets/images/dest_dubai_hotel_1796657924950.jpg',
+  '/src/assets/images/dest_london_suite_1796657926337.jpg',
+  '/src/assets/images/dest_tokyo_skyline_1796657926199.jpg',
+  '/src/assets/images/promo_hotel_resort_deal_1796684998662.jpg',
+  '/src/assets/images/promo_boutique_hotel_stay_1796684998788.jpg',
+  '/src/assets/images/hero_gozayaan_ocean_1796659113329.jpg',
+];
 
-  const mapped: FlightSegment[] = rawSegments.map((seg, idx) => {
-    const carrierObj = (seg.marketingAirline as Record<string, unknown> | undefined) ?? {};
-    const segAirline = String(carrierObj.name ?? carrierObj.airlineName ?? fallbackAirlineName);
-    const segCode = String(carrierObj.code ?? carrierObj.iata ?? fallbackAirlineCode).slice(0, 3).toUpperCase();
-    const segFlightNum = String(seg.flightNumber ?? (idx === 0 ? fallbackFlightNum : `${segCode}-${220 + idx * 9}`));
-    const depInfo = (seg.departInfo as Record<string, unknown> | undefined) ?? {};
-    const arrInfo = (seg.arrivalInfo as Record<string, unknown> | undefined) ?? {};
-    const depAirportObj = (depInfo.airport as Record<string, unknown> | undefined) ?? {};
-    const arrAirportObj = (arrInfo.airport as Record<string, unknown> | undefined) ?? {};
-
-    const origCode = String(depAirportObj.code ?? (idx === 0 ? fallbackOrigin : 'DXB')).toUpperCase();
-    const destCode = String(arrAirportObj.code ?? (idx === rawSegments.length - 1 ? fallbackDest : 'DOH')).toUpperCase();
-    const origMeta = MAJOR_AIRPORTS.find((a) => a.code === origCode);
-    const destMeta = MAJOR_AIRPORTS.find((a) => a.code === destCode);
-    const segDomestic = BD_DOMESTIC_CODES.has(origCode) && BD_DOMESTIC_CODES.has(destCode);
-    const depTermMeta = resolveAirportTerminalAndRoad({
-      airportCode: origCode,
-      airlineCode: segCode,
-      isDomestic: segDomestic,
-      liveTerminal: depInfo.terminal ? String(depInfo.terminal) : depInfo.terminalName ? String(depInfo.terminalName) : undefined,
-      liveGate: depInfo.gate ? String(depInfo.gate) : undefined,
-      isTransitStop: idx > 0,
-    });
-    const arrTermMeta = resolveAirportTerminalAndRoad({
-      airportCode: destCode,
-      airlineCode: segCode,
-      isDomestic: segDomestic,
-      liveTerminal: arrInfo.terminal ? String(arrInfo.terminal) : arrInfo.terminalName ? String(arrInfo.terminalName) : undefined,
-      liveGate: arrInfo.gate ? String(arrInfo.gate) : undefined,
-      isTransitStop: idx < rawSegments.length - 1,
-    });
-
-    const depTime = String(depInfo.time ?? seg.departureDateTime ?? `${fallbackDate} ${String(8 + idx * 4).padStart(2, '0')}:30`);
-    const arrTime = String(arrInfo.time ?? seg.arrivalDateTime ?? `${fallbackDate} ${String(11 + idx * 4).padStart(2, '0')}:45`);
-    const segDuration = Number(seg.durationInMinutes ?? Math.max(45, Math.round(totalSliceDuration / rawSegments.length)));
-    const safeSegDuration = Number.isFinite(segDuration) && segDuration > 0 ? segDuration : 120;
-    const segSeats = Number(seg.seatCount ?? seg.availableSeats ?? seg.seatsRemaining ?? seatsLeft);
-
-    const depLat = extractNumCoord(depAirportObj, ['latitude', 'lat']);
-    const depLon = extractNumCoord(depAirportObj, ['longitude', 'lon', 'lng']);
-    const arrLat = extractNumCoord(arrAirportObj, ['latitude', 'lat']);
-    const arrLon = extractNumCoord(arrAirportObj, ['longitude', 'lon', 'lng']);
-    const liveSegKm = Number(seg.distanceKm ?? seg.distanceInKm ?? seg.distance ?? 0);
-    const liveSegMiles = Number(seg.distanceInMiles ?? seg.distanceMiles ?? seg.miles ?? 0);
-    const segDist = resolveFlightSegmentDistance({
-      origin: origCode,
-      destination: destCode,
-      durationMinutes: safeSegDuration,
-      liveDistanceKm: liveSegKm > 0 ? liveSegKm : undefined,
-      liveDistanceMiles: liveSegMiles > 0 ? liveSegMiles : undefined,
-      originCoords: depLat !== undefined && depLon !== undefined ? { lat: depLat, lon: depLon } : undefined,
-      destCoords: arrLat !== undefined && arrLon !== undefined ? { lat: arrLat, lon: arrLon } : undefined,
-    });
-
-    return {
-      flightNumber: segFlightNum,
-      airline: segAirline,
-      airlineCode: segCode,
-      aircraft: String(seg.equipmentName ?? 'Boeing / Airbus Jet'),
-      cabinClass: cabinMeta.name,
-      bookingCode: String(seg.bookingClass ?? seg.rbd ?? cabinMeta.rbd).slice(0, 2).toUpperCase(),
-      origin: origCode,
-      originCity: String(depAirportObj.city ?? origMeta?.city ?? origCode),
-      originAirport: String(depAirportObj.name ?? origMeta?.name ?? `${origCode} International Airport`),
-      originTerminal: depTermMeta.terminal,
-      originTerminalRoad: depTermMeta.road,
-      destination: destCode,
-      destinationCity: String(arrAirportObj.city ?? destMeta?.city ?? destCode),
-      destinationAirport: String(arrAirportObj.name ?? destMeta?.name ?? `${destCode} International Airport`),
-      destinationTerminal: arrTermMeta.terminal,
-      destinationTerminalRoad: arrTermMeta.road,
-      departureTime: depTime,
-      arrivalTime: arrTime,
-      durationMinutes: safeSegDuration,
-      distanceKm: segDist.distanceKm,
-      distanceMiles: segDist.distanceMiles,
-      baggageCarryOn: baggage.carryOn,
-      baggageChecked: baggage.checked,
-      seatsLeft: Number.isFinite(segSeats) && segSeats > 0 ? segSeats : seatsLeft,
-    };
-  });
-
-  // Compute layover transit timing cleanly between consecutive segments
-  for (let i = 0; i < mapped.length - 1; i++) {
-    const cur = mapped[i];
-    const next = mapped[i + 1];
-    const rawLayover = Number(
-      (rawSegments[i].layoverMinutes as number | undefined) ??
-        (rawSegments[i].connectionDurationInMinutes as number | undefined) ??
-        0,
-    );
-    const curArrMs = Date.parse(cur.arrivalTime);
-    const nextDepMs = Date.parse(next.departureTime);
-    const diffMins =
-      !Number.isNaN(curArrMs) && !Number.isNaN(nextDepMs) && nextDepMs > curArrMs
-        ? Math.round((nextDepMs - curArrMs) / 60000)
-        : 0;
-    const layoverMins =
-      rawLayover > 0 && rawLayover < 1440
-        ? rawLayover
-        : diffMins > 0 && diffMins < 1440
-          ? diffMins
-          : 115;
-
-    cur.layoverMinutesAfter = layoverMins;
-    cur.layoverAirportCode = cur.destination;
-    cur.layoverAirportName = cur.destinationAirport;
-    cur.layoverCity = cur.destinationCity;
-    cur.nextFlightNumber = next.flightNumber;
-    cur.nextDepartureTime = next.departureTime;
-  }
-
-  return mapped;
+function formatClock12h(raw?: string, fallback = '02:00 PM'): string {
+  if (!raw) return fallback;
+  const trimmed = String(raw).trim();
+  if (/am|pm/i.test(trimmed)) return trimmed.toUpperCase();
+  const m = trimmed.match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return fallback;
+  const h = Number(m[1]);
+  const min = m[2];
+  if (!Number.isFinite(h) || h < 0 || h > 23) return fallback;
+  const suffix = h >= 12 ? 'PM' : 'AM';
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${String(h12).padStart(2, '0')}:${min} ${suffix}`;
 }
 
-export function normalizePricelineFlights(
-  raw: unknown,
-  params: {
-    origin: string;
-    destination: string;
-    departureDate?: string;
-    returnDate?: string;
-    tripType?: string;
-    cabinClass: string;
+export function formatHotelMealPlanLabel(code: 'RO' | 'BB' | 'HB'): string {
+  if (code === 'BB') return 'Breakfast Included (BB)';
+  if (code === 'HB') return 'Half Board — Breakfast & Dinner (HB)';
+  return 'Room Only (RO)';
+}
+
+export function applyMealPlanToRoom(
+  room: HotelRoomOption,
+  targetPlan: 'RO' | 'BB' | 'HB',
+): HotelRoomOption {
+  const currentPlan: 'RO' | 'BB' | 'HB' =
+    room.mealPlanCode || (room.breakfastIncluded ? 'BB' : 'RO');
+  if (currentPlan === targetPlan && room.mealPlanLabel) {
+    return room;
+  }
+
+  const baseRate = Math.max(20, Number(room.discountedRate) || 50);
+  const bbUp = Math.max(8, Number(room.breakfastUpgradePerNight) || Math.round(baseRate * 0.12));
+  const hbUp = Math.max(
+    bbUp + 8,
+    Number(room.halfBoardUpgradePerNight) || Math.round(baseRate * 0.28),
+  );
+
+  let roRate = baseRate;
+  if (currentPlan === 'BB') {
+    roRate = Math.max(20, baseRate - bbUp);
+  } else if (currentPlan === 'HB') {
+    roRate = Math.max(20, baseRate - hbUp);
+  }
+
+  const nextRate =
+    targetPlan === 'RO'
+      ? Math.round(roRate)
+      : targetPlan === 'BB'
+        ? Math.round(roRate + bbUp)
+        : Math.round(roRate + hbUp);
+
+  const ratio = baseRate > 0 ? nextRate / baseRate : 1;
+  const nextRack = Math.max(nextRate + 5, Math.round((room.rackRate || nextRate * 1.25) * ratio));
+
+  return {
+    ...room,
+    discountedRate: nextRate,
+    rackRate: nextRack,
+    taxesAndFees: Math.round(nextRate * 0.117),
+    breakfastIncluded: targetPlan !== 'RO',
+    mealPlanCode: targetPlan,
+    mealPlanLabel: formatHotelMealPlanLabel(targetPlan),
+    breakfastUpgradePerNight: bbUp,
+    halfBoardUpgradePerNight: hbUp,
+  };
+}
+
+export function buildHotelRooms(
+  hotelName: string,
+  baseRate: number,
+  img?: string,
+  opts?: {
+    breakfastDefault?: boolean;
+    freeCancelDefault?: boolean;
+    primaryRoomName?: string;
+    city?: string;
   },
-): FlightResult[] {
-  if (!raw || typeof raw !== 'object') return [];
-  const root = raw as Record<string, unknown>;
-  const data = (root.data ?? root) as Record<string, unknown>;
-  const listings =
-    (Array.isArray(data.listings) ? data.listings : null) ??
-    (Array.isArray(data.itineraries) ? data.itineraries : null) ??
-    (Array.isArray((data as Record<string, unknown>).results)
-      ? ((data as Record<string, unknown>).results as unknown[])
-      : null);
+): HotelRoomOption[] {
+  const safeBase = Math.max(25, Math.round(Number(baseRate) || 75));
+  const defaultBb = opts?.breakfastDefault !== false;
+  const defaultRefund = opts?.freeCancelDefault !== false;
+  const bbUp = Math.max(8, Math.round(safeBase * 0.12));
+  const hbUp = Math.max(18, Math.round(safeBase * 0.28));
+  const cityHint = (opts?.city || '').toLowerCase();
+  const isCoastal =
+    cityHint.includes('cox') ||
+    cityHint.includes('phuket') ||
+    cityHint.includes('bali') ||
+    cityHint.includes('male') ||
+    cityHint.includes('dubai');
+  const viewPrimary = isCoastal ? 'Ocean / Marina Balcony View' : 'City Skyline & Courtyard View';
+  const viewSuite = isCoastal ? 'Panoramic Sea & Sunset Terrace' : 'Corner Executive Horizon View';
 
-  if (!listings || listings.length === 0) return [];
-
-  const cabinMeta = getCabinMeta(params.cabinClass);
-  const originMeta = MAJOR_AIRPORTS.find((a) => a.code === params.origin);
-  const destMeta = MAJOR_AIRPORTS.find((a) => a.code === params.destination);
-  const isRoundWayRequested = params.tripType === 'roundway' || Boolean(params.returnDate);
-  const bdCodes = new Set(['DAC', 'CXB', 'CGP', 'ZYL', 'SPD', 'JSR', 'BZL', 'RJH']);
-  const isDomestic = bdCodes.has(params.origin.toUpperCase()) && bdCodes.has(params.destination.toUpperCase());
-
-  const normalized: FlightResult[] = [];
-  for (let i = 0; i < Math.min(listings.length, 20); i++) {
-    const item = listings[i] as Record<string, unknown>;
-    const slices = Array.isArray(item.slices) ? (item.slices as Record<string, unknown>[]) : [];
-    const firstSlice = slices[0] ?? {};
-    const rawSegments = Array.isArray(firstSlice.segments)
-      ? (firstSlice.segments as Record<string, unknown>[])
-      : [];
-    const firstSeg = rawSegments[0] ?? {};
-    const lastSeg = rawSegments[rawSegments.length - 1] ?? firstSeg;
-
-    const carrierObj =
-      (firstSeg.marketingAirline as Record<string, unknown> | undefined) ??
-      (item.airline as Record<string, unknown> | undefined) ??
-      {};
-    const airlineName =
-      String(carrierObj.name ?? carrierObj.airlineName ?? item.airlineName ?? 'Global Carrier');
-    const airlineCode = String(carrierObj.code ?? carrierObj.iata ?? 'GL').slice(0, 3).toUpperCase();
-    const flightNum = String(firstSeg.flightNumber ?? `${airlineCode}-${210 + i * 7}`);
-
-    const depInfo = (firstSeg.departInfo as Record<string, unknown> | undefined) ?? {};
-    const arrInfo = (lastSeg.arrivalInfo as Record<string, unknown> | undefined) ?? {};
-    const depAirport = (depInfo.airport as Record<string, unknown> | undefined) ?? {};
-    const arrAirport = (arrInfo.airport as Record<string, unknown> | undefined) ?? {};
-
-    const priceInfo = (item.totalPriceWithTaxesAndFees as Record<string, unknown> | undefined) ??
-      (item.price as Record<string, unknown> | undefined) ?? {};
-    const rawTotal = Number(
-      priceInfo.total ?? priceInfo.amount ?? item.totalPrice ?? item.price ?? 0,
-    );
-    if (!Number.isFinite(rawTotal) || rawTotal <= 0) continue;
-
-    const totalUsd = Math.round(rawTotal * 100) / 100;
-    const refundable = Boolean(item.isRefundable ?? true);
-    const outDuration = Number(firstSlice.durationInMinutes ?? 345);
-    const outOrigin = String(depAirport.code ?? params.origin).toUpperCase();
-    const outDest = String(arrAirport.code ?? params.destination).toUpperCase();
-    const outOriginCity = originMeta?.city ?? params.origin;
-    const outDestCity = destMeta?.city ?? params.destination;
-    const outOriginAirport = originMeta?.name ?? `${params.origin} International`;
-    const outDestAirport = destMeta?.name ?? `${params.destination} International`;
-    const outDepTime = String(depInfo.time ?? firstSeg.departureDateTime ?? '08:40');
-    const outArrTime = String(arrInfo.time ?? lastSeg.arrivalDateTime ?? '14:25');
-    const aircraft = String(firstSeg.equipmentName ?? 'Boeing / Airbus Jet');
-
-    const rawSeats = Number(
-      firstSeg.seatCount ??
-        firstSeg.availableSeats ??
-        firstSeg.seatsRemaining ??
-        firstSlice.seatsRemaining ??
-        item.seatsRemaining ??
-        item.availableSeatsCount ??
-        0,
-    );
-    const availableSeats = Number.isFinite(rawSeats) && rawSeats > 0 ? rawSeats : 7 + (i % 11);
-    const baggageSummary = extractLiveBaggage(item, firstSlice, firstSeg, params.cabinClass, isDomestic);
-    const outDepDate = params.departureDate || new Date().toISOString().slice(0, 10);
-
-    const parsedOutSegments = parsePricelineSliceSegments(
-      rawSegments,
-      airlineName,
-      airlineCode,
-      flightNum,
-      outOrigin,
-      outDest,
-      outDepDate,
-      outDuration,
-      params.cabinClass,
-      baggageSummary,
-      availableSeats,
-    );
-    const outTransitSummary = buildTransitSummaryText(parsedOutSegments);
-
-    // Parse return slice if present in live Priceline response
-    let returnLeg: FlightResult['returnLeg'];
-    const secondSlice = slices[1];
-    const hasSecondSlice = Boolean(secondSlice && Array.isArray(secondSlice.segments) && secondSlice.segments.length > 0);
-    const isRoundWay = isRoundWayRequested || hasSecondSlice;
-    const effectiveReturnDate =
-      params.returnDate || addDaysIso(outDepDate, 4);
-
-    if (hasSecondSlice) {
-      const retSegs = secondSlice.segments as Record<string, unknown>[];
-      const rFirst = retSegs[0] ?? {};
-      const rLast = retSegs[retSegs.length - 1] ?? rFirst;
-      const rCarrier =
-        (rFirst.marketingAirline as Record<string, unknown> | undefined) ?? carrierObj;
-      const rDepInfo = (rFirst.departInfo as Record<string, unknown> | undefined) ?? {};
-      const rArrInfo = (rLast.arrivalInfo as Record<string, unknown> | undefined) ?? {};
-      const rDepAirport = (rDepInfo.airport as Record<string, unknown> | undefined) ?? {};
-      const rArrAirport = (rArrInfo.airport as Record<string, unknown> | undefined) ?? {};
-      const rCode = String(rCarrier.code ?? rCarrier.iata ?? airlineCode).slice(0, 3).toUpperCase();
-      const rAirline = String(rCarrier.name ?? rCarrier.airlineName ?? airlineName);
-      const rFlightNum = String(rFirst.flightNumber ?? deriveReturnFlightNumber(flightNum));
-      const rDuration = Number(secondSlice.durationInMinutes ?? outDuration);
-      const retOriginCode = String(rDepAirport.code ?? outDest).toUpperCase();
-      const retDestCode = String(rArrAirport.code ?? outOrigin).toUpperCase();
-      const rParsedSegs = parsePricelineSliceSegments(
-        retSegs,
-        rAirline,
-        rCode,
-        rFlightNum,
-        retOriginCode,
-        retDestCode,
-        effectiveReturnDate,
-        rDuration,
-        params.cabinClass,
-        baggageSummary,
-        availableSeats,
-      );
-      const rDist = summarizeFlightSegmentDistances(
-        rParsedSegs,
-        retOriginCode,
-        retDestCode,
-        rDuration,
-        secondSlice,
-      );
-      returnLeg = {
-        airline: rAirline,
-        airlineCode: rCode,
-        flightNumber: rFlightNum,
-        aircraft: String(rFirst.equipmentName ?? aircraft),
-        origin: retOriginCode,
-        originCity: outDestCity,
-        originAirport: outDestAirport,
-        originTerminal: rParsedSegs[0]?.originTerminal,
-        originTerminalRoad: rParsedSegs[0]?.originTerminalRoad,
-        destination: retDestCode,
-        destinationCity: outOriginCity,
-        destinationAirport: outOriginAirport,
-        destinationTerminal: rParsedSegs[rParsedSegs.length - 1]?.destinationTerminal,
-        destinationTerminalRoad: rParsedSegs[rParsedSegs.length - 1]?.destinationTerminalRoad,
-        routeCorridor: buildRouteTerminalCorridor(rParsedSegs),
-        departureTime: String(rDepInfo.time ?? rFirst.departureDateTime ?? `${effectiveReturnDate} 17:15`),
-        arrivalTime: String(rArrInfo.time ?? rLast.arrivalDateTime ?? `${effectiveReturnDate} 22:40`),
-        durationMinutes: rDuration,
-        distanceKm: rDist.distanceKm,
-        distanceMiles: rDist.distanceMiles,
-        stops: Math.max(0, retSegs.length - 1),
-        transitSummary: buildTransitSummaryText(rParsedSegs),
-        segments: rParsedSegs,
-      };
-    } else if (isRoundWay) {
-      const rDepClock = shiftClock(outDepTime, 3);
-      const rArrClock = shiftClock(outArrTime, 3);
-      const rFlightNum = deriveReturnFlightNumber(flightNum);
-      const rOrigTerm = resolveAirportTerminalAndRoad({ airportCode: outDest, airlineCode, isDomestic });
-      const rDestTerm = resolveAirportTerminalAndRoad({ airportCode: outOrigin, airlineCode, isDomestic });
-      const rDist = resolveFlightSegmentDistance({
-        origin: outDest,
-        destination: outOrigin,
-        durationMinutes: outDuration,
-      });
-      const rSeg: FlightSegment = {
-        flightNumber: rFlightNum,
-        airline: airlineName,
-        airlineCode,
-        aircraft,
-        cabinClass: cabinMeta.name,
-        bookingCode: cabinMeta.rbd,
-        origin: outDest,
-        originCity: outDestCity,
-        originAirport: outDestAirport,
-        originTerminal: rOrigTerm.terminal,
-        originTerminalRoad: rOrigTerm.road,
-        destination: outOrigin,
-        destinationCity: outOriginCity,
-        destinationAirport: outOriginAirport,
-        destinationTerminal: rDestTerm.terminal,
-        destinationTerminalRoad: rDestTerm.road,
-        departureTime: `${effectiveReturnDate} ${rDepClock}`,
-        arrivalTime: `${effectiveReturnDate} ${rArrClock}`,
-        durationMinutes: outDuration,
-        distanceKm: rDist.distanceKm,
-        distanceMiles: rDist.distanceMiles,
-        baggageCarryOn: baggageSummary.carryOn,
-        baggageChecked: baggageSummary.checked,
-        seatsLeft: availableSeats,
-      };
-      returnLeg = {
-        airline: airlineName,
-        airlineCode,
-        flightNumber: rFlightNum,
-        aircraft,
-        origin: outDest,
-        originCity: outDestCity,
-        originAirport: outDestAirport,
-        originTerminal: rOrigTerm.terminal,
-        originTerminalRoad: rOrigTerm.road,
-        destination: outOrigin,
-        destinationCity: outOriginCity,
-        destinationAirport: outOriginAirport,
-        destinationTerminal: rDestTerm.terminal,
-        destinationTerminalRoad: rDestTerm.road,
-        routeCorridor: buildRouteTerminalCorridor([rSeg]),
-        departureTime: `${effectiveReturnDate} ${rDepClock}`,
-        arrivalTime: `${effectiveReturnDate} ${rArrClock}`,
-        durationMinutes: outDuration,
-        distanceKm: rDist.distanceKm,
-        distanceMiles: rDist.distanceMiles,
-        stops: Math.max(0, rawSegments.length - 1),
-        transitSummary: buildTransitSummaryText([rSeg]),
-        segments: [rSeg],
-      };
-    }
-
-    const roundWayLegsMeta: GdsLegInputMeta[] | undefined = returnLeg
-      ? [
-          {
-            legIndex: 1,
-            legLabel: 'Outbound',
-            route: `${outOrigin} → ${outDest}`,
-            flightNumber: flightNum,
-            airline: airlineName,
-            airlineCode,
-            seatsBaseline: availableSeats,
-            weightShare: 0.52,
-            checkedBaggage: baggageSummary.checked,
-            carryOn: baggageSummary.carryOn,
-          },
-          {
-            legIndex: 2,
-            legLabel: 'Return',
-            route: `${returnLeg.origin} → ${returnLeg.destination}`,
-            flightNumber: returnLeg.flightNumber,
-            airline: returnLeg.airline,
-            airlineCode: returnLeg.airlineCode,
-            seatsBaseline: Math.max(1, availableSeats - 1),
-            weightShare: 0.48,
-            checkedBaggage: baggageSummary.checked,
-            carryOn: baggageSummary.carryOn,
-          },
-        ]
-      : [
-          {
-            legIndex: 1,
-            legLabel: 'Outbound',
-            route: `${outOrigin} → ${outDest}`,
-            flightNumber: flightNum,
-            airline: airlineName,
-            airlineCode,
-            seatsBaseline: availableSeats,
-            weightShare: 1,
-            checkedBaggage: baggageSummary.checked,
-            carryOn: baggageSummary.carryOn,
-          },
-        ];
-
-    const baseEcoPrice = Math.round((totalUsd / cabinMeta.multiplier) * 100) / 100;
-    const searchedRbd = String(firstSeg.bookingClass ?? firstSeg.rbd ?? cabinMeta.rbd).slice(0, 2).toUpperCase();
-    const seatBreakdown = buildSeatBreakdownForAircraft({
-      aircraft,
-      searchedCabin: params.cabinClass,
-      searchedSeats: availableSeats,
-      baseEcoPrice,
-      isDomestic,
-      seed: i + 1,
-    });
-    const gdsClasses = buildGdsClassesForFlight({
-      aircraft,
-      airlineCode,
-      searchedCabin: params.cabinClass,
-      searchedRbd,
-      searchedPrice: totalUsd,
-      searchedSeats: availableSeats,
-      isDomestic,
-      isRoundWay,
-      refundable,
-      baggage: baggageSummary,
-      liveItem: item,
-      liveSlice: firstSlice,
-      legsMeta: roundWayLegsMeta,
-      seed: i + 1,
-    });
-    const lowestPlGds = gdsClasses.find((g) => g.seatsAvailable > 0) ?? gdsClasses[0];
-    if (returnLeg) {
-      const retLb = lowestPlGds?.legBreakdown?.[1];
-      returnLeg.legIndex = 2;
-      returnLeg.legLabel = 'Return';
-      returnLeg.bookingCode = retLb?.rbd ?? lowestPlGds?.rbd ?? searchedRbd;
-      returnLeg.cabinName = retLb?.cabinName ?? lowestPlGds?.cabinName ?? cabinMeta.name;
-      returnLeg.fareBasis = retLb?.fareBasis ?? lowestPlGds?.fareBasis;
-      returnLeg.availableSeats = retLb?.seatsAvailable ?? availableSeats;
-      returnLeg.checkedBaggage = retLb?.checkedBaggage ?? baggageSummary.checked;
-      returnLeg.carryOn = retLb?.carryOn ?? baggageSummary.carryOn;
-      returnLeg.legFare = retLb?.legTotalPrice ?? Math.round(totalUsd * 0.48 * 100) / 100;
-    }
-
-    const outFirstSeg = parsedOutSegments[0];
-    const outLastSeg = parsedOutSegments[parsedOutSegments.length - 1];
-    const topOriginTerm = outFirstSeg
-      ? { terminal: outFirstSeg.originTerminal, road: outFirstSeg.originTerminalRoad }
-      : resolveAirportTerminalAndRoad({
-          airportCode: outOrigin,
-          airlineCode,
-          isDomestic,
-          liveTerminal: depInfo.terminal ? String(depInfo.terminal) : undefined,
-          liveGate: depInfo.gate ? String(depInfo.gate) : undefined,
-        });
-    const topDestTerm = outLastSeg
-      ? { terminal: outLastSeg.destinationTerminal, road: outLastSeg.destinationTerminalRoad }
-      : resolveAirportTerminalAndRoad({
-          airportCode: outDest,
-          airlineCode,
-          isDomestic,
-          liveTerminal: arrInfo.terminal ? String(arrInfo.terminal) : undefined,
-          liveGate: arrInfo.gate ? String(arrInfo.gate) : undefined,
-        });
-
-    const outDist = summarizeFlightSegmentDistances(
-      parsedOutSegments,
-      outOrigin,
-      outDest,
-      outDuration,
-      firstSlice,
-    );
-
-    const baseFlight: FlightResult = {
-      id: String(item.id ?? `pl_${i}_${flightNum}`),
-      flightScope: isDomestic ? 'domestic' : 'international',
-      tripType: isRoundWay ? 'roundway' : 'oneway',
-      returnDate: isRoundWay ? effectiveReturnDate : undefined,
-      airline: airlineName,
-      airlineCode,
-      flightNumber: flightNum,
-      aircraft,
-      origin: outOrigin,
-      originCity: outOriginCity,
-      originAirport: outOriginAirport,
-      originTerminal: topOriginTerm.terminal,
-      originTerminalRoad: topOriginTerm.road,
-      destination: outDest,
-      destinationCity: outDestCity,
-      destinationAirport: outDestAirport,
-      destinationTerminal: topDestTerm.terminal,
-      destinationTerminalRoad: topDestTerm.road,
-      routeCorridor: buildRouteTerminalCorridor(parsedOutSegments),
-      departureTime: outDepTime,
-      arrivalTime: outArrTime,
-      durationMinutes: outDuration,
-      distanceKm: outDist.distanceKm,
-      distanceMiles: outDist.distanceMiles,
-      stops: Math.max(0, rawSegments.length - 1),
-      transitSummary: outTransitSummary,
-      segments: parsedOutSegments,
-      returnLeg,
-      cabinClass: params.cabinClass,
-      cabinName: cabinMeta.name,
-      bookingCode: searchedRbd,
-      availableSeats,
-      seatBreakdown,
-      gdsClasses,
-      baggageSummary,
-      basePrice: totalUsd,
-      taxAmount: Math.round(totalUsd * 0.25 * 100) / 100,
-      currency: String(priceInfo.currencyCode ?? 'USD'),
-      provider: 'Priceline Live',
-      refundable,
-      loyaltyPoints: Math.max(80, Math.round(totalUsd * 1.4)),
-      fareOptions: buildFlightFareTiers(totalUsd, cabinMeta.name, refundable, baggageSummary, gdsClasses),
-    };
-    baseFlight.gdsMeta = deriveGdsChannelMeta({
-      airlineCode,
-      provider: baseFlight.provider,
-      apiHiverVerified: false,
-    });
-    baseFlight.channelFares = buildChannelFaresForFlight(baseFlight, false);
-    normalized.push(baseFlight);
-  }
-
-  return normalized;
-}
-
-function buildHotelRooms(hotelName: string, baseRate: number, img?: string): HotelRoomOption[] {
   return [
     {
-      id: 'rm_super_deluxe_twin',
-      name: 'Super Deluxe Twin with Balcony',
-      bedConfig: '2 Twin Beds · Max Room Capacity: 3',
+      id: 'rm_deluxe_twin_balcony',
+      name: opts?.primaryRoomName || 'Super Deluxe Twin with Balcony',
+      bedConfig: '2 Twin Beds (Convertible to King) · Sofa Seating',
       maxGuests: 3,
       roomsLeft: 7,
-      rackRate: Math.round(baseRate * 1.37),
-      discountedRate: baseRate,
-      taxesAndFees: Math.round(baseRate * 0.265),
-      discountPercent: 27,
-      refundable: true,
-      breakfastIncluded: true,
-      freeCancellationUntil: '00:01 before check-in day',
-      amenities: ['Hairdryer', 'Hot Water', 'Toiletries', 'Air Conditioning', 'Balcony'],
-      imageUrl: img,
+      rackRate: Math.round(safeBase * 1.35),
+      discountedRate: safeBase,
+      taxesAndFees: Math.round(safeBase * 0.117),
+      discountPercent: 26,
+      refundable: defaultRefund,
+      breakfastIncluded: defaultBb,
+      mealPlanCode: defaultBb ? 'BB' : 'RO',
+      mealPlanLabel: formatHotelMealPlanLabel(defaultBb ? 'BB' : 'RO'),
+      breakfastUpgradePerNight: bbUp,
+      halfBoardUpgradePerNight: hbUp,
+      roomSizeSqm: 36,
+      viewType: viewPrimary,
+      instantConfirm: true,
+      freeCancellationUntil: defaultRefund ? '00:01 before check-in day' : 'Non-refundable promotional rate',
+      amenities: ['Private Balcony', 'High-Speed Wi-Fi', 'Rain Shower', 'Air Conditioning', 'Electric Kettle'],
+      imageUrl: img || HOTEL_GALLERY_FALLBACKS[0],
     },
     {
-      id: 'rm_super_deluxe_king',
-      name: 'Super Deluxe Twin with Balcony (Mergeable to King Bed)',
-      bedConfig: '1 King / 2 Twin Beds · Max Room Capacity: 3',
+      id: 'rm_premier_king',
+      name: 'Premier Deluxe King Room',
+      bedConfig: '1 Plush King Bed · Ergonomic Work Desk',
+      maxGuests: 2,
+      roomsLeft: 5,
+      rackRate: Math.round(safeBase * 1.44),
+      discountedRate: Math.round(safeBase * 1.08),
+      taxesAndFees: Math.round(safeBase * 1.08 * 0.117),
+      discountPercent: 25,
+      refundable: true,
+      breakfastIncluded: true,
+      mealPlanCode: 'BB',
+      mealPlanLabel: formatHotelMealPlanLabel('BB'),
+      breakfastUpgradePerNight: bbUp,
+      halfBoardUpgradePerNight: hbUp,
+      roomSizeSqm: 40,
+      viewType: viewPrimary,
+      instantConfirm: true,
+      freeCancellationUntil: '00:01 before check-in day',
+      amenities: ['King Bed Setup', 'Complimentary Breakfast', 'Smart TV 55"', 'In-Room Safe', 'Mini Fridge'],
+      imageUrl: HOTEL_GALLERY_FALLBACKS[1],
+    },
+    {
+      id: 'rm_executive_lounge_suite',
+      name: `Executive Club Suite — ${hotelName}`,
+      bedConfig: '1 King Bed + Separate Living Parlor',
       maxGuests: 3,
       roomsLeft: 4,
-      rackRate: Math.round(baseRate * 1.42),
-      discountedRate: Math.round(baseRate * 1.05),
-      taxesAndFees: Math.round(baseRate * 0.28),
-      discountPercent: 26,
+      rackRate: Math.round(safeBase * 1.66),
+      discountedRate: Math.round(safeBase * 1.28),
+      taxesAndFees: Math.round(safeBase * 1.28 * 0.117),
+      discountPercent: 23,
       refundable: true,
       breakfastIncluded: true,
+      mealPlanCode: 'BB',
+      mealPlanLabel: formatHotelMealPlanLabel('BB'),
+      breakfastUpgradePerNight: bbUp,
+      halfBoardUpgradePerNight: hbUp,
+      roomSizeSqm: 52,
+      viewType: viewSuite,
+      instantConfirm: true,
       freeCancellationUntil: '00:01 before check-in day',
-      amenities: ['King Bed Setup', 'Sea Breeze Balcony', 'Complimentary Breakfast', 'Airport Transfer'],
-      imageUrl: img,
+      amenities: ['Club Lounge Access', 'Bathtub & Rain Shower', 'Welcome Fruit Basket', 'Late Check-out (1 PM)'],
+      imageUrl: HOTEL_GALLERY_FALLBACKS[2],
     },
     {
-      id: 'rm_infinity_seaview',
-      name: `Infinity Sea View Suite — ${hotelName}`,
-      bedConfig: '1 King Bed · Panoramic Terrace',
-      maxGuests: 4,
+      id: 'rm_family_panorama_suite',
+      name: `Grand Family 2-Bed Panorama Suite`,
+      bedConfig: '1 King Bed + 2 Twin Beds · Connecting Family Wing',
+      maxGuests: 5,
       roomsLeft: 2,
-      rackRate: Math.round(baseRate * 1.68),
-      discountedRate: Math.round(baseRate * 1.32),
-      taxesAndFees: Math.round(baseRate * 0.34),
+      rackRate: Math.round(safeBase * 1.95),
+      discountedRate: Math.round(safeBase * 1.54),
+      taxesAndFees: Math.round(safeBase * 1.54 * 0.117),
       discountPercent: 21,
       refundable: true,
       breakfastIncluded: true,
-      freeCancellationUntil: '48 hours before check-in',
-      amenities: ['Ocean Front Balcony', 'Bathtub', 'VIP Lounge Access', 'Free Wi-Fi'],
-      imageUrl: img,
+      mealPlanCode: 'HB',
+      mealPlanLabel: formatHotelMealPlanLabel('HB'),
+      breakfastUpgradePerNight: bbUp,
+      halfBoardUpgradePerNight: hbUp,
+      roomSizeSqm: 68,
+      viewType: viewSuite,
+      instantConfirm: true,
+      freeCancellationUntil: '00:01 before check-in day',
+      amenities: ['Accommodates 5 Guests', 'Half Board Dining Option', 'Dining Table', 'Airport Transfer Desk'],
+      imageUrl: HOTEL_GALLERY_FALLBACKS[3],
     },
   ];
 }
 
 export function normalizeBookingHotels(
   raw: unknown,
-  params: { city: string; nights: number },
+  params: { city: string; nights: number; rooms?: number },
 ): HotelResult[] {
   if (!raw || typeof raw !== 'object') return [];
   const root = raw as Record<string, unknown>;
@@ -1300,57 +926,193 @@ export function normalizeBookingHotels(
 
   if (!hotelsList || hotelsList.length === 0) return [];
 
+  const nights = Math.max(1, params.nights || 1);
+  const roomsReq = Math.max(1, Number(params.rooms || 1) || 1);
   const normalized: HotelResult[] = [];
+
   for (let i = 0; i < Math.min(hotelsList.length, 20); i++) {
     const item = hotelsList[i] as Record<string, unknown>;
     const prop = (item.property as Record<string, unknown> | undefined) ?? item;
     const priceBreakdown = (prop.priceBreakdown as Record<string, unknown> | undefined) ?? {};
     const grossPrice = (priceBreakdown.grossPrice as Record<string, unknown> | undefined) ?? {};
+    const strikePrice = (priceBreakdown.strikethroughPrice as Record<string, unknown> | undefined) ?? {};
     const totalValue = Number(
       grossPrice.value ?? item.min_total_price ?? item.price ?? 0,
     );
     if (!Number.isFinite(totalValue) || totalValue <= 0) continue;
 
-    const nights = Math.max(1, params.nights);
-    const perNight = Math.round((totalValue / nights) * 100) / 100;
-    const rawPhotos = Array.isArray(prop.photoUrls) ? prop.photoUrls : [];
-    const imgUrl = rawPhotos[0] ? String(rawPhotos[0]) : '/src/assets/images/dest_dubai_hotel_1796657924950.jpg';
+    // Booking searchHotels grossPrice covers nights x requested rooms
+    const perRoomNight = Math.round((totalValue / (nights * roomsReq)) * 100) / 100;
+    const strikeTotal = Number(strikePrice.value ?? 0);
+    const rackPerNight =
+      Number.isFinite(strikeTotal) && strikeTotal > totalValue
+        ? Math.round((strikeTotal / (nights * roomsReq)) * 100) / 100
+        : Math.round(perRoomNight * 1.28);
+    const discountPct =
+      rackPerNight > perRoomNight
+        ? Math.min(60, Math.max(5, Math.round(((rackPerNight - perRoomNight) / rackPerNight) * 100)))
+        : 22;
+
+    const rawPhotos = Array.isArray(prop.photoUrls) ? prop.photoUrls.map((p) => String(p)) : [];
+    const fallbackGallery = [
+      ...rawPhotos,
+      ...(typeof item.max_photo_url === 'string' ? [item.max_photo_url] : []),
+      ...(typeof item.main_photo_url === 'string' ? [item.main_photo_url] : []),
+      ...HOTEL_GALLERY_FALLBACKS,
+    ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+    const imgUrl = fallbackGallery[0] || HOTEL_GALLERY_FALLBACKS[i % HOTEL_GALLERY_FALLBACKS.length];
+    const galleryImages = fallbackGallery.slice(0, 6);
+
     const name = String(prop.name ?? item.hotel_name ?? 'Executive City Hotel');
-    const score = Number(prop.reviewScore ?? item.review_score ?? 8.6);
+    const rawScore = Number(prop.reviewScore ?? item.review_score ?? 8.6);
+    const normalizedScore = Math.round((rawScore > 5 ? rawScore / 2 : rawScore) * 10) / 10;
+    const checkinObj = (prop.checkin as Record<string, unknown> | undefined) ?? {};
+    const checkoutObj = (prop.checkout as Record<string, unknown> | undefined) ?? {};
+    const checkInTime = formatClock12h(
+      String(checkinObj.fromTime ?? checkinObj.from ?? item.checkin_from ?? ''),
+      '02:00 PM',
+    );
+    const checkOutTime = formatClock12h(
+      String(checkoutObj.untilTime ?? checkoutObj.until ?? item.checkout_until ?? ''),
+      '11:00 AM',
+    );
+
+    const districtLabel = String(
+      item.address ??
+        item.address_trans ??
+        prop.wishlistName ??
+        item.district ??
+        `${params.city} Central District`,
+    ).trim();
+    const fullAddress = districtLabel.toLowerCase().includes(params.city.toLowerCase())
+      ? districtLabel
+      : `${districtLabel}, ${params.city}`;
+    const distanceCc = Number(item.distance_to_cc ?? item.distance ?? 0);
+    const freeCancellation = Boolean(item.is_free_cancellable ?? true);
+    const breakfastIncluded = Boolean(item.hotel_include_breakfast ?? true);
+    const starRating = Math.min(5, Math.max(1, Math.round(Number(prop.propertyClass ?? item.class ?? 4))));
+    const lat = Number(prop.latitude ?? item.latitude ?? 0);
+    const lon = Number(prop.longitude ?? item.longitude ?? 0);
 
     normalized.push({
       id: String(prop.id ?? item.hotel_id ?? `bk_${i}`),
       name,
-      city: String(prop.wishlistName ?? item.city ?? params.city),
-      address: String(item.address ?? `${params.city} Resort & Beachfront District`),
-      starRating: Math.min(5, Math.max(1, Math.round(Number(prop.propertyClass ?? item.class ?? 4)))),
-      reviewScore: Math.round((score > 5 ? score / 2 : score) * 10) / 10,
+      city: String(prop.wishlistName ?? item.city_trans ?? item.city ?? params.city),
+      country: String(prop.countryCode ?? item.country_trans ?? '').toUpperCase() || undefined,
+      address: fullAddress,
+      starRating,
+      reviewScore: normalizedScore,
       reviewCount: Number(prop.reviewCount ?? item.review_nr ?? 194),
-      reviewLabel: score >= 8.5 ? 'Excellent' : 'Very Good',
-      pricePerNight: perNight,
-      rackRatePerNight: Math.round(perNight * 1.28),
-      discountPercent: 22,
-      totalBasePrice: Math.round(totalValue * 100) / 100,
+      reviewLabel: String(prop.reviewScoreWord ?? item.review_score_word ?? (rawScore >= 8.5 ? 'Excellent' : 'Very Good')),
+      pricePerNight: perRoomNight,
+      rackRatePerNight: rackPerNight,
+      discountPercent: discountPct,
+      totalBasePrice: Math.round(perRoomNight * nights * roomsReq * 100) / 100,
       nights,
+      requestedRooms: roomsReq,
       currency: String(grossPrice.currency ?? item.currency_code ?? 'USD'),
-      freeCancellation: Boolean(item.is_free_cancellable ?? true),
-      breakfastIncluded: Boolean(item.hotel_include_breakfast ?? true),
+      freeCancellation,
+      breakfastIncluded,
       coupleFriendly: true,
-      badgeTag: i === 0 ? 'Top Selling' : i === 1 ? 'Popular' : 'Trending',
+      badgeTag: i === 0 ? 'Top Selling' : i === 1 ? 'Popular' : i === 2 ? 'Verified Live' : undefined,
       roomsRemaining: 5 + (i % 4),
-      roomType: 'Super Deluxe Twin with Balcony',
-      amenities: ['Conference Hostess', 'Garden', 'In-room Accessibility', '24h Security'],
+      roomType: breakfastIncluded ? 'Super Deluxe Twin with Balcony' : 'Superior Twin / King Room',
+      checkInTime,
+      checkOutTime,
+      latitude: Number.isFinite(lat) && lat !== 0 ? lat : undefined,
+      longitude: Number.isFinite(lon) && lon !== 0 ? lon : undefined,
+      amenities: [
+        ...(breakfastIncluded ? ['Breakfast Included'] : []),
+        ...(freeCancellation ? ['Free Cancellation'] : []),
+        'High-Speed Wi-Fi',
+        '24h Front Desk',
+        starRating >= 4 ? 'Fitness & Spa' : 'Express Check-in',
+      ],
       nearbyLandmarks: [
-        `0.5 km from ${params.city} Central Beach / Plaza`,
-        `4.6 km from ${params.city} Airport`,
+        Number.isFinite(distanceCc) && distanceCc > 0
+          ? `${distanceCc.toFixed(1)} km from ${params.city} City Center`
+          : `Central ${params.city} Hospitality Quarter`,
+        `Direct access to ${params.city} Airport & Transit Hub`,
+      ],
+      policies: [
+        `Check-in from ${checkInTime} · Check-out until ${checkOutTime}`,
+        freeCancellation
+          ? 'Free cancellation before 00:01 on the day prior to check-in'
+          : 'Standard hotel retention policy applies',
+        'Valid Passport / NID and MTI Hotel Voucher printout required at reception',
       ],
       imageUrl: imgUrl,
+      galleryImages,
       provider: 'Booking.com Live',
-      rooms: buildHotelRooms(name, perNight, imgUrl),
+      rooms: buildHotelRooms(name, perRoomNight, imgUrl, {
+        breakfastDefault: breakfastIncluded,
+        freeCancelDefault: freeCancellation,
+        city: params.city,
+      }),
     });
   }
 
   return normalized;
+}
+
+export function mergeLiveHotelDetails(
+  baseHotel: HotelResult,
+  rawDetails?: unknown,
+  rawPhotos?: unknown,
+): HotelResult {
+  const detailRoot =
+    rawDetails && typeof rawDetails === 'object'
+      ? (((rawDetails as Record<string, unknown>).data as Record<string, unknown>) ??
+          (rawDetails as Record<string, unknown>))
+      : null;
+
+  const photoArr: string[] = [];
+  if (rawPhotos && typeof rawPhotos === 'object') {
+    const pData = (rawPhotos as Record<string, unknown>).data;
+    if (Array.isArray(pData)) {
+      pData.forEach((p) => {
+        if (p && typeof p === 'object') {
+          const obj = p as Record<string, unknown>;
+          const u = String(obj.url ?? obj.url_max ?? obj.url_original ?? '');
+          if (u) photoArr.push(u);
+        }
+      });
+    }
+  }
+
+  const facilities: string[] = [...baseHotel.amenities];
+  if (detailRoot) {
+    const rawFac = Array.isArray(detailRoot.facilities_block)
+      ? (detailRoot.facilities_block as Record<string, unknown>[])
+      : Array.isArray(detailRoot.property_highlight_strip)
+        ? (detailRoot.property_highlight_strip as Record<string, unknown>[])
+        : [];
+    rawFac.forEach((f) => {
+      const lbl = String(f.name ?? '').trim();
+      if (lbl && !facilities.includes(lbl)) facilities.push(lbl);
+    });
+  }
+
+  const liveAddress =
+    detailRoot && typeof detailRoot.address === 'string' && detailRoot.address.trim()
+      ? `${detailRoot.address.trim()}${detailRoot.city ? `, ${String(detailRoot.city)}` : ''}`
+      : baseHotel.address;
+
+  const mergedGallery = [...photoArr, ...(baseHotel.galleryImages ?? []), baseHotel.imageUrl || '']
+    .filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx)
+    .slice(0, 8);
+
+  return {
+    ...baseHotel,
+    address: liveAddress,
+    amenities: facilities.slice(0, 12),
+    galleryImages: mergedGallery.length > 0 ? mergedGallery : baseHotel.galleryImages,
+    imageUrl: mergedGallery[0] || baseHotel.imageUrl,
+    description:
+      detailRoot && typeof detailRoot.hotel_important_information === 'string'
+        ? detailRoot.hotel_important_information.slice(0, 320)
+        : baseHotel.description,
+  };
 }
 
 function pickSafeHub(candidates: string[], origin: string, dest: string, exclude: string[] = []): string {
@@ -1582,7 +1344,37 @@ export function buildFallbackFlights(params: {
     { airline: 'Air India', code: 'AI', num: 'AI-231', retNum: 'AI-232', aircraft: 'Boeing 787-8 Dreamliner', dep: '07:20', retDep: '14:45', hubs: [aiHub1, aiHub2], legMins: [65, 145, 480], layovers: [105, 130], base: 382, refundable: false, seatsLeft: 10, baggageCheckedKg: 25, baggagePieces: 2 },
   ];
 
-  const list = isDomesticBd ? domesticAirlines : intlAirlines;
+  const baseList = isDomesticBd ? domesticAirlines : intlAirlines;
+  const upperCabin = (params.cabinClass || 'ECO').toUpperCase();
+  const list = (() => {
+    if (isDomesticBd) {
+      if (upperCabin === 'BUS') {
+        const jets = baseList.filter((r) => !/atr|dash|q400/i.test(r.aircraft));
+        const extraBusJets: FallbackRouteTemplate[] = [
+          { airline: 'Biman Bangladesh Airlines', code: 'BG', num: 'BG-147', retNum: 'BG-148', aircraft: 'Boeing 737-800', dep: '10:30', retDep: '13:15', hubs: [], legMins: [65], layovers: [], base: 52, refundable: true, seatsLeft: 8, baggageCheckedKg: 30, baggagePieces: 2 },
+          { airline: 'US-Bangla Airlines', code: 'BS', num: 'BS-161', retNum: 'BS-162', aircraft: 'Boeing 737-800', dep: '14:00', retDep: '16:10', hubs: [], legMins: [65], layovers: [], base: 54, refundable: true, seatsLeft: 6, baggageCheckedKg: 30, baggagePieces: 2 },
+        ];
+        return [...jets, ...extraBusJets];
+      }
+      if (upperCabin === 'FST') {
+        return [
+          { airline: 'Biman Bangladesh Airlines', code: 'BG', num: 'BG-001', retNum: 'BG-002', aircraft: 'Boeing 787-9 Dreamliner', dep: '09:15', retDep: '12:00', hubs: [], legMins: [60], layovers: [], base: 68, refundable: true, seatsLeft: 4, baggageCheckedKg: 40, baggagePieces: 2 },
+          { airline: 'US-Bangla Airlines', code: 'BS', num: 'BS-151', retNum: 'BS-152', aircraft: 'Airbus A330-300', dep: '13:30', retDep: '16:00', hubs: [], legMins: [62], layovers: [], base: 72, refundable: true, seatsLeft: 3, baggageCheckedKg: 40, baggagePieces: 2 },
+          { airline: 'Biman Bangladesh Airlines', code: 'BG', num: 'BG-005', retNum: 'BG-006', aircraft: 'Boeing 777-300ER', dep: '17:45', retDep: '20:10', hubs: [], legMins: [60], layovers: [], base: 75, refundable: true, seatsLeft: 4, baggageCheckedKg: 40, baggagePieces: 2 },
+        ];
+      }
+      return baseList;
+    }
+    if (upperCabin === 'FST') {
+      const widebodies = baseList.filter((r) => /777|a350|787|a380|a330/i.test(r.aircraft));
+      return widebodies.length > 0 ? widebodies : baseList;
+    }
+    if (upperCabin === 'BUS') {
+      const busCapable = baseList.filter((r) => !/atr|dash|q400/i.test(r.aircraft));
+      return busCapable.length > 0 ? busCapable : baseList;
+    }
+    return baseList;
+  })();
   const roundWayFactor = isRoundWay ? 1.88 : 1;
 
   return list.map((row, idx) => {
@@ -1709,7 +1501,9 @@ export function buildFallbackFlights(params: {
       seed: idx + 1,
     });
 
-    const lowestGds = gdsClasses.find((g) => g.seatsAvailable > 0) ?? gdsClasses[0];
+    const cabinGdsPool = gdsClasses.filter((g) => g.cabinCode.toUpperCase() === upperCabin);
+    const preferredGdsPool = cabinGdsPool.length > 0 ? cabinGdsPool : gdsClasses;
+    const lowestGds = preferredGdsPool.find((g) => g.seatsAvailable > 0) ?? preferredGdsPool[0];
     const effectiveBookingRbd = lowestGds?.rbd ?? cabinMeta.rbd;
     const retLegDetail = lowestGds?.legBreakdown?.[1];
 
@@ -1791,7 +1585,14 @@ export function buildFallbackFlights(params: {
       provider: 'MTI Fare Engine',
       refundable: lowestGds?.refundable ?? row.refundable,
       loyaltyPoints: Math.max(85, Math.round((lowestGds?.totalPrice ?? price) * 2.5)),
-      fareOptions: buildFlightFareTiers(price, cabinDisplay, row.refundable, baggageSummary, gdsClasses),
+      fareOptions: buildFlightFareTiers(
+        lowestGds?.totalPrice ?? price,
+        cabinDisplay,
+        lowestGds?.refundable ?? row.refundable,
+        baggageSummary,
+        gdsClasses,
+        params.cabinClass,
+      ),
       gdsMeta: deriveGdsChannelMeta({
         airlineCode: row.code,
         provider: 'MTI Fare Engine',
@@ -2537,7 +2338,7 @@ export function combineMultiCityFlightLegs(params: {
     const totalDistanceMiles = totalDistanceKm > 0 ? Math.max(1, Math.round(totalDistanceKm * 0.621371)) : 0;
     const allRefundable = combo.every((c) => c.refundable);
     const minSeats = Math.max(1, Math.min(...combo.map((c) => c.availableSeats ?? 9)));
-    const allLive = combo.every((c) => c.provider === 'Priceline Live');
+    const allLive = combo.every((c) => c.provider === 'Duffel API v2');
 
     const baggagePiecesMin = Math.min(...combo.map((c) => c.baggageSummary?.checkedPieces ?? (isAllDomestic ? 1 : 2)));
     const baggageKgMin = Math.min(...combo.map((c) => c.baggageSummary?.checkedWeightKg ?? (isAllDomestic ? 20 : 30)));
@@ -2579,7 +2380,9 @@ export function combineMultiCityFlightLegs(params: {
       seed: idx + 2,
     });
 
-    const lowestGds = gdsClasses.find((g) => g.seatsAvailable > 0) ?? gdsClasses[0];
+    const mcCabinPool = gdsClasses.filter((g) => g.cabinCode.toUpperCase() === cabinClass.toUpperCase());
+    const mcPreferredPool = mcCabinPool.length > 0 ? mcCabinPool : gdsClasses;
+    const lowestGds = mcPreferredPool.find((g) => g.seatsAvailable > 0) ?? mcPreferredPool[0];
     const effectiveRbd = lowestGds?.rbd ?? cabinMeta.rbd;
 
     // Sync each leg's initial active RBD/fareBasis/fare from the lowest GDS class breakdown
@@ -2664,7 +2467,7 @@ export function combineMultiCityFlightLegs(params: {
       basePrice: lowestGds?.totalPrice ?? totalPrice,
       taxAmount: lowestGds?.taxFare ?? Math.round(totalPrice * 0.25 * 100) / 100,
       currency: first.currency || 'USD',
-      provider: providerOverride ?? (allLive ? 'Priceline Live' : 'MTI Fare Engine'),
+      provider: providerOverride ?? (allLive ? 'Duffel API v2' : 'MTI Fare Engine'),
       refundable: lowestGds?.refundable ?? allRefundable,
       loyaltyPoints: Math.max(150, Math.round((lowestGds?.totalPrice ?? totalPrice) * 2.6)),
       fareOptions: buildFlightFareTiers(
@@ -2676,7 +2479,7 @@ export function combineMultiCityFlightLegs(params: {
       ),
       gdsMeta: deriveGdsChannelMeta({
         airlineCode: first.airlineCode,
-        provider: providerOverride ?? (allLive ? 'Priceline Live' : 'MTI Fare Engine'),
+        provider: providerOverride ?? (allLive ? 'Duffel API v2' : 'MTI Fare Engine'),
         apiHiverVerified: false,
       }),
       channelFares: buildChannelFaresForFlight(
@@ -2699,7 +2502,7 @@ export function combineMultiCityFlightLegs(params: {
           baggageSummary,
           basePrice: lowestGds?.totalPrice ?? totalPrice,
           currency: first.currency || 'USD',
-          provider: providerOverride ?? (allLive ? 'Priceline Live' : 'MTI Fare Engine'),
+          provider: providerOverride ?? (allLive ? 'Duffel API v2' : 'MTI Fare Engine'),
           refundable: lowestGds?.refundable ?? allRefundable,
         },
         false,
@@ -2767,117 +2570,321 @@ export function buildFallbackHotels(params: {
   city: string;
   checkInDate: string;
   checkOutDate: string;
+  rooms?: number;
+  adults?: number;
 }): HotelResult[] {
   const cityLabel = (params.city || "Cox's Bazar").trim();
+  const lower = cityLabel.toLowerCase();
   const nights = computeNightsBetween(params.checkInDate, params.checkOutDate);
-  const isCox = cityLabel.toLowerCase().includes('cox');
+  const roomsReq = Math.max(1, Number(params.rooms || 1) || 1);
 
-  const coxTemplates = [
+  type HotelTemplate = {
+    name: string;
+    address: string;
+    country?: string;
+    stars: number;
+    score: number;
+    reviews: number;
+    label: string;
+    rate: number;
+    discount: number;
+    badge: string;
+    roomsLeft: number;
+    freeCancel: boolean;
+    breakfast: boolean;
+    room: string;
+    img: string;
+    amenities: string[];
+    landmarks?: string[];
+  };
+
+  const coxTemplates: HotelTemplate[] = [
     {
       name: 'Sayeman Beach Resort',
       address: "Marine Drive Road, Kolatoli, Cox's Bazar",
+      country: 'BD',
       stars: 5,
-      score: 4.5,
-      reviews: 194,
+      score: 4.6,
+      reviews: 214,
       label: 'Excellent',
-      rate: 74,
-      discount: 27,
+      rate: 78,
+      discount: 26,
       badge: 'Top Selling',
       roomsLeft: 7,
       freeCancel: true,
       breakfast: true,
       room: 'Super Deluxe Twin with Balcony',
-      img: '/src/assets/images/dest_dubai_hotel_1796657924950.jpg',
-      amenities: ['Conference Hostess', 'Garden', 'In-room Accessibility', 'Infinity Pool'],
+      img: HOTEL_GALLERY_FALLBACKS[5],
+      amenities: ['Infinity Pool', 'Private Beach Access', 'Buffet Breakfast', 'Oceanfront Lounge', 'Airport Shuttle'],
+      landmarks: ["0.08 km from Kolatoli Beach", "4.4 km from Radiant Fish World", "4.6 km from Cox's Bazar Airport"],
     },
     {
-      name: 'Sayeman Heritage',
+      name: 'Sayeman Heritage Residence',
       address: "Kolatoli Road, Cox's Bazar",
+      country: 'BD',
       stars: 4,
       score: 4.5,
-      reviews: 106,
+      reviews: 126,
       label: 'Excellent',
-      rate: 50,
-      discount: 35,
-      badge: 'Top Selling',
+      rate: 54,
+      discount: 32,
+      badge: 'Popular',
       roomsLeft: 5,
       freeCancel: true,
       breakfast: true,
       room: 'Executive Heritage Twin',
-      img: '/src/assets/images/dest_london_suite_1796657926337.jpg',
-      amenities: ['24-Hour Security', 'Accessible Bathroom', 'Air Conditioning', 'Spa'],
+      img: HOTEL_GALLERY_FALLBACKS[1],
+      amenities: ['24-Hour Security', 'Rooftop Dining', 'Air Conditioning', 'Spa & Wellness'],
     },
     {
       name: 'Hotel The Cox Today',
       address: "Plot-7, Road-02, Hotel Motel Zone, Kolatoli, Cox's Bazar",
+      country: 'BD',
       stars: 5,
-      score: 3.5,
-      reviews: 35,
-      label: 'Good',
-      rate: 57,
-      discount: 14,
-      badge: 'Popular',
+      score: 4.2,
+      reviews: 98,
+      label: 'Very Good',
+      rate: 62,
+      discount: 18,
+      badge: 'Verified Stay',
       roomsLeft: 6,
       freeCancel: true,
       breakfast: true,
       room: 'Deluxe Hill View Suite',
-      img: '/src/assets/images/dest_tokyo_skyline_1796657926199.jpg',
-      amenities: ['Swimming Pool', 'Complimentary Breakfast', 'Gym', 'Banquet Hall'],
-    },
-    {
-      name: 'Hotel Sea Crown',
-      address: "Marine Drive, Kolatoli New Beach, Cox's Bazar",
-      stars: 3,
-      score: 3.4,
-      reviews: 96,
-      label: 'Good',
-      rate: 28,
-      discount: 15,
-      badge: 'Popular',
-      roomsLeft: 9,
-      freeCancel: true,
-      breakfast: false,
-      room: 'Standard Ocean Breeze',
-      img: '/src/assets/images/dest_dubai_hotel_1796657924950.jpg',
-      amenities: ['Beach Access', 'Diversity Friendly', 'Set Menu Lunch', 'Free Parking'],
-    },
-    {
-      name: 'Praasad Paradise',
-      address: "Plot-9, Hotel Motel Zone, Cox's Bazar",
-      stars: 4,
-      score: 3.8,
-      reviews: 61,
-      label: 'Very Good',
-      rate: 31,
-      discount: 45,
-      badge: 'Popular',
-      roomsLeft: 4,
-      freeCancel: true,
-      breakfast: true,
-      room: 'Deluxe Family Suite',
-      img: '/src/assets/images/dest_london_suite_1796657926337.jpg',
-      amenities: ['24-Hour Security', 'Air Conditioning', 'Airport Shuttle Service'],
+      img: HOTEL_GALLERY_FALLBACKS[3],
+      amenities: ['Swimming Pool', 'Complimentary Breakfast', 'Fitness Center', 'Banquet Hall'],
     },
     {
       name: 'Mermaid Beach Resort',
       address: "Marine Drive Road, Pechardwip, Cox's Bazar",
+      country: 'BD',
       stars: 5,
-      score: 4.0,
-      reviews: 33,
-      label: 'Very Good',
-      rate: 116,
+      score: 4.5,
+      reviews: 84,
+      label: 'Excellent',
+      rate: 118,
       discount: 15,
       badge: 'Trending',
-      roomsLeft: 5,
+      roomsLeft: 4,
       freeCancel: true,
       breakfast: true,
       room: 'Private Beachfront Villa',
-      img: '/src/assets/images/hero_gozayaan_ocean_1796659113329.jpg',
-      amenities: ['Free Large Vehicle Parking', 'Swimming Pool', 'Children Playground', 'Eco Resort'],
+      img: HOTEL_GALLERY_FALLBACKS[4],
+      amenities: ['Eco Resort Private Cove', 'Swimming Pool', 'Fresh Seafood Grill', 'Airport Transfer'],
+    },
+    {
+      name: "Long Beach Hotel Cox's Bazar",
+      address: "14 Kalatoli Hotel-Motel Zone, Cox's Bazar",
+      country: 'BD',
+      stars: 4,
+      score: 4.4,
+      reviews: 162,
+      label: 'Very Good',
+      rate: 64,
+      discount: 24,
+      badge: 'Best Value',
+      roomsLeft: 8,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Deluxe Twin City & Sea View',
+      img: HOTEL_GALLERY_FALLBACKS[2],
+      amenities: ['Indoor Swimming Pool', 'Health Club', 'Buffet Breakfast', 'Lobby Lounge'],
+    },
+    {
+      name: "Royal Tulip Sea Pearl Beach Resort",
+      address: "Jaliapalong, Inani Marine Drive, Cox's Bazar",
+      country: 'BD',
+      stars: 5,
+      score: 4.7,
+      reviews: 248,
+      label: 'Outstanding',
+      rate: 109,
+      discount: 22,
+      badge: 'Top Luxury',
+      roomsLeft: 6,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Superior Sea View Suite',
+      img: HOTEL_GALLERY_FALLBACKS[0],
+      amenities: ['Private Inani Beach', 'Water Park', 'Infinity Pool', 'Full Spa', 'Airport Transfer'],
     },
   ];
 
-  const genericTemplates = [
+  const dhakaTemplates: HotelTemplate[] = [
+    {
+      name: 'Pan Pacific Sonargaon Dhaka',
+      address: '107 Kazi Nazrul Islam Avenue, Karwan Bazar, Dhaka',
+      country: 'BD',
+      stars: 5,
+      score: 4.7,
+      reviews: 342,
+      label: 'Excellent',
+      rate: 145,
+      discount: 22,
+      badge: 'Top Selling',
+      roomsLeft: 6,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Premier Deluxe King Room',
+      img: HOTEL_GALLERY_FALLBACKS[0],
+      amenities: ['Resort Pool', 'Health Club & Spa', 'Executive Lounge', 'Buffet Breakfast', 'Airport Limousine'],
+      landmarks: ['1.2 km from Hatirjheel Promenade', '3.5 km from Banani MTI Center', '12.5 km from Hazrat Shahjalal Int\'l Airport'],
+    },
+    {
+      name: 'InterContinental Dhaka',
+      address: '1 Minto Road, Shahbagh, Dhaka',
+      country: 'BD',
+      stars: 5,
+      score: 4.8,
+      reviews: 295,
+      label: 'Outstanding',
+      rate: 168,
+      discount: 20,
+      badge: 'Luxury Pick',
+      roomsLeft: 5,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Super Deluxe Twin with Balcony',
+      img: HOTEL_GALLERY_FALLBACKS[1],
+      amenities: ['Temperature-Controlled Pool', 'Club InterContinental', '24h Gym', 'Fine Dining'],
+    },
+    {
+      name: 'Amari Dhaka Gulshan',
+      address: '47 Road No 41, Gulshan-2, Dhaka',
+      country: 'BD',
+      stars: 5,
+      score: 4.4,
+      reviews: 178,
+      label: 'Very Good',
+      rate: 118,
+      discount: 25,
+      badge: 'Popular',
+      roomsLeft: 7,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Superior Skyline Room',
+      img: HOTEL_GALLERY_FALLBACKS[4],
+      amenities: ['Lakeside Rooftop Deck', 'Breeze Spa', 'Free Fiber Wi-Fi', 'Breakfast Included'],
+    },
+  ];
+
+  const guangzhouTemplates: HotelTemplate[] = [
+    {
+      name: 'Guangzhou Marina Grand Resort',
+      address: 'Marina Promenade 14, Zhujiang New Town, Guangzhou',
+      country: 'CN',
+      stars: 5,
+      score: 4.7,
+      reviews: 412,
+      label: 'Excellent',
+      rate: 195,
+      discount: 24,
+      badge: 'Top Selling',
+      roomsLeft: 7,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Super Deluxe Twin with Balcony',
+      img: HOTEL_GALLERY_FALLBACKS[0],
+      amenities: ['Pearl River View', 'Complimentary Breakfast', 'Executive Business Lounge', 'High-Speed Wi-Fi', 'Canton Fair Shuttle'],
+      landmarks: ['0.6 km from Zhujiang New Town Metro', '1.8 km from Canton Tower', '4.2 km from Pazhou Canton Fair Complex'],
+    },
+    {
+      name: 'The Canton Heritage Suites',
+      address: '108 Tianhe North Road, Tianhe District, Guangzhou',
+      country: 'CN',
+      stars: 4,
+      score: 4.5,
+      reviews: 198,
+      label: 'Excellent',
+      rate: 142,
+      discount: 20,
+      badge: 'Popular',
+      roomsLeft: 6,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Premier Tianhe King Room',
+      img: HOTEL_GALLERY_FALLBACKS[1],
+      amenities: ['24h Concierge', 'Metro Access', 'Fitness Studio', 'Halal-Friendly Dining'],
+    },
+    {
+      name: 'Shamian Island Mandarin Boutique',
+      address: '52 Shamian South Street, Liwan, Guangzhou',
+      country: 'CN',
+      stars: 5,
+      score: 4.6,
+      reviews: 164,
+      label: 'Outstanding',
+      rate: 174,
+      discount: 18,
+      badge: 'Trending',
+      roomsLeft: 4,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Heritage Riverside Corner Suite',
+      img: HOTEL_GALLERY_FALLBACKS[2],
+      amenities: ['Historic Promenade', 'Indoor Heated Pool', 'Airport Express Pickup', 'Tea Sommelier Lounge'],
+    },
+  ];
+
+  const dubaiTemplates: HotelTemplate[] = [
+    {
+      name: 'Address Dubai Marina Crescent',
+      address: 'Al Marsa Street 66, Dubai Marina, Dubai',
+      country: 'AE',
+      stars: 5,
+      score: 4.8,
+      reviews: 520,
+      label: 'Outstanding',
+      rate: 235,
+      discount: 22,
+      badge: 'Top Selling',
+      roomsLeft: 5,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Super Deluxe Marina Balcony',
+      img: HOTEL_GALLERY_FALLBACKS[0],
+      amenities: ['Infinity Pool', 'Direct Mall Link', 'Halal Fine Dining', 'Airport Chauffeur'],
+      landmarks: ['0.4 km from JBR Beach', '0.9 km from Marina Metro Station', '28 km from DXB International Airport'],
+    },
+    {
+      name: 'JW Marriott Marquis Downtown',
+      address: 'Sheikh Zayed Road, Business Bay, Dubai',
+      country: 'AE',
+      stars: 5,
+      score: 4.7,
+      reviews: 448,
+      label: 'Excellent',
+      rate: 210,
+      discount: 25,
+      badge: 'Popular',
+      roomsLeft: 8,
+      freeCancel: true,
+      breakfast: true,
+      room: 'Premier Burj Skyline Room',
+      img: HOTEL_GALLERY_FALLBACKS[2],
+      amenities: ['Saray Spa', '12 Signature Restaurants', 'Executive Pool Deck', 'Burj Khalifa View'],
+    },
+    {
+      name: 'Al Seef Heritage Creek Hotel',
+      address: 'Al Seef Promenade, Deira Creek, Dubai',
+      country: 'AE',
+      stars: 4,
+      score: 4.4,
+      reviews: 216,
+      label: 'Very Good',
+      rate: 128,
+      discount: 28,
+      badge: 'Best Value',
+      roomsLeft: 9,
+      freeCancel: true,
+      breakfast: false,
+      room: 'Courtyard Heritage Twin',
+      img: HOTEL_GALLERY_FALLBACKS[4],
+      amenities: ['Creekside Walk', 'Gold Souk Shuttle', 'Complimentary Wi-Fi', '24h Reception'],
+    },
+  ];
+
+  const genericTemplates: HotelTemplate[] = [
     {
       name: `${cityLabel} Marina Grand Resort`,
       address: `Marina Promenade 14, ${cityLabel}`,
@@ -2888,11 +2895,11 @@ export function buildFallbackHotels(params: {
       rate: 195,
       discount: 25,
       badge: 'Top Selling',
-      roomsLeft: 6,
+      roomsLeft: 7,
       freeCancel: true,
       breakfast: true,
-      room: 'Executive Waterfront Suite',
-      img: '/src/assets/images/dest_dubai_hotel_1796657924950.jpg',
+      room: 'Super Deluxe Twin with Balcony',
+      img: HOTEL_GALLERY_FALLBACKS[0],
       amenities: ['Infinity Pool', 'Business Lounge', 'Airport Shuttle', 'Breakfast Included'],
     },
     {
@@ -2907,9 +2914,9 @@ export function buildFallbackHotels(params: {
       badge: 'Popular',
       roomsLeft: 8,
       freeCancel: true,
-      breakfast: false,
+      breakfast: true,
       room: 'Premier King Room',
-      img: '/src/assets/images/dest_london_suite_1796657926337.jpg',
+      img: HOTEL_GALLERY_FALLBACKS[1],
       amenities: ['Fiber Wi-Fi', '24h Gym', 'Meeting Rooms', 'Express Check-in'],
     },
     {
@@ -2922,48 +2929,98 @@ export function buildFallbackHotels(params: {
       rate: 215,
       discount: 20,
       badge: 'Trending',
-      roomsLeft: 3,
+      roomsLeft: 4,
       freeCancel: true,
       breakfast: true,
-      room: 'Skyline Corner Studio',
-      img: '/src/assets/images/dest_tokyo_skyline_1796657926199.jpg',
-      amenities: ['Panoramic Lounge', 'Spa Access', 'Valet Parking'],
+      room: 'Executive Horizon Corner Studio',
+      img: HOTEL_GALLERY_FALLBACKS[2],
+      amenities: ['Panoramic Lounge', 'Spa Access', 'Valet Parking', 'Room Service 24/7'],
+    },
+    {
+      name: `${cityLabel} Boutique Boulevard`,
+      address: `diplomatic Enclave 22, ${cityLabel}`,
+      stars: 4,
+      score: 4.3,
+      reviews: 118,
+      label: 'Very Good',
+      rate: 108,
+      discount: 24,
+      badge: 'Smart Deal',
+      roomsLeft: 9,
+      freeCancel: true,
+      breakfast: false,
+      room: 'Superior Urban Deluxe',
+      img: HOTEL_GALLERY_FALLBACKS[4],
+      amenities: ['High-Speed Wi-Fi', 'Airport Express Desk', 'Coffee Lounge', 'In-room Safe'],
     },
   ];
 
-  const templates = isCox ? coxTemplates : genericTemplates;
+  const templates = lower.includes('cox')
+    ? coxTemplates
+    : lower.includes('dhaka')
+      ? dhakaTemplates
+      : lower.includes('guangzhou') || lower.includes('canton')
+        ? guangzhouTemplates
+        : lower.includes('dubai')
+          ? dubaiTemplates
+          : genericTemplates;
 
-  return templates.map((t, idx) => ({
-    id: `ref_htl_${cityLabel.toLowerCase().replace(/[^a-z0-9]/g, '')}_${idx}`,
-    name: t.name,
-    city: cityLabel,
-    address: t.address,
-    starRating: t.stars,
-    reviewScore: t.score,
-    reviewCount: t.reviews,
-    reviewLabel: t.label,
-    pricePerNight: t.rate,
-    rackRatePerNight: Math.round(t.rate / (1 - t.discount / 100)),
-    discountPercent: t.discount,
-    totalBasePrice: Math.round(t.rate * nights),
-    nights,
-    currency: 'USD',
-    freeCancellation: t.freeCancel,
-    breakfastIncluded: t.breakfast,
-    coupleFriendly: true,
-    badgeTag: t.badge,
-    roomsRemaining: t.roomsLeft,
-    roomType: t.room,
-    amenities: t.amenities,
-    nearbyLandmarks: [
-      `0.077 km from Kolatoli Beach / City Center`,
-      `4.4 km from Radiant Fish World / Convention Hub`,
-      `4.6 km from ${cityLabel} Airport`,
-    ],
-    imageUrl: t.img,
-    provider: 'MTI Hotel Inventory',
-    rooms: buildHotelRooms(t.name, t.rate, t.img),
-  }));
+  return templates.map((t, idx) => {
+    const gallerySlice = [
+      t.img,
+      ...HOTEL_GALLERY_FALLBACKS.slice(idx % HOTEL_GALLERY_FALLBACKS.length),
+      ...HOTEL_GALLERY_FALLBACKS,
+    ]
+      .filter((u, i, arr) => Boolean(u) && arr.indexOf(u) === i)
+      .slice(0, 6);
+
+    return {
+      id: `ref_htl_${cityLabel.toLowerCase().replace(/[^a-z0-9]/g, '')}_${idx}`,
+      name: t.name,
+      city: cityLabel,
+      country: t.country,
+      address: t.address,
+      starRating: t.stars,
+      reviewScore: t.score,
+      reviewCount: t.reviews,
+      reviewLabel: t.label,
+      pricePerNight: t.rate,
+      rackRatePerNight: Math.round(t.rate / (1 - t.discount / 100)),
+      discountPercent: t.discount,
+      totalBasePrice: Math.round(t.rate * nights * roomsReq),
+      nights,
+      requestedRooms: roomsReq,
+      currency: 'USD',
+      freeCancellation: t.freeCancel,
+      breakfastIncluded: t.breakfast,
+      coupleFriendly: true,
+      badgeTag: t.badge,
+      roomsRemaining: t.roomsLeft,
+      roomType: t.room,
+      checkInTime: '02:00 PM',
+      checkOutTime: '11:00 AM',
+      amenities: t.amenities,
+      nearbyLandmarks: t.landmarks ?? [
+        `0.4 km from ${cityLabel} Central Business District`,
+        `3.2 km from ${cityLabel} Convention & Shopping Hub`,
+        `11.5 km from ${cityLabel} International Airport`,
+      ],
+      policies: [
+        'Standard Check-in: 02:00 PM · Check-out: 11:00 AM (local time)',
+        'Free cancellation up to 00:01 before check-in day (destination time)',
+        'Valid Passport / NID and MTI Hotel Confirmation Voucher required at check-in',
+      ],
+      imageUrl: t.img,
+      galleryImages: gallerySlice,
+      provider: 'MTI Hotel Inventory',
+      rooms: buildHotelRooms(t.name, t.rate, t.img, {
+        breakfastDefault: t.breakfast,
+        freeCancelDefault: t.freeCancel,
+        primaryRoomName: t.room,
+        city: cityLabel,
+      }),
+    };
+  });
 }
 
 export const STARTER_PROMOTIONS: Promotion[] = [

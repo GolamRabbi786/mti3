@@ -53,17 +53,17 @@ test('firestore.rules blocks immutable audit log tampering, non-owner profile es
   assert.ok(rulesContent.includes("'husnayara0@gmail.com'"));
   assert.ok(rulesContent.includes("'g.rabbiofficials@gmail.com'"));
   assert.ok(rulesContent.includes("'golamrabbi25042000@gmail.com'"));
+  assert.ok(rulesContent.includes("'admin786@gmail.com'"));
   assert.match(rulesContent, /function isAdmin\(\) \{\s*return isVerified\(\)/);
   assert.ok(rulesContent.includes('request.auth.token.email.lower()'));
   assert.ok(rulesContent.includes("'itineraryMeta'"));
   assert.ok(rulesContent.includes('isValidBookingPassenger('));
   assert.ok(rulesContent.includes("'passengers'"));
-  assert.ok(rulesContent.includes("request.resource.data.diff(resource.data).affectedKeys().hasOnly(['paymentMethod', 'notes', 'updatedAt'])"));
+  assert.ok(rulesContent.includes("'paymentMethod', 'paymentTrxId', 'paymentSlipDataUrl', 'paymentSlipName',\n              'paymentVerificationStatus', 'paymentSubmittedAt', 'notes', 'updatedAt'"));
   assert.ok(rulesContent.includes('request.resource.data.paymentStatus == resource.data.paymentStatus'));
   assert.ok(rulesContent.includes("'airlineManageUrl'"));
   assert.ok(rulesContent.includes("'airlineTicketUrl'"));
   assert.ok(rulesContent.includes("'enabledCardNetworks'"));
-  assert.ok(rulesContent.includes("'paymentMethod', 'notes', 'updatedAt'"));
   assert.ok(rulesContent.includes("resource.data.status == 'pending' &&\n            resource.data.paymentStatus == 'unpaid'"));
   assert.ok(rulesContent.includes("request.resource.data.ticketServiceType in ['void', 'refund', 'reissue']"));
   assert.ok(rulesContent.includes("request.resource.data.ticketServiceStatus == 'requested'"));
@@ -102,6 +102,22 @@ test('firestore.rules blocks immutable audit log tampering, non-owner profile es
   // Strict per-UID account isolation for bookings and wallet transactions (no cross-UID email bypass)
   assert.ok(!rulesContent.includes('resource.data.customerEmail.lower() == request.auth.token.email.lower()'));
   assert.ok(!rulesContent.includes('resource.data.userEmail.lower() == request.auth.token.email.lower()'));
+  // Payment proof fields, pending-only traveler deposit creation, and Manager/Admin-only deposit confirmation
+  assert.ok(rulesContent.includes("'paymentTrxId'"));
+  assert.ok(rulesContent.includes("'paymentSlipDataUrl'"));
+  assert.ok(rulesContent.includes("'paymentSlipName'"));
+  assert.ok(rulesContent.includes("'paymentVerificationStatus'"));
+  assert.ok(rulesContent.includes("'paymentVerifiedByUid'"));
+  assert.ok(rulesContent.includes("data.paymentVerificationStatus in ['none', 'processing', 'confirmed', 'rejected']"));
+  assert.ok(rulesContent.includes("data.status in ['pending', 'completed', 'rejected']"));
+  assert.ok(rulesContent.includes("request.resource.data.type == 'deposit' &&\n            request.resource.data.status == 'pending' &&\n            request.resource.data.balanceAfter == request.resource.data.balanceBefore"));
+  assert.match(rulesContent, /match \/wallet_transactions\/\{txId\}[\s\S]*allow update: if isManager\(\)[\s\S]*request\.resource\.data\.status in \['completed', 'rejected'\]/);
+  // Per-passenger individual E-Ticket numbers under a shared PNR (spoofing blocked on customer create)
+  assert.ok(rulesContent.includes("'seatPreference', 'ticketNumber'"));
+  assert.ok(rulesContent.includes("(!('ticketNumber' in p) || (p.ticketNumber is string && p.ticketNumber.size() <= 60))"));
+  assert.ok(rulesContent.includes('data.ticketNumber.size() <= 400'));
+  assert.ok(rulesContent.includes("!('ticketNumber' in request.resource.data.passengers[0])"));
 });
+
 
 

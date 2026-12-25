@@ -2,6 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AlertCircle,
+  BedDouble,
+  Building2,
+  Calendar,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -12,6 +15,9 @@ import {
   Receipt,
   Share2,
   Sparkles,
+  Star,
+  Ticket,
+  Utensils,
   X,
 } from 'lucide-react';
 import {
@@ -25,6 +31,7 @@ import {
   type PdfOverlayState,
   type PdfPreviewData,
 } from '../lib/pdfDelivery.ts';
+import { MTIRewardsSplitBadge, MTIVoucherNavyLogo } from './BrandEmblems.tsx';
 
 function supportsInlinePdfViewer(): boolean {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
@@ -64,6 +71,7 @@ export function PdfActionOverlay() {
     return null;
   }
 
+  const isHotelVoucher = Boolean(state.preview?.hotelMeta);
   const badgePalette =
     state.kind === 'receipt' || state.kind === 'deposit'
       ? {
@@ -71,17 +79,27 @@ export function PdfActionOverlay() {
           label: state.kind === 'deposit' ? 'Advance Deposit E-Receipt' : 'Official Money E-Receipt',
           icon: <Receipt className="h-4 w-4 text-emerald-300" />,
         }
-      : state.kind === 'eticket'
+      : isHotelVoucher
         ? {
-            pill: 'bg-sky-500/20 border-sky-300/40 text-sky-100',
-            label: 'Confirmed E-Ticket PDF',
-            icon: <Sparkles className="h-4 w-4 text-[#FCCD03]" />,
+            pill: state.preview?.hotelMeta?.isConfirmed
+              ? 'bg-emerald-500/25 border-emerald-300/50 text-emerald-100'
+              : 'bg-amber-500/25 border-amber-300/50 text-amber-100',
+            label: state.preview?.hotelMeta?.isConfirmed
+              ? 'Hotel Confirmation Voucher PDF'
+              : 'Hotel Reservation Slip PDF',
+            icon: <Building2 className="h-4 w-4 text-[#FCCD03]" />,
           }
-        : {
-            pill: 'bg-amber-500/20 border-amber-300/40 text-amber-100',
-            label: 'Booking Reservation PDF',
-            icon: <FileText className="h-4 w-4 text-[#FCCD03]" />,
-          };
+        : state.kind === 'eticket'
+          ? {
+              pill: 'bg-sky-500/20 border-sky-300/40 text-sky-100',
+              label: 'Confirmed E-Ticket PDF',
+              icon: <Sparkles className="h-4 w-4 text-[#FCCD03]" />,
+            }
+          : {
+              pill: 'bg-amber-500/20 border-amber-300/40 text-amber-100',
+              label: 'Booking Reservation PDF',
+              icon: <FileText className="h-4 w-4 text-[#FCCD03]" />,
+            };
 
   const fallbackPreview: PdfPreviewData = state.preview ?? {
     title: state.title,
@@ -368,6 +386,99 @@ export function PdfActionOverlay() {
                     )}
                   </div>
 
+                  {fallbackPreview.hotelMeta && (
+                    <div className="mti-hotel-voucher-stage p-3.5 sm:p-4 border-b border-teal-200/80 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2.5">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <MTIVoucherNavyLogo compact showCaption={false} />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-xs font-extrabold text-[#00026E] truncate">
+                                {fallbackPreview.hotelMeta.hotelName}
+                              </span>
+                              <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-100 border border-amber-300/80 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800">
+                                {Array.from({ length: Math.max(1, Math.min(5, fallbackPreview.hotelMeta.starRating)) }).map((_, sIdx) => (
+                                  <Star
+                                    key={sIdx}
+                                    className="mti-hotel-star-pop h-2.5 w-2.5 fill-amber-400 text-amber-500"
+                                    style={{ animationDelay: `${sIdx * 120}ms` }}
+                                  />
+                                ))}
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-semibold text-slate-600 truncate mt-0.5">
+                              {fallbackPreview.hotelMeta.city}
+                              {fallbackPreview.hotelMeta.address ? ` · ${fallbackPreview.hotelMeta.address}` : ''}
+                            </p>
+                          </div>
+                        </div>
+                        <span className="rounded-lg bg-[#00026E] text-[#FCCD03] px-2.5 py-1 text-[10px] font-mono font-extrabold tracking-wide shrink-0 shadow-xs">
+                          VOUCHER #{fallbackPreview.hotelMeta.voucherNo}
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl border border-slate-200 bg-slate-100/90 px-3 py-2 flex flex-wrap items-center gap-3">
+                        <MTIRewardsSplitBadge />
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-extrabold text-[#00026E]">MTI Club Limitless Rewards !</p>
+                          <p className="text-[10px] text-slate-600">
+                            Get Free Room Night with 4 Hotel Bookings | Earn Instant Travel Credit
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mti-hotel-timeline-glow rounded-xl border border-indigo-200/80 bg-white/90 px-3.5 py-2.5 grid grid-cols-1 sm:grid-cols-3 items-center gap-2.5">
+                        <div>
+                          <p className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-700 flex items-center gap-1">
+                            <Calendar className="h-3 w-3" /> Check-In
+                          </p>
+                          <p className="text-xs font-extrabold text-[#00026E] mt-0.5">
+                            {fallbackPreview.hotelMeta.checkIn}
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            From {fallbackPreview.hotelMeta.checkInTime}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-center">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-[#00026E] via-blue-700 to-teal-600 text-white px-3 py-1 text-[10px] font-extrabold shadow-xs">
+                            <BedDouble className="h-3.5 w-3.5 text-[#FCCD03]" />
+                            {fallbackPreview.hotelMeta.nights} Night{fallbackPreview.hotelMeta.nights > 1 ? 's' : ''} · {fallbackPreview.hotelMeta.rooms} Room{fallbackPreview.hotelMeta.rooms > 1 ? 's' : ''}
+                          </span>
+                        </div>
+                        <div className="sm:text-right">
+                          <p className="text-[9px] font-extrabold uppercase tracking-wider text-blue-700 flex items-center sm:justify-end gap-1">
+                            <Calendar className="h-3 w-3" /> Check-Out
+                          </p>
+                          <p className="text-xs font-extrabold text-[#00026E] mt-0.5">
+                            {fallbackPreview.hotelMeta.checkOut}
+                          </p>
+                          <p className="text-[10px] font-semibold text-slate-500">
+                            Until {fallbackPreview.hotelMeta.checkOutTime}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 border border-blue-200 px-2 py-1 font-bold text-[#00026E]">
+                            <BedDouble className="h-3 w-3 text-blue-600" />
+                            {fallbackPreview.hotelMeta.roomCategory}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2 py-1 font-bold text-emerald-800">
+                            <Utensils className="h-3 w-3 text-emerald-600" />
+                            {fallbackPreview.hotelMeta.mealPlan}
+                          </span>
+                        </div>
+                        {fallbackPreview.hotelMeta.couponCode && (
+                          <span className="mti-hotel-coupon-shimmer inline-flex items-center gap-1 rounded-lg border border-red-400 bg-amber-50 px-2.5 py-1 font-extrabold text-amber-900">
+                            <Ticket className="h-3 w-3 text-red-600" />
+                            10% Next Hotel Code: <span className="font-mono text-[#00026E]">{fallbackPreview.hotelMeta.couponCode}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="p-3.5 sm:p-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50/70">
                     {fallbackPreview.fields.map((field, idx) => (
                       <div
@@ -413,7 +524,7 @@ export function PdfActionOverlay() {
                     <a
                       href={pngExport.dataUrl}
                       download={pngExport.fileName}
-                      className="rounded-lg bg-[#00026E] text-white px-2.5 py-1 text-[10px] font-extrabold inline-flex items-center gap-1 no-underline"
+                      className="mti-btn-colorful rounded-lg bg-gradient-to-r from-[#00026E] via-blue-700 to-indigo-700 text-white px-2.5 py-1 text-[10px] font-extrabold inline-flex items-center gap-1 no-underline shadow-2xs"
                     >
                       <Download className="h-3 w-3" /> Download PNG
                     </a>

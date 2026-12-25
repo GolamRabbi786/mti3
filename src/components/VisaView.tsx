@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { CheckCircle2, FileCheck2, MapPin, ShieldCheck, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { formatUserFacingError } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import { createInquiryDoc } from '../lib/firestoreService.ts';
 import { CountryFlag } from './AirlineLogo.tsx';
 import { ServiceEmblem } from './BrandEmblems.tsx';
@@ -17,8 +17,12 @@ interface VisaViewProps {
 
 export function VisaView({ initialCountryCode = 'MY', initialVisaType = '', onRequireAuth }: VisaViewProps) {
   const { firebaseUser, emailVerified, userProfile, visaCountries, formatPrice, settings, refreshProfile } = useAuth();
+  const activeAuthUser = getActiveClientUser();
   const isActuallyVerified = Boolean(
-    emailVerified || auth.currentUser?.emailVerified || firebaseUser?.emailVerified,
+    emailVerified ||
+      activeAuthUser?.emailVerified ||
+      firebaseUser?.emailVerified ||
+      isServerAuthUid(firebaseUser?.uid),
   );
   const [selectedCode, setSelectedCode] = useState(initialCountryCode);
   const [visaCategory, setVisaCategory] = useState(initialVisaType);
@@ -71,14 +75,15 @@ export function VisaView({ initialCountryCode = 'MY', initialVisaType = '', onRe
       onRequireAuth();
       return;
     }
-    if (!isActuallyVerified || !auth.currentUser?.emailVerified) {
+    const currentActive = getActiveClientUser() ?? firebaseUser;
+    if (!isActuallyVerified && !currentActive?.emailVerified && !isServerAuthUid(currentActive?.uid)) {
       const ok = await refreshProfile().catch(() => false);
-      if (!ok && !auth.currentUser?.emailVerified) {
+      if (!ok && !getActiveClientUser()?.emailVerified) {
         setErr('Please verify your email address in your Profile before submitting a visa inquiry.');
         return;
       }
     }
-    await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+    await currentActive.getIdToken(true).catch(() => undefined);
     try {
       const id = await createInquiryDoc({
         userId: firebaseUser.uid,

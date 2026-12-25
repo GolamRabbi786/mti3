@@ -10,6 +10,7 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   Gift,
   LayoutGrid,
   List,
@@ -27,10 +28,12 @@ import { useAuth } from '../context/AuthContext.tsx';
 import { resolveAirlineOfficialLinks } from '../lib/airlineLinks.ts';
 import {
   computePaymentLedgerSummary,
+  extractPaymentReference,
   extractPaymentTransactionRef,
   filterAndPaginate,
   formatUserFacingError,
   getCustomerTicketDisplay,
+  getPaymentVerificationStatusMeta,
   getTicketServiceSummaryMeta,
   resolvePaymentBrandKey,
 } from '../lib/businessLogic.ts';
@@ -43,6 +46,7 @@ import { AnimatedSelectField } from './AnimatedFormControls.tsx';
 import { AviationLoader, InlineSpinner } from './BrandEmblems.tsx';
 import { PaymentLogo } from './PaymentLogos.tsx';
 import { PaymentReceiptModal } from './PaymentReceiptModal.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 
 interface PaymentHistoryPortalProps {
   onOpenAuth: () => void;
@@ -72,23 +76,36 @@ function formatTimestampDisplay(raw: string | number | undefined): string {
   });
 }
 
-function getPaymentStatusBadge(status: Booking['paymentStatus'], bookingStatus: Booking['status']) {
-  if (status === 'paid') {
+function getPaymentStatusBadge(booking: Booking) {
+  if (booking.paymentStatus === 'paid') {
     return {
       label: 'Paid & Settled',
       cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
     };
   }
-  if (status === 'refunded') {
+  if (booking.paymentStatus === 'refunded') {
     return {
       label: 'Refunded',
       cls: 'bg-slate-100 text-slate-700 border-slate-300',
     };
   }
-  if (bookingStatus === 'cancelled') {
+  if (booking.status === 'cancelled') {
     return {
       label: 'Cancelled',
       cls: 'bg-rose-50 text-rose-800 border-rose-200',
+    };
+  }
+  const verifyMeta = getPaymentVerificationStatusMeta(booking);
+  if (verifyMeta.isProcessing) {
+    return {
+      label: 'Processing Review',
+      cls: 'bg-amber-50 text-amber-800 border-amber-300',
+    };
+  }
+  if (verifyMeta.isRejected) {
+    return {
+      label: 'Proof Rejected',
+      cls: 'bg-rose-50 text-rose-700 border-rose-300',
     };
   }
   return {
@@ -115,11 +132,13 @@ export function PaymentHistoryPortal({
   const [page, setPage] = useState(1);
 
   const [selectedReceipt, setSelectedReceipt] = useState<Booking | null>(null);
+  const [slipViewerData, setSlipViewerData] = useState<PaymentSlipModalData | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
 
   useEffect(() => {
     setBookings([]);
     setSelectedReceipt(null);
+    setSlipViewerData(null);
     setPage(1);
     setError('');
   }, [firebaseUser?.uid]);
@@ -182,6 +201,7 @@ export function PaymentHistoryPortal({
           b.title,
           b.destination,
           b.paymentMethod ?? '',
+          b.paymentTrxId ?? '',
           b.promoCode ?? '',
           b.notes ?? '',
           b.reservationPnr ?? '',
@@ -239,7 +259,7 @@ export function PaymentHistoryPortal({
       b.title,
       b.origin ? `${b.origin} -> ${b.destination}` : b.destination,
       b.paymentMethod || 'Pending',
-      extractPaymentTransactionRef(b.notes) || '-',
+      b.paymentTrxId || extractPaymentTransactionRef(b.notes) || '-',
       b.paymentStatus,
       b.baseAmount,
       b.markupAmount,
@@ -730,8 +750,9 @@ export function PaymentHistoryPortal({
                   <tbody className="divide-y divide-slate-200">
                     {paginated.items.map((b) => {
                       const brandKey = resolvePaymentBrandKey(b.paymentMethod);
-                      const trxRef = extractPaymentTransactionRef(b.notes);
-                      const badge = getPaymentStatusBadge(b.paymentStatus, b.status);
+                      const trxRef = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+                      const verifyMeta = getPaymentVerificationStatusMeta(b);
+                      const badge = getPaymentStatusBadge(b);
                       const afterSales = getTicketServiceSummaryMeta(b);
                       return (
                         <tr key={b.id} className="hover:bg-slate-50/70">
@@ -741,7 +762,7 @@ export function PaymentHistoryPortal({
                               <div>
                                 <div className="font-mono font-extrabold text-[#00026E]">{b.bookingRef}</div>
                                 <div className="text-[11px] text-slate-500">
-                                  {b.paymentMethod || 'Pending'}{trxRef ? ` · ${trxRef}` : ''}
+                                  {b.paymentMethod || 'Pending'}{trxRef ? ` · TrxID: ${trxRef}` : ''}
                                 </div>
                               </div>
                             </div>
@@ -767,13 +788,39 @@ export function PaymentHistoryPortal({
                           </td>
                           <td className="py-3.5 px-4 text-right whitespace-nowrap">
                             <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSlipViewerData({
+                                      title: `Payment Proof · ${b.bookingRef}`,
+                                      subtitle: b.title,
+                                      referenceCode: b.bookingRef,
+                                      paymentMethod: b.paymentMethod,
+                                      paymentTrxId: b.paymentTrxId || extractPaymentReference(b.paymentMethod, b.paymentTrxId) || trxRef,
+                                      slipDataUrl: b.paymentSlipDataUrl,
+                                      slipName: b.paymentSlipName,
+                                      amountLabel: formatPrice(b.totalAmount, b.currency),
+                                      verificationStatus: verifyMeta.status,
+                                      submittedBy: b.customerEmail,
+                                      submittedAt: b.paymentSubmittedAt,
+                                      verifiedByEmail: b.paymentVerifiedByEmail,
+                                      verifiedAt: b.paymentVerifiedAt,
+                                      verificationNote: b.paymentVerificationNote,
+                                    })
+                                  }
+                                  className="px-2.5 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 text-[#00026E] font-bold cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <Eye className="h-3 w-3" /> View Slip
+                                </button>
+                              )}
                               {b.paymentStatus === 'unpaid' && b.status !== 'cancelled' && (
                                 <button
                                   type="button"
                                   onClick={() => onPayBooking(b)}
                                   className="px-2.5 py-1.5 rounded-md bg-[#FCCD03] text-[#00026E] font-extrabold cursor-pointer"
                                 >
-                                  Pay Now
+                                  {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update Proof' : 'Pay Now'}
                                 </button>
                               )}
                               <button
@@ -835,8 +882,9 @@ export function PaymentHistoryPortal({
           <div className="space-y-4">
             {paginated.items.map((b, index) => {
               const brandKey = resolvePaymentBrandKey(b.paymentMethod);
-              const trxRef = extractPaymentTransactionRef(b.notes);
-              const badge = getPaymentStatusBadge(b.paymentStatus, b.status);
+              const trxRef = b.paymentTrxId || extractPaymentTransactionRef(b.notes);
+              const verifyMeta = getPaymentVerificationStatusMeta(b);
+              const badge = getPaymentStatusBadge(b);
               const TypeIcon = BOOKING_TYPE_ICON[b.bookingType] || Plane;
               const ticketInfo = getCustomerTicketDisplay(b);
               const afterSales = getTicketServiceSummaryMeta(b);
@@ -896,7 +944,7 @@ export function PaymentHistoryPortal({
                         <p className="text-xs text-slate-500 mt-0.5">
                           {b.origin ? `${b.origin} → ${b.destination}` : b.destination} · Travel Date {b.checkInDate} ·{' '}
                           {b.paymentMethod || 'Gateway Selected at Checkout'}
-                          {trxRef ? ` · ${trxRef}` : ''}
+                          {trxRef ? ` · TrxID: ${trxRef}` : ''}
                         </p>
                         <p className="text-[11px] text-slate-400 mt-0.5">
                           Updated {formatTimestampDisplay(b.updatedAt || b.createdAt)}
@@ -920,6 +968,57 @@ export function PaymentHistoryPortal({
                       </div>
                     </div>
                   </div>
+
+                  {verifyMeta.isProcessing && (
+                    <div className="mti-processing-banner rounded-xl border border-amber-300 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 text-amber-950">
+                      <span>
+                        <strong>Processing — Awaiting Desk Confirmation:</strong> Your TrxID &amp; payment slip are queued for Admin/Manager/Staff review before payment is marked completed.
+                      </span>
+                      {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSlipViewerData({
+                              title: `Payment Proof · ${b.bookingRef}`,
+                              subtitle: b.title,
+                              referenceCode: b.bookingRef,
+                              paymentMethod: b.paymentMethod,
+                              paymentTrxId: b.paymentTrxId || extractPaymentReference(b.paymentMethod, b.paymentTrxId) || trxRef,
+                              slipDataUrl: b.paymentSlipDataUrl,
+                              slipName: b.paymentSlipName,
+                              amountLabel: formatPrice(b.totalAmount, b.currency),
+                              verificationStatus: verifyMeta.status,
+                              submittedBy: b.customerEmail,
+                              submittedAt: b.paymentSubmittedAt,
+                              verifiedByEmail: b.paymentVerifiedByEmail,
+                              verifiedAt: b.paymentVerifiedAt,
+                              verificationNote: b.paymentVerificationNote,
+                            })
+                          }
+                          className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[11px] font-extrabold text-amber-950 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View Submitted Slip
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {verifyMeta.isRejected && (
+                    <div className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 text-rose-950">
+                      <span>
+                        <strong>Payment Proof Rejected:</strong> {b.paymentVerificationNote || 'Please verify your TrxID / payment slip and resubmit.'}
+                      </span>
+                      {b.paymentStatus === 'unpaid' && b.status !== 'cancelled' && (
+                        <button
+                          type="button"
+                          onClick={() => onPayBooking(b)}
+                          className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1 text-[11px] font-extrabold cursor-pointer"
+                        >
+                          Resubmit Payment Proof
+                        </button>
+                      )}
+                    </div>
+                  )}
 
                   {afterSales && (b.ticketServiceDeskNote || (b.ticketServiceFee ?? 0) > 0) && (
                     <div className={`rounded-xl border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2 ${afterSales.badgeClass}`}>
@@ -955,13 +1054,39 @@ export function PaymentHistoryPortal({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
+                      {(b.paymentSlipDataUrl || b.paymentTrxId) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSlipViewerData({
+                              title: `Payment Proof · ${b.bookingRef}`,
+                              subtitle: b.title,
+                              referenceCode: b.bookingRef,
+                              paymentMethod: b.paymentMethod,
+                              paymentTrxId: b.paymentTrxId || extractPaymentReference(b.paymentMethod, b.paymentTrxId) || trxRef,
+                              slipDataUrl: b.paymentSlipDataUrl,
+                              slipName: b.paymentSlipName,
+                              amountLabel: formatPrice(b.totalAmount, b.currency),
+                              verificationStatus: verifyMeta.status,
+                              submittedBy: b.customerEmail,
+                              submittedAt: b.paymentSubmittedAt,
+                              verifiedByEmail: b.paymentVerifiedByEmail,
+                              verifiedAt: b.paymentVerifiedAt,
+                              verificationNote: b.paymentVerificationNote,
+                            })
+                          }
+                          className="rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 text-xs font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <Eye className="h-3.5 w-3.5" /> View Slip
+                        </button>
+                      )}
                       {b.paymentStatus === 'unpaid' && b.status !== 'cancelled' && (
                         <button
                           type="button"
                           onClick={() => onPayBooking(b)}
                           className="mti-btn-colorful mti-cta-sheen rounded-lg bg-gradient-to-r from-[#FCCD03] to-amber-400 hover:from-[#eec100] hover:to-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-[#00026E] cursor-pointer inline-flex items-center gap-1 shadow-sm"
                         >
-                          Pay Now <ArrowRight className="h-3.5 w-3.5" />
+                          {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update Proof' : 'Pay Now'} <ArrowRight className="h-3.5 w-3.5" />
                         </button>
                       )}
                       {carrierLinks && (
@@ -1049,6 +1174,11 @@ export function PaymentHistoryPortal({
         formatPrice={formatPrice}
         onClose={() => setSelectedReceipt(null)}
         onPayNow={(bk) => onPayBooking(bk)}
+      />
+
+      <PaymentSlipViewerModal
+        slip={slipViewerData}
+        onClose={() => setSlipViewerData(null)}
       />
     </div>
   );

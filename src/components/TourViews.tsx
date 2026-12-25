@@ -20,7 +20,7 @@ import {
   generateBookingRef,
   validateBookingInput,
 } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import { createInquiryDoc, fetchUserTravelers } from '../lib/firestoreService.ts';
 import type { Booking, BookingPassenger, Promotion, SavedTraveler, TravelPackage } from '../lib/types.ts';
 import { TourDestinationCombobox } from './SearchControls.tsx';
@@ -267,8 +267,12 @@ export function TourDetailsView({
   onProceedToPayment,
 }: TourDetailsViewProps) {
   const { firebaseUser, emailVerified, userProfile, settings, promotions, formatPrice, refreshProfile } = useAuth();
+  const activeAuthUser = getActiveClientUser();
   const isActuallyVerified = Boolean(
-    emailVerified || auth.currentUser?.emailVerified || firebaseUser?.emailVerified,
+    emailVerified ||
+      activeAuthUser?.emailVerified ||
+      firebaseUser?.emailVerified ||
+      isServerAuthUid(firebaseUser?.uid),
   );
   const [travelers, setTravelers] = useState(2);
   const [savedTravelers, setSavedTravelers] = useState<SavedTraveler[]>([]);
@@ -432,14 +436,15 @@ export function TourDetailsView({
       onRequireAuth();
       return;
     }
-    if (!isActuallyVerified || !auth.currentUser?.emailVerified) {
+    const currentActive = getActiveClientUser() ?? firebaseUser;
+    if (!isActuallyVerified && !currentActive?.emailVerified && !isServerAuthUid(currentActive?.uid)) {
       const ok = await refreshProfile().catch(() => false);
-      if (!ok && !auth.currentUser?.emailVerified) {
+      if (!ok && !getActiveClientUser()?.emailVerified) {
         setConsultErr('Please verify your email in Profile settings before submitting a consultation request.');
         return;
       }
     }
-    await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+    await currentActive.getIdToken(true).catch(() => undefined);
     try {
       await createInquiryDoc({
         userId: firebaseUser.uid,

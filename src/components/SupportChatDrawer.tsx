@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { CheckCircle2, Headphones, Send, X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext.tsx';
 import { formatUserFacingError } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import { createInquiryDoc } from '../lib/firestoreService.ts';
 import { InlineSpinner } from './BrandEmblems.tsx';
 import { AnimatedSelectField } from './AnimatedFormControls.tsx';
@@ -16,8 +16,12 @@ interface SupportChatDrawerProps {
 
 export function SupportChatDrawer({ open, onClose, onRequireAuth }: SupportChatDrawerProps) {
   const { firebaseUser, emailVerified, userProfile, settings, refreshProfile } = useAuth();
+  const activeAuthUser = getActiveClientUser();
   const isActuallyVerified = Boolean(
-    emailVerified || auth.currentUser?.emailVerified || firebaseUser?.emailVerified,
+    emailVerified ||
+      activeAuthUser?.emailVerified ||
+      firebaseUser?.emailVerified ||
+      isServerAuthUid(firebaseUser?.uid),
   );
   const [name, setName] = useState(userProfile?.displayName || '');
   const [email, setEmail] = useState(userProfile?.email || '');
@@ -47,14 +51,15 @@ export function SupportChatDrawer({ open, onClose, onRequireAuth }: SupportChatD
       onRequireAuth();
       return;
     }
-    if (!isActuallyVerified || !auth.currentUser?.emailVerified) {
+    const currentActive = getActiveClientUser() ?? firebaseUser;
+    if (!isActuallyVerified && !currentActive?.emailVerified && !isServerAuthUid(currentActive?.uid)) {
       const ok = await refreshProfile().catch(() => false);
-      if (!ok && !auth.currentUser?.emailVerified) {
+      if (!ok && !getActiveClientUser()?.emailVerified) {
         setError('Please verify your email address from your Profile settings before sending a live support request.');
         return;
       }
     }
-    await (auth.currentUser ?? firebaseUser).getIdToken(true).catch(() => undefined);
+    await currentActive.getIdToken(true).catch(() => undefined);
     if (!message.trim()) {
       setError('Please enter your question or booking reference.');
       return;

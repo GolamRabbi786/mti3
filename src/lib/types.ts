@@ -5,6 +5,7 @@ export type LoyaltyTier = 'Bronze' | 'Silver' | 'Gold' | 'Platinum';
 export type BookingType = 'flight' | 'hotel' | 'package' | 'tour' | 'giftcard';
 export type BookingStatus = 'pending' | 'confirmed' | 'checked_in' | 'completed' | 'cancelled';
 export type PaymentStatus = 'unpaid' | 'paid' | 'refunded';
+export type PaymentVerificationStatus = 'none' | 'processing' | 'confirmed' | 'rejected';
 export type TicketServiceType = 'none' | 'void' | 'refund' | 'reissue';
 export type TicketServiceStatus =
   | 'none'
@@ -158,6 +159,7 @@ export interface BookingPassenger {
   frequentFlyer?: string;
   mealPreference?: string;
   seatPreference?: string;
+  ticketNumber?: string;
 }
 
 export interface Booking {
@@ -202,6 +204,15 @@ export interface Booking {
   ticketServiceUpdatedAt?: string;
   promoCode?: string;
   paymentMethod?: string;
+  paymentTrxId?: string;
+  paymentSlipDataUrl?: string;
+  paymentSlipName?: string;
+  paymentVerificationStatus?: PaymentVerificationStatus;
+  paymentSubmittedAt?: string;
+  paymentVerifiedAt?: string;
+  paymentVerifiedByUid?: string;
+  paymentVerifiedByEmail?: string;
+  paymentVerificationNote?: string;
   walletTxId?: string;
   addonsSummary?: string;
   status: BookingStatus;
@@ -235,6 +246,13 @@ export interface WalletTransaction {
   balanceAfter: number;
   paymentMethod?: string;
   paymentRef?: string;
+  paymentTrxId?: string;
+  paymentSlipDataUrl?: string;
+  paymentSlipName?: string;
+  reviewedByUid?: string;
+  reviewedByEmail?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
   bookingId?: string;
   bookingRef?: string;
   note?: string;
@@ -417,7 +435,7 @@ export interface AirportLocation {
   lon?: number;
   elevationFt?: number;
   scheduledService?: boolean;
-  source?: 'apihiver' | 'priceline' | 'local';
+  source?: 'apihiver' | 'duffel' | 'local';
 }
 
 export interface ApiHiverAirportSummary {
@@ -479,7 +497,7 @@ export interface FlightChannelFare {
 }
 
 export interface GdsDistributionMeta {
-  gdsSystem: 'Sabre GDS' | 'NDC Direct' | 'Amadeus / Sabre' | 'MTI GDS';
+  gdsSystem: 'Sabre GDS' | 'NDC Direct' | 'Amadeus / Sabre' | 'MTI GDS' | 'Duffel NDC';
   primaryChannelKey?: GdsChannelKey;
   distributionChannel: string;
   airlineIcao?: string;
@@ -495,6 +513,31 @@ export interface GdsDistributionMeta {
   apiHiverVerified: boolean;
 }
 
+export interface FlightRuleCondition {
+  allowed: boolean;
+  penaltyAmount?: number;
+  penaltyCurrency?: string;
+  note: string;
+}
+
+export interface FlightCabinAmenities {
+  wifiAvailable?: boolean;
+  wifiCost?: string;
+  powerAvailable?: boolean;
+  seatPitch?: string;
+  seatLegroom?: string;
+  seatType?: string;
+}
+
+export interface FlightTechnicalStop {
+  airportCode: string;
+  airportName?: string;
+  city?: string;
+  arrivingAt?: string;
+  departingAt?: string;
+  durationMinutes?: number;
+}
+
 export interface FlightFareOption {
   id: string;
   tierName: string;
@@ -502,6 +545,7 @@ export interface FlightFareOption {
   channelLabel?: string;
   rbd?: string;
   cabinCode?: 'ECO' | 'PEC' | 'BUS' | 'FST';
+  cabinMarketingName?: string;
   fareBasis?: string;
   seatsAvailable?: number;
   baseFare: number;
@@ -512,6 +556,12 @@ export interface FlightFareOption {
   refundable: boolean;
   changeable: boolean;
   refundPolicyNote: string;
+  refundCondition?: FlightRuleCondition;
+  changeCondition?: FlightRuleCondition;
+  offerExpiresAt?: string;
+  emissionsKg?: number;
+  conditionsOfCarriageUrl?: string;
+  amenities?: FlightCabinAmenities;
 }
 
 export interface MultiCityLegInput {
@@ -620,6 +670,12 @@ export interface FlightSegment {
   baggageCarryOn?: string;
   baggageChecked?: string;
   seatsLeft?: number;
+  operatingCarrierName?: string;
+  operatingCarrierCode?: string;
+  operatingFlightNumber?: string;
+  technicalStops?: FlightTechnicalStop[];
+  amenities?: FlightCabinAmenities;
+  arrivalDayOffset?: number;
 }
 
 export interface CabinClassSeatInfo {
@@ -674,6 +730,10 @@ export interface FlightLeg {
   transitSummary?: string;
   segments?: FlightSegment[];
   gdsClasses?: GdsBookingClassAvailability[];
+  arrivalDayOffset?: number;
+  fareBrandName?: string;
+  refundCondition?: FlightRuleCondition;
+  changeCondition?: FlightRuleCondition;
 }
 
 export interface FlightResult {
@@ -722,7 +782,23 @@ export interface FlightResult {
   fareOptions?: FlightFareOption[];
   channelFares?: FlightChannelFare[];
   gdsMeta?: GdsDistributionMeta;
+  duffelOfferId?: string;
+  duffelOfferExpiresAt?: string;
+  duffelLiveMode?: boolean;
+  duffelTotalAmount?: number;
+  duffelBaseAmount?: number;
+  duffelTaxAmount?: number;
+  emissionsKg?: number;
+  fareBrandName?: string;
+  airlineLogoUrl?: string;
+  refundCondition?: FlightRuleCondition;
+  changeCondition?: FlightRuleCondition;
+  conditionsOfCarriageUrl?: string;
+  amenities?: FlightCabinAmenities;
+  arrivalDayOffset?: number;
 }
+
+export type HotelMealPlanCode = 'RO' | 'BB' | 'HB';
 
 export interface HotelRoomOption {
   id: string;
@@ -736,6 +812,13 @@ export interface HotelRoomOption {
   discountPercent: number;
   refundable: boolean;
   breakfastIncluded: boolean;
+  mealPlanCode?: HotelMealPlanCode;
+  mealPlanLabel?: string;
+  breakfastUpgradePerNight?: number;
+  halfBoardUpgradePerNight?: number;
+  roomSizeSqm?: number;
+  viewType?: string;
+  instantConfirm?: boolean;
   freeCancellationUntil?: string;
   amenities: string[];
   imageUrl?: string;
@@ -745,6 +828,7 @@ export interface HotelResult {
   id: string;
   name: string;
   city: string;
+  country?: string;
   address: string;
   starRating: number;
   reviewScore: number;
@@ -755,6 +839,7 @@ export interface HotelResult {
   discountPercent?: number;
   totalBasePrice: number;
   nights: number;
+  requestedRooms?: number;
   currency: string;
   freeCancellation: boolean;
   breakfastIncluded: boolean;
@@ -762,16 +847,24 @@ export interface HotelResult {
   badgeTag?: string;
   roomsRemaining?: number;
   roomType: string;
+  checkInTime?: string;
+  checkOutTime?: string;
+  propertyPhone?: string;
+  description?: string;
+  latitude?: number;
+  longitude?: number;
   amenities: string[];
   nearbyLandmarks?: string[];
+  policies?: string[];
   imageUrl?: string;
+  galleryImages?: string[];
   provider: string;
   rooms?: HotelRoomOption[];
 }
 
-export type ApiProviderId = 'apihiver' | 'booking' | 'priceline';
+export type ApiProviderId = 'duffel' | 'apihiver' | 'booking';
 export type ApiRoutingMode = 'priority_cascade' | 'quota_balanced' | 'round_robin';
-export type ApiPreferProvider = 'auto' | 'apihiver' | 'priceline';
+export type ApiPreferProvider = 'auto' | 'duffel' | 'apihiver';
 export type ApiSlotStatus =
   | 'active'
   | 'standby'
@@ -809,7 +902,7 @@ export interface ApiPoolSummary {
   totalFailovers: number;
   activeApiHiverSlotId: string | null;
   activeBookingSlotId: string | null;
-  activePricelineSlotId: string | null;
+  activeDuffelSlotId: string | null;
   configuredSlots: number;
   healthySlots: number;
   exhaustedSlots: number;
@@ -817,7 +910,7 @@ export interface ApiPoolSummary {
 }
 
 export interface SearchEngineMeta {
-  activeProvider: 'apihiver' | 'priceline' | 'booking' | 'mti_gds';
+  activeProvider: 'duffel' | 'apihiver' | 'booking' | 'mti_gds';
   activeSlotId?: string | null;
   activeSlotLabel: string;
   routingMode: ApiRoutingMode;
@@ -829,7 +922,7 @@ export interface SearchEngineMeta {
 
 export interface ApiHealthStatus {
   ok: boolean;
-  pricelineConfigured: boolean;
+  duffelConfigured: boolean;
   bookingConfigured: boolean;
   apihiverConfigured?: boolean;
   engineMode?: string;
@@ -878,13 +971,15 @@ export interface ApiHiverAdminReport {
     activeSlotId?: string | null;
     activeSlotLabel?: string;
   };
-  priceline?: {
+  duffel?: {
     configured: boolean;
     reachable: boolean;
     status: number | null;
     latencyMs: number | null;
     activeSlotId?: string | null;
     activeSlotLabel?: string;
+    sampleSuggestionsCount?: number | null;
+    liveMode?: boolean | null;
   };
   pool: ApiPoolSummary;
 }

@@ -23,7 +23,7 @@ const VALID_ROUTING_MODES: ApiRoutingMode[] = [
   'round_robin',
 ];
 
-const VALID_PREFER_PROVIDERS: ApiPreferProvider[] = ['auto', 'apihiver', 'priceline'];
+const VALID_PREFER_PROVIDERS: ApiPreferProvider[] = ['auto', 'duffel', 'apihiver'];
 
 export function sanitizeRoutingMode(raw: unknown): ApiRoutingMode {
   return VALID_ROUTING_MODES.includes(raw as ApiRoutingMode)
@@ -32,6 +32,7 @@ export function sanitizeRoutingMode(raw: unknown): ApiRoutingMode {
 }
 
 export function sanitizePreferProvider(raw: unknown): ApiPreferProvider {
+  if (raw === 'priceline') return 'duffel';
   return VALID_PREFER_PROVIDERS.includes(raw as ApiPreferProvider)
     ? (raw as ApiPreferProvider)
     : 'auto';
@@ -209,26 +210,26 @@ export function parseEnvCredentialSlots(
     priority: 2,
   });
 
-  const pricelineList = collectUniqueSecrets([
-    env.PRICELINE_RAPIDAPI_KEY,
-    env.PRICELINE_RAPIDAPI_KEY_2,
-    ...splitCsvSecrets(env.PRICELINE_RAPIDAPI_KEYS),
+  const duffelList = collectUniqueSecrets([
+    env.DUFFEL_ACCESS_TOKEN,
+    env.DUFFEL_ACCESS_TOKEN_2,
+    ...splitCsvSecrets(env.DUFFEL_ACCESS_TOKENS),
   ]);
 
   registerFixedSlot({
-    slotId: 'priceline_1',
-    provider: 'priceline',
-    label: 'Priceline GDS Primary',
-    envVarName: 'PRICELINE_RAPIDAPI_KEY',
-    secret: pricelineList[0] || '',
+    slotId: 'duffel_1',
+    provider: 'duffel',
+    label: 'Duffel Flight API v2 Primary',
+    envVarName: 'DUFFEL_ACCESS_TOKEN',
+    secret: duffelList[0] || '',
     priority: 1,
   });
   registerFixedSlot({
-    slotId: 'priceline_2',
-    provider: 'priceline',
-    label: 'Priceline GDS Backup #2',
-    envVarName: 'PRICELINE_RAPIDAPI_KEY_2',
-    secret: pricelineList[1] || '',
+    slotId: 'duffel_2',
+    provider: 'duffel',
+    label: 'Duffel Flight API v2 Backup #2',
+    envVarName: 'DUFFEL_ACCESS_TOKEN_2',
+    secret: duffelList[1] || '',
     priority: 2,
   });
 

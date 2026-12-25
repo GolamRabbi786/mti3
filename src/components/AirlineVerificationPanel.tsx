@@ -10,7 +10,11 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { resolveAirlineOfficialLinks } from '../lib/airlineLinks.ts';
-import { getCustomerTicketDisplay } from '../lib/businessLogic.ts';
+import {
+  formatCombinedPassengerTickets,
+  getCustomerTicketDisplay,
+  resolvePassengerTicketNumber,
+} from '../lib/businessLogic.ts';
 import type { Booking } from '../lib/types.ts';
 import { AirlineLogo } from './AirlineLogo.tsx';
 
@@ -28,7 +32,7 @@ export function AirlineVerificationPanel({
   compact = false,
   onDownloadPdf,
 }: AirlineVerificationPanelProps) {
-  const [copiedKey, setCopiedKey] = useState<'pnr' | 'ticket' | ''>('');
+  const [copiedKey, setCopiedKey] = useState<string>('');
 
   const ticketDisplay = getCustomerTicketDisplay(booking);
   const canRevealCodes = forceShowUnmasked || ticketDisplay.isReady;
@@ -37,10 +41,11 @@ export function AirlineVerificationPanel({
     : ticketDisplay.isReady
       ? booking.airlinePnr || ticketDisplay.reservationPnr
       : '';
+  const combinedPaxTickets = formatCombinedPassengerTickets(booking.passengers, booking.ticketNumber || '', 400);
   const visibleTicketNumber = forceShowUnmasked
-    ? booking.ticketNumber || ''
+    ? combinedPaxTickets
     : ticketDisplay.isReady
-      ? booking.ticketNumber || ticketDisplay.ticketNumber
+      ? combinedPaxTickets || ticketDisplay.ticketNumber
       : '';
 
   const links = resolveAirlineOfficialLinks({
@@ -65,7 +70,7 @@ export function AirlineVerificationPanel({
     return null;
   }
 
-  const copyText = (key: 'pnr' | 'ticket', text: string) => {
+  const copyText = (key: string, text: string) => {
     if (!text) return;
     void navigator.clipboard?.writeText(text);
     setCopiedKey(key);
@@ -117,58 +122,111 @@ export function AirlineVerificationPanel({
 
       {/* Copyable Airline PNR & Official Ticket Number Chips */}
       {canRevealCodes && (visibleAirlinePnr || visibleTicketNumber) ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-          <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">Airline PNR Code</span>
-              <strong className="font-mono text-sm font-extrabold text-[#00026E] tracking-wider truncate block">
-                {visibleAirlinePnr || 'Assigned'}
-              </strong>
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">Airline PNR Code</span>
+                <strong className="font-mono text-sm font-extrabold text-[#00026E] tracking-wider truncate block">
+                  {visibleAirlinePnr || 'Assigned'}
+                </strong>
+              </div>
+              {visibleAirlinePnr && (
+                <button
+                  type="button"
+                  onClick={() => copyText('pnr', visibleAirlinePnr)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F5F7FA] hover:bg-blue-50 border border-slate-200 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'pnr' ? (
+                    <span className="mti-check-pop inline-flex items-center gap-1 text-emerald-700">
+                      <Check className="h-3 w-3" /> Copied
+                    </span>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy PNR
+                    </>
+                  )}
+                </button>
+              )}
             </div>
-            {visibleAirlinePnr && (
-              <button
-                type="button"
-                onClick={() => copyText('pnr', visibleAirlinePnr)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#F5F7FA] hover:bg-blue-50 border border-slate-200 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] cursor-pointer shrink-0"
-              >
-                {copiedKey === 'pnr' ? (
-                  <span className="mti-check-pop inline-flex items-center gap-1 text-emerald-700">
-                    <Check className="h-3 w-3" /> Copied
-                  </span>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" /> Copy PNR
-                  </>
-                )}
-              </button>
-            )}
+
+            <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                  {booking.passengers && booking.passengers.length > 1 ? 'Official E-Tickets #' : 'Official E-Ticket #'}
+                </span>
+                <strong className="font-mono text-sm font-extrabold text-emerald-700 truncate block">
+                  {visibleTicketNumber || 'Issued at Desk'}
+                </strong>
+              </div>
+              {visibleTicketNumber && (
+                <button
+                  type="button"
+                  onClick={() => copyText('ticket', visibleTicketNumber)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#F5F7FA] hover:bg-emerald-50 border border-slate-200 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] cursor-pointer shrink-0"
+                >
+                  {copiedKey === 'ticket' ? (
+                    <span className="mti-check-pop inline-flex items-center gap-1 text-emerald-700">
+                      <Check className="h-3 w-3" /> Copied
+                    </span>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy TKT
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="rounded-xl bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <span className="text-[10px] font-bold uppercase text-slate-400 block">Official E-Ticket #</span>
-              <strong className="font-mono text-sm font-extrabold text-emerald-700 truncate block">
-                {visibleTicketNumber || 'Issued at Desk'}
-              </strong>
+          {booking.passengers && booking.passengers.length > 1 && (
+            <div className="rounded-xl bg-white border border-emerald-200/80 p-2.5 space-y-1.5">
+              <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#00026E]">
+                Individual Passenger Tickets Under Shared PNR ({booking.passengers.length})
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {booking.passengers.map((p, idx) => {
+                  const paxTkt = resolvePassengerTicketNumber(booking, idx, { forceShowUnmasked, fallback: '' });
+                  const paxName = [p.title, p.firstName, p.lastName].filter(Boolean).join(' ').trim();
+                  const key = `pax_tkt_${idx}`;
+                  return (
+                    <div
+                      key={key}
+                      className="rounded-lg border border-slate-200 bg-slate-50/75 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                    >
+                      <div className="min-w-0">
+                        <span className="block font-bold text-[#00026E] truncate">
+                          {idx + 1}. {paxName || `Traveler ${idx + 1}`}{' '}
+                          <span className="text-[9px] text-slate-500 font-semibold">({p.paxType})</span>
+                        </span>
+                        <span className="font-mono font-extrabold text-emerald-700 block truncate">
+                          {paxTkt || 'Pending issuance'}
+                        </span>
+                      </div>
+                      {paxTkt && (
+                        <button
+                          type="button"
+                          onClick={() => copyText(key, paxTkt)}
+                          aria-label={`Copy ticket for ${paxName || `Traveler ${idx + 1}`}`}
+                          className="inline-flex items-center gap-1 rounded bg-white hover:bg-emerald-50 border border-slate-200 px-2 py-0.5 text-[10px] font-bold text-[#00026E] cursor-pointer shrink-0"
+                        >
+                          {copiedKey === key ? (
+                            <span className="inline-flex items-center gap-0.5 text-emerald-700">
+                              <Check className="h-2.5 w-2.5" /> Copied
+                            </span>
+                          ) : (
+                            <>
+                              <Copy className="h-2.5 w-2.5" /> Copy
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-            {visibleTicketNumber && (
-              <button
-                type="button"
-                onClick={() => copyText('ticket', visibleTicketNumber)}
-                className="inline-flex items-center gap-1 rounded-lg bg-[#F5F7FA] hover:bg-emerald-50 border border-slate-200 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] cursor-pointer shrink-0"
-              >
-                {copiedKey === 'ticket' ? (
-                  <span className="mti-check-pop inline-flex items-center gap-1 text-emerald-700">
-                    <Check className="h-3 w-3" /> Copied
-                  </span>
-                ) : (
-                  <>
-                    <Copy className="h-3 w-3" /> Copy TKT
-                  </>
-                )}
-              </button>
-            )}
-          </div>
+          )}
         </div>
       ) : (
         <div className="rounded-xl bg-amber-50/80 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">

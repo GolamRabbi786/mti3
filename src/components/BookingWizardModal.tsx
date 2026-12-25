@@ -10,8 +10,9 @@ import {
   generateBookingRef,
   validateBookingInput,
 } from '../lib/businessLogic.ts';
-import { auth } from '../lib/firebase.ts';
+import { getActiveClientUser, isServerAuthUid } from '../lib/serverAuthSession.ts';
 import { createBookingDoc, fetchUserTravelers } from '../lib/firestoreService.ts';
+import { buildHotelItineraryMeta } from '../lib/hotelVoucherPdf.ts';
 import { upsertLocalBooking } from '../lib/localBookings.ts';
 import { InlineSpinner } from './BrandEmblems.tsx';
 import { FieldDatePicker } from './AnimatedFormControls.tsx';
@@ -193,8 +194,20 @@ export function BookingWizardModal({
     setSubmitting(true);
     try {
       const bookingRef = generateBookingRef();
-      const activeUser = auth.currentUser ?? firebaseUser;
+      const activeUser = getActiveClientUser() ?? firebaseUser;
       const nowIso = new Date().toISOString();
+      const itineraryMeta =
+        target.type === 'hotel'
+          ? buildHotelItineraryMeta({
+              hotel: target.item,
+              checkInDate,
+              checkOutDate: summary.checkOutDate || checkInDate,
+              baseAmountUsd: pricing.baseAmount,
+              markupAmountUsd: pricing.markupAmount,
+              taxAmountUsd: pricing.taxAmount,
+              couponCode: 'MTI10',
+            })
+          : undefined;
       const payload = {
         bookingRef,
         userId: activeUser?.uid || 'guest',
@@ -217,19 +230,27 @@ export function BookingWizardModal({
         currency: summary.currency || settings.defaultCurrency,
         provider: summary.provider,
         externalRef: summary.externalRef,
+        ...(itineraryMeta ? { itineraryMeta } : {}),
         status: 'pending' as const,
         paymentStatus: 'unpaid' as const,
         notes: notes.trim(),
       };
       let savedId = `bk_local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       if (activeUser) {
-        await activeUser.reload().catch(() => undefined);
-        const tokenRes = await activeUser.getIdTokenResult(true).catch(() => null);
-        if (activeUser.emailVerified && tokenRes?.claims?.email_verified === true) {
+        if (isServerAuthUid(activeUser.uid)) {
           savedId = await createBookingDoc({
             ...payload,
             userId: activeUser.uid,
           }).catch(() => savedId);
+        } else {
+          await activeUser.reload().catch(() => undefined);
+          const tokenRes = await activeUser.getIdTokenResult(true).catch(() => null);
+          if (activeUser.emailVerified && tokenRes?.claims?.email_verified === true) {
+            savedId = await createBookingDoc({
+              ...payload,
+              userId: activeUser.uid,
+            }).catch(() => savedId);
+          }
         }
       }
       upsertLocalBooking({

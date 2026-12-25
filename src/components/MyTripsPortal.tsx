@@ -14,6 +14,7 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   FileText,
   Gift,
   LayoutGrid,
@@ -38,17 +39,21 @@ import { resolveAirlineOfficialLinks } from '../lib/airlineLinks.ts';
 import {
   canCancelBooking,
   canRequestTicketService,
+  extractPaymentReference,
   extractPaymentTransactionRef,
   filterAndPaginate,
   formatUserFacingError,
   getCustomerTicketDisplay,
+  getPaymentVerificationStatusMeta,
   getTicketServiceSummaryMeta,
   hasActiveTicketService,
   isBookingTicketProcessing,
+  resolvePassengerTicketNumber,
   resolvePaymentBrandKey,
   WALLET_PAYMENT_LABEL,
 } from '../lib/businessLogic.ts';
 import { downloadETicketPdf, parseItineraryMeta } from '../lib/eticketPdf.ts';
+import { parseHotelItineraryMeta } from '../lib/hotelVoucherPdf.ts';
 import { triggerSmartPrint } from '../lib/pdfDelivery.ts';
 import { downloadPaymentReceiptPdf } from '../lib/receiptPdf.ts';
 import {
@@ -72,6 +77,7 @@ import { AnimatedSelectField } from './AnimatedFormControls.tsx';
 import { AviationLoader, InlineSpinner } from './BrandEmblems.tsx';
 import { PaymentLogo } from './PaymentLogos.tsx';
 import { PaymentReceiptModal } from './PaymentReceiptModal.tsx';
+import { PaymentSlipViewerModal, type PaymentSlipModalData } from './PaymentSlipViewerModal.tsx';
 import { CancelPendingBookingModal, TicketAfterSalesModal } from './TicketAfterSalesModal.tsx';
 
 interface MyTripsPortalProps {
@@ -161,6 +167,7 @@ export function MyTripsPortal({
   const [cancelTarget, setCancelTarget] = useState<Booking | null>(null);
   const [afterSalesTarget, setAfterSalesTarget] = useState<Booking | null>(null);
   const [receiptTarget, setReceiptTarget] = useState<Booking | null>(null);
+  const [slipViewerData, setSlipViewerData] = useState<PaymentSlipModalData | null>(null);
   const [copiedKey, setCopiedKey] = useState('');
 
   // Profile Edit State
@@ -182,6 +189,7 @@ export function MyTripsPortal({
     setCancelTarget(null);
     setAfterSalesTarget(null);
     setReceiptTarget(null);
+    setSlipViewerData(null);
     setPage(1);
     setError(null);
   }, [firebaseUser?.uid]);
@@ -271,6 +279,7 @@ export function MyTripsPortal({
           b.customerName,
           b.provider,
           b.paymentMethod ?? '',
+          b.paymentTrxId ?? '',
           b.ticketServiceType ?? '',
         ],
         filterFn: (b) => {
@@ -916,7 +925,8 @@ export function MyTripsPortal({
           <div className="space-y-4">
             {paginated.items.map((bk, idx) => {
               const ticketInfo = getCustomerTicketDisplay(bk);
-              const parsedMeta = parseItineraryMeta(bk.itineraryMeta);
+              const hotelMeta = bk.bookingType === 'hotel' ? parseHotelItineraryMeta(bk.itineraryMeta) : null;
+              const parsedMeta = bk.bookingType === 'hotel' ? null : parseItineraryMeta(bk.itineraryMeta);
               const firstLeg = parsedMeta?.legs[0];
               const lastLeg = parsedMeta?.legs[parsedMeta.legs.length - 1];
               const airlineCode =
@@ -985,6 +995,18 @@ export function MyTripsPortal({
                           <span className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${STATUS_BADGE_CLASS[bk.status]}`}>
                             {STATUS_LABELS[bk.status]}
                           </span>
+                          {(() => {
+                            const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                            if (verifyMeta.isProcessing || verifyMeta.isRejected) {
+                              return (
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                  {verifyMeta.isProcessing && <span className="mti-processing-dot h-2 w-2 rounded-full bg-amber-500" />}
+                                  {verifyMeta.label}
+                                </span>
+                              );
+                            }
+                            return null;
+                          })()}
                           {isProcessingTicket && (
                             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-extrabold uppercase">
                               <span className="mti-processing-dot h-2 w-2 rounded-full bg-amber-500" />
@@ -1024,6 +1046,12 @@ export function MyTripsPortal({
                               {parsedMeta.checkedBaggage} · {parsedMeta.cabinLabel}
                             </span>
                           )}
+                          {hotelMeta && (
+                            <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                              <BedDouble className="h-3.5 w-3.5" />
+                              {hotelMeta.roomCategory} · {hotelMeta.mealPlanCode || hotelMeta.mealPlan || 'RO'} · In {hotelMeta.checkInTimeText || '02:00 PM'} / Out {hotelMeta.checkOutTimeText || '11:00 AM'}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1045,6 +1073,77 @@ export function MyTripsPortal({
                       </div>
                     </div>
                   </div>
+
+                  {(() => {
+                    const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                    const cardTrx = bk.paymentTrxId || extractPaymentTransactionRef(bk.notes);
+                    if (verifyMeta.isProcessing) {
+                      return (
+                        <div className="mti-processing-banner rounded-xl border border-amber-300 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                          <div className="flex items-start sm:items-center gap-2.5">
+                            <Clock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+                            <div>
+                              <p className="font-extrabold">
+                                Processing Review — Awaiting Desk Payment Confirmation
+                              </p>
+                              <p className="text-[11px] text-amber-900/90">
+                                {cardTrx ? `Submitted TrxID: ${cardTrx}. ` : ''}
+                                Admin, Manager, or Staff Desk is verifying your payment slip &amp; TrxID before marking this booking Paid &amp; Confirmed.
+                              </p>
+                            </div>
+                          </div>
+                          {(bk.paymentSlipDataUrl || bk.paymentTrxId) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSlipViewerData({
+                                  title: `Payment Proof · ${bk.bookingRef}`,
+                                  subtitle: bk.title,
+                                  referenceCode: bk.bookingRef,
+                                  paymentMethod: bk.paymentMethod,
+                                  paymentTrxId: cardTrx || extractPaymentReference(bk.paymentMethod, bk.paymentTrxId),
+                                  slipDataUrl: bk.paymentSlipDataUrl,
+                                  slipName: bk.paymentSlipName,
+                                  amountLabel: formatPrice(bk.totalAmount, bk.currency),
+                                  verificationStatus: verifyMeta.status,
+                                  submittedBy: bk.customerEmail,
+                                  submittedAt: bk.paymentSubmittedAt,
+                                  verifiedByEmail: bk.paymentVerifiedByEmail,
+                                  verifiedAt: bk.paymentVerifiedAt,
+                                  verificationNote: bk.paymentVerificationNote,
+                                })
+                              }
+                              className="rounded-lg bg-white border border-amber-300 px-2.5 py-1 text-[10px] font-extrabold uppercase text-amber-900 cursor-pointer inline-flex items-center gap-1"
+                            >
+                              <Eye className="h-3 w-3" /> View Slip
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    if (verifyMeta.isRejected) {
+                      return (
+                        <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+                          <div>
+                            <p className="font-extrabold">Payment Proof Rejected — Action Required</p>
+                            <p className="text-[11px] text-rose-900/90">
+                              {bk.paymentVerificationNote || 'Desk could not confirm your TrxID/slip. Please upload a valid payment slip.'}
+                            </p>
+                          </div>
+                          {bk.paymentStatus === 'unpaid' && bk.status !== 'cancelled' && onPayBooking && (
+                            <button
+                              type="button"
+                              onClick={() => onPayBooking(bk)}
+                              className="rounded-lg bg-rose-600 hover:bg-rose-700 text-white px-3 py-1.5 text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Resubmit Payment Proof
+                            </button>
+                          )}
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
 
                   {/* Animated Processing Banner: Payment Accepted -> Wait for Ticket # & PNR */}
                   {isProcessingTicket && (
@@ -1144,7 +1243,24 @@ export function MyTripsPortal({
                   {/* PNR & Actions Bar */}
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {ticketInfo.isReady ? (
+                      {bk.bookingType === 'hotel' ? (
+                        ticketInfo.isReady ? (
+                          <>
+                            <span className="px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-mono text-[11px] font-bold text-emerald-900">
+                              Hotel Conf ID: {ticketInfo.reservationPnr}
+                            </span>
+                            {hotelMeta && (
+                              <span className="px-2 py-1 rounded-md bg-indigo-50 border border-indigo-200 font-mono text-[11px] font-bold text-indigo-900">
+                                {hotelMeta.roomsCount} Room{hotelMeta.roomsCount > 1 ? 's' : ''} · {hotelMeta.nights} Night{hotelMeta.nights > 1 ? 's' : ''} · {hotelMeta.mealPlanCode || hotelMeta.mealPlan || 'RO'}
+                              </span>
+                            )}
+                          </>
+                        ) : bk.status !== 'cancelled' ? (
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            Hotel Confirmation ID pending property &amp; MTI Desk release
+                          </span>
+                        ) : null
+                      ) : ticketInfo.isReady ? (
                         <>
                           <span className="px-2 py-1 rounded-md bg-indigo-50 border border-indigo-200 font-mono text-[11px] font-bold text-indigo-900">
                             Res PNR: {ticketInfo.reservationPnr}
@@ -1152,8 +1268,10 @@ export function MyTripsPortal({
                           <span className="px-2 py-1 rounded-md bg-blue-50 border border-blue-200 font-mono text-[11px] font-bold text-blue-900">
                             Air PNR: {ticketInfo.airlinePnr}
                           </span>
-                          <span className="px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-mono text-[11px] font-bold text-emerald-800">
-                            Ticket: {ticketInfo.ticketNumber}
+                          <span className="px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-mono text-[11px] font-bold text-emerald-800 break-all">
+                            {bk.passengers && bk.passengers.length > 1
+                              ? `Tickets (${bk.passengers.length}): ${ticketInfo.ticketNumber}`
+                              : `Ticket: ${ticketInfo.ticketNumber}`}
                           </span>
                         </>
                       ) : bk.bookingType === 'flight' && bk.status !== 'cancelled' ? (
@@ -1185,15 +1303,46 @@ export function MyTripsPortal({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {bk.paymentStatus === 'unpaid' && bk.status !== 'cancelled' && onPayBooking && (
+                      {(bk.paymentSlipDataUrl || bk.paymentTrxId) && (
                         <button
                           type="button"
-                          onClick={() => onPayBooking(bk)}
-                          className="mti-btn-colorful mti-cta-sheen rounded-xl px-3.5 py-1.5 text-xs font-extrabold text-[#00026E] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          onClick={() => {
+                            const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                            const cardTrx = bk.paymentTrxId || extractPaymentTransactionRef(bk.notes);
+                            setSlipViewerData({
+                              title: `Payment Proof · ${bk.bookingRef}`,
+                              subtitle: bk.title,
+                              referenceCode: bk.bookingRef,
+                              paymentMethod: bk.paymentMethod,
+                              paymentTrxId: cardTrx || extractPaymentReference(bk.paymentMethod, bk.paymentTrxId),
+                              slipDataUrl: bk.paymentSlipDataUrl,
+                              slipName: bk.paymentSlipName,
+                              amountLabel: formatPrice(bk.totalAmount, bk.currency),
+                              verificationStatus: verifyMeta.status,
+                              submittedBy: bk.customerEmail,
+                              submittedAt: bk.paymentSubmittedAt,
+                              verifiedByEmail: bk.paymentVerifiedByEmail,
+                              verifiedAt: bk.paymentVerifiedAt,
+                              verificationNote: bk.paymentVerificationNote,
+                            });
+                          }}
+                          className="rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 px-3 py-1.5 text-xs font-bold text-[#00026E] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                         >
-                          <CreditCard className="h-3.5 w-3.5" /> Pay Now
+                          <Eye className="h-3.5 w-3.5" /> View Slip
                         </button>
                       )}
+                      {bk.paymentStatus === 'unpaid' && bk.status !== 'cancelled' && onPayBooking && (() => {
+                        const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => onPayBooking(bk)}
+                            className="mti-btn-colorful mti-cta-sheen rounded-xl px-3.5 py-1.5 text-xs font-extrabold text-[#00026E] cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <CreditCard className="h-3.5 w-3.5" /> {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update Proof' : 'Pay Now'}
+                          </button>
+                        );
+                      })()}
                       <button
                         type="button"
                         onClick={() => setReceiptTarget(bk)}
@@ -1231,7 +1380,14 @@ export function MyTripsPortal({
                         }
                         className="rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer inline-flex items-center gap-1"
                       >
-                        <Download className="h-3.5 w-3.5" /> {ticketInfo.isReady ? 'E-Ticket PDF' : 'Booking PDF'}
+                        <Download className="h-3.5 w-3.5" />{' '}
+                        {bk.bookingType === 'hotel'
+                          ? ticketInfo.isReady
+                            ? 'Hotel Voucher PDF'
+                            : 'Voucher Preview PDF'
+                          : ticketInfo.isReady
+                            ? 'E-Ticket PDF'
+                            : 'Booking PDF'}
                       </button>
                       {canCancelBooking(bk) && (
                         <button
@@ -1329,7 +1485,11 @@ export function MyTripsPortal({
                             <>
                               <div className="text-[11px] text-indigo-700">Res: {ticketInfo.reservationPnr}</div>
                               <div className="text-[11px] text-slate-600">Air: {ticketInfo.airlinePnr}</div>
-                              <div className="text-[11px] text-emerald-700 font-semibold">Tkt: {ticketInfo.ticketNumber}</div>
+                              <div className="text-[11px] text-emerald-700 font-semibold max-w-[220px] whitespace-normal break-all">
+                                {bk.passengers && bk.passengers.length > 1
+                                  ? `${bk.passengers.length} Tickets: ${ticketInfo.ticketNumber}`
+                                  : `Tkt: ${ticketInfo.ticketNumber}`}
+                              </div>
                             </>
                           ) : (
                             bk.bookingType === 'flight' &&
@@ -1375,6 +1535,18 @@ export function MyTripsPortal({
                             <span className={`inline-block px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${STATUS_BADGE_CLASS[bk.status]}`}>
                               {STATUS_LABELS[bk.status]}
                             </span>
+                            {(() => {
+                              const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                              if (verifyMeta.isProcessing || verifyMeta.isRejected) {
+                                return (
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-extrabold uppercase ${verifyMeta.badgeClass}`}>
+                                    {verifyMeta.isProcessing && <span className="mti-processing-dot h-1.5 w-1.5 rounded-full bg-amber-500" />}
+                                    {verifyMeta.label}
+                                  </span>
+                                );
+                              }
+                              return null;
+                            })()}
                             {isProcessingTicket && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-900 text-[10px] font-extrabold uppercase">
                                 <span className="mti-processing-dot h-1.5 w-1.5 rounded-full bg-amber-500" />
@@ -1384,6 +1556,7 @@ export function MyTripsPortal({
                           </div>
                           <div className="text-xs text-slate-500 capitalize mt-0.5">
                             {bk.paymentStatus} {bk.paymentMethod ? `· ${bk.paymentMethod}` : ''}
+                            {(bk.paymentTrxId || extractPaymentTransactionRef(bk.notes)) ? ` · TrxID: ${bk.paymentTrxId || extractPaymentTransactionRef(bk.notes)}` : ''}
                           </div>
                           {(() => {
                             const meta = getTicketServiceSummaryMeta(bk);
@@ -1400,6 +1573,34 @@ export function MyTripsPortal({
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {(bk.paymentSlipDataUrl || bk.paymentTrxId) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                                  const rowTrx = bk.paymentTrxId || extractPaymentTransactionRef(bk.notes);
+                                  setSlipViewerData({
+                                    title: `Payment Proof · ${bk.bookingRef}`,
+                                    subtitle: bk.title,
+                                    referenceCode: bk.bookingRef,
+                                    paymentMethod: bk.paymentMethod,
+                                    paymentTrxId: rowTrx || extractPaymentReference(bk.paymentMethod, bk.paymentTrxId),
+                                    slipDataUrl: bk.paymentSlipDataUrl,
+                                    slipName: bk.paymentSlipName,
+                                    amountLabel: formatPrice(bk.totalAmount, bk.currency),
+                                    verificationStatus: verifyMeta.status,
+                                    submittedBy: bk.customerEmail,
+                                    submittedAt: bk.paymentSubmittedAt,
+                                    verifiedByEmail: bk.paymentVerifiedByEmail,
+                                    verifiedAt: bk.paymentVerifiedAt,
+                                    verificationNote: bk.paymentVerificationNote,
+                                  });
+                                }}
+                                className="px-2 py-1.5 text-xs font-bold border border-indigo-200 bg-indigo-50 text-[#00026E] rounded-md cursor-pointer inline-flex items-center gap-1"
+                              >
+                                <Eye className="h-3 w-3" /> Slip
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setReceiptTarget(bk)}
@@ -1414,15 +1615,18 @@ export function MyTripsPortal({
                             >
                               Details
                             </button>
-                            {bk.paymentStatus === 'unpaid' && bk.status !== 'cancelled' && onPayBooking && (
-                              <button
-                                type="button"
-                                onClick={() => onPayBooking(bk)}
-                                className="px-3 py-1.5 text-xs font-extrabold bg-[#FCCD03] text-[#00026E] rounded-md cursor-pointer"
-                              >
-                                Pay
-                              </button>
-                            )}
+                            {bk.paymentStatus === 'unpaid' && bk.status !== 'cancelled' && onPayBooking && (() => {
+                              const verifyMeta = getPaymentVerificationStatusMeta(bk);
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => onPayBooking(bk)}
+                                  className="px-3 py-1.5 text-xs font-extrabold bg-[#FCCD03] text-[#00026E] rounded-md cursor-pointer"
+                                >
+                                  {verifyMeta.isRejected ? 'Resubmit Proof' : verifyMeta.isProcessing ? 'Update' : 'Pay'}
+                                </button>
+                              );
+                            })()}
                             {canCancelBooking(bk) && (
                               <button
                                 type="button"
@@ -1495,7 +1699,8 @@ export function MyTripsPortal({
         <AnimatePresence>
           {selectedBooking && (() => {
             const modalTicket = getCustomerTicketDisplay(selectedBooking);
-            const parsedMeta = parseItineraryMeta(selectedBooking.itineraryMeta);
+            const modalHotelMeta = selectedBooking.bookingType === 'hotel' ? parseHotelItineraryMeta(selectedBooking.itineraryMeta) : null;
+            const parsedMeta = selectedBooking.bookingType === 'hotel' ? null : parseItineraryMeta(selectedBooking.itineraryMeta);
             const trxRef = extractPaymentTransactionRef(selectedBooking.notes);
             const brandKey = resolvePaymentBrandKey(selectedBooking.paymentMethod);
 
@@ -1669,6 +1874,88 @@ export function MyTripsPortal({
                 </div>
               )}
 
+              {/* Hotel Property & Room Allocation Details */}
+              {modalHotelMeta && (
+                <div className="rounded-xl border border-indigo-200/80 bg-[#F5F7FA] p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700 block">
+                        Hotel Property &amp; Room Allocation
+                      </span>
+                      <h3 className="text-sm sm:text-base font-extrabold text-[#00026E] mt-0.5">
+                        {modalHotelMeta.hotelName || selectedBooking.title}
+                        {modalHotelMeta.starRating ? ` · ${modalHotelMeta.starRating} ★` : ''}
+                      </h3>
+                      <p className="text-[11px] text-slate-600 mt-0.5">
+                        {modalHotelMeta.hotelAddress || selectedBooking.destination}
+                        {modalHotelMeta.propertyPhone ? ` · Tel: ${modalHotelMeta.propertyPhone}` : ''}
+                      </p>
+                    </div>
+                    <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-bold text-[11px] shrink-0">
+                      {modalHotelMeta.mealPlan || 'Room Only (RO)'}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Check-In</span>
+                      <p className="font-mono font-extrabold text-[#00026E] mt-0.5">
+                        {selectedBooking.checkInDate}
+                      </p>
+                      <p className="text-[10px] text-slate-500">From {modalHotelMeta.checkInTimeText || '02:00 PM'}</p>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Check-Out</span>
+                      <p className="font-mono font-extrabold text-[#00026E] mt-0.5">
+                        {selectedBooking.checkOutDate || selectedBooking.checkInDate}
+                      </p>
+                      <p className="text-[10px] text-slate-500">Until {modalHotelMeta.checkOutTimeText || '11:00 AM'}</p>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Stay</span>
+                      <p className="font-extrabold text-[#00026E] mt-0.5 tabular-nums">
+                        {modalHotelMeta.roomsCount} Room{modalHotelMeta.roomsCount > 1 ? 's' : ''} · {modalHotelMeta.nights} Night{modalHotelMeta.nights > 1 ? 's' : ''}
+                      </p>
+                      <p className="text-[10px] text-slate-500 truncate">{modalHotelMeta.roomCategory}</p>
+                    </div>
+                    <div className="rounded-lg bg-white border border-slate-200 p-2.5">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">Cancellation</span>
+                      <p className="font-semibold text-slate-700 mt-0.5 line-clamp-2">
+                        {modalHotelMeta.freeCancellationDeadline || 'Standard Property Policy'}
+                      </p>
+                    </div>
+                  </div>
+
+                  {modalHotelMeta.rb && modalHotelMeta.rb.length > 0 && (
+                    <div className="space-y-1.5 pt-1">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 block">
+                        Booked Room Breakdown
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {modalHotelMeta.rb.map((rmRow, rIdx) => (
+                          <div
+                            key={`modal_hotel_room_${rIdx}`}
+                            className="rounded-lg bg-white border border-slate-200 px-3 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-[#00026E] truncate">
+                                {rmRow.q > 1 ? `${rmRow.q}x ` : ''}{rmRow.n}
+                              </p>
+                              <p className="text-[10px] text-slate-500">
+                                Plan: {rmRow.m} · Up to {rmRow.g * rmRow.q} Guest{rmRow.g * rmRow.q > 1 ? 's' : ''} · {modalHotelMeta.nights} Night{modalHotelMeta.nights > 1 ? 's' : ''}
+                              </p>
+                            </div>
+                            <span className="font-mono font-extrabold text-emerald-700 shrink-0 tabular-nums">
+                              {formatPrice(rmRow.r * rmRow.q * modalHotelMeta.nights, selectedBooking.currency)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Passenger Manifest */}
               {selectedBooking.passengers && selectedBooking.passengers.length > 0 && (
                 <div className="space-y-2">
@@ -1683,30 +1970,57 @@ export function MyTripsPortal({
                           <th className="p-2.5">Type / Gender</th>
                           <th className="p-2.5">Passport / ID</th>
                           <th className="p-2.5">DOB / Nationality</th>
+                          <th className="p-2.5">{selectedBooking.bookingType === 'hotel' ? 'Guest Status' : 'E-Ticket #'}</th>
                           <th className="p-2.5">Preferences</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {selectedBooking.passengers.map((p, idx) => (
-                          <tr key={idx}>
-                            <td className="p-2.5 font-bold text-[#00026E]">
-                              {p.title} {p.firstName} {p.lastName}
-                            </td>
-                            <td className="p-2.5 font-semibold text-slate-600">
-                              {p.paxType}{p.gender ? ` · ${p.gender}` : ''}
-                            </td>
-                            <td className="p-2.5 font-mono text-slate-700">
-                              {p.passportNumber || 'N/A'}
-                              {p.passportExpiry ? ` (Exp: ${p.passportExpiry})` : ''}
-                            </td>
-                            <td className="p-2.5 text-slate-600 tabular-nums">
-                              {p.dob || 'N/A'} · {p.nationality || 'Bangladesh'}
-                            </td>
-                            <td className="p-2.5 text-slate-600">
-                              {[p.seatPreference, p.mealPreference, p.frequentFlyer].filter(Boolean).join(' · ') || 'Standard'}
-                            </td>
-                          </tr>
-                        ))}
+                        {selectedBooking.passengers.map((p, idx) => {
+                          const paxTkt = resolvePassengerTicketNumber(selectedBooking, idx, { fallback: '' });
+                          return (
+                            <tr key={idx}>
+                              <td className="p-2.5 font-bold text-[#00026E]">
+                                {p.title} {p.firstName} {p.lastName}
+                              </td>
+                              <td className="p-2.5 font-semibold text-slate-600">
+                                {p.paxType}{p.gender ? ` · ${p.gender}` : ''}
+                              </td>
+                              <td className="p-2.5 font-mono text-slate-700">
+                                {p.passportNumber || 'N/A'}
+                                {p.passportExpiry ? ` (Exp: ${p.passportExpiry})` : ''}
+                              </td>
+                              <td className="p-2.5 text-slate-600 tabular-nums">
+                                {p.dob || 'N/A'} · {p.nationality || 'Bangladesh'}
+                              </td>
+                              <td className="p-2.5 font-mono tabular-nums whitespace-nowrap">
+                                {selectedBooking.bookingType === 'hotel' ? (
+                                  <span
+                                    className={`font-bold ${
+                                      selectedBooking.status === 'cancelled'
+                                        ? 'text-rose-700'
+                                        : modalTicket.isReady
+                                          ? 'text-emerald-700'
+                                          : 'text-[#00026E]'
+                                    }`}
+                                  >
+                                    {selectedBooking.status === 'cancelled'
+                                      ? 'Cancelled'
+                                      : modalTicket.isReady
+                                        ? 'Confirmed Guest'
+                                        : 'Registered Guest'}
+                                  </span>
+                                ) : modalTicket.isReady && paxTkt ? (
+                                  <span className="font-extrabold text-emerald-700">{paxTkt}</span>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-amber-700">Pending Desk Issuance</span>
+                                )}
+                              </td>
+                              <td className="p-2.5 text-slate-600">
+                                {[p.seatPreference, p.mealPreference, p.frequentFlyer].filter(Boolean).join(' · ') || 'Standard'}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1728,8 +2042,41 @@ export function MyTripsPortal({
                 </div>
               )}
 
-              {/* Flight PNR & Official Carrier Verification */}
-              {(selectedBooking.bookingType === 'flight' || modalTicket.isReady) && (
+              {/* Hotel Voucher Confirmation Credentials OR Flight PNR & Official Carrier Verification */}
+              {selectedBooking.bookingType === 'hotel' ? (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-900">
+                      Hotel Voucher &amp; Property Confirmation
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        modalTicket.isReady
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {modalTicket.isReady ? 'Property Confirmed' : 'Pending Property Confirmation'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                    <div>
+                      <span className="text-slate-500 block">MTI Booking ID</span>
+                      <span className="font-mono font-bold text-slate-900">{selectedBooking.bookingRef}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Hotel Confirmation ID</span>
+                      <span className={`font-mono font-bold ${modalTicket.isReady ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {modalTicket.isReady ? modalTicket.reservationPnr : 'Pending property confirmation'}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">10% Next-Stay E-Coupon</span>
+                      <span className="font-mono font-extrabold text-[#991B1B]">{selectedBooking.bookingRef}</span>
+                    </div>
+                  </div>
+                </div>
+              ) : (selectedBooking.bookingType === 'flight' || modalTicket.isReady) && (
                 <>
                   <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-2">
                     <div className="flex items-center justify-between">
@@ -1764,12 +2111,31 @@ export function MyTripsPortal({
                         <span className="font-mono font-bold text-slate-900">{modalTicket.airlinePnr}</span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block">E-Ticket #</span>
+                        <span className="text-slate-500 block">
+                          {selectedBooking.passengers && selectedBooking.passengers.length > 1 ? 'Combined E-Tickets #' : 'E-Ticket #'}
+                        </span>
                         <span className={`font-mono font-bold break-all ${modalTicket.isReady ? 'text-emerald-700' : 'text-amber-700'}`}>
                           {modalTicket.ticketNumber}
                         </span>
                       </div>
                     </div>
+                    {selectedBooking.passengers && selectedBooking.passengers.length > 1 && modalTicket.isReady && (
+                      <div className="pt-2 border-t border-indigo-200/70 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {selectedBooking.passengers.map((p, idx) => (
+                          <div
+                            key={`modal_pax_${idx}`}
+                            className="rounded-lg bg-white/90 border border-indigo-100 px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="font-bold text-[#00026E] truncate">
+                              {idx + 1}. {[p.title, p.firstName, p.lastName].filter(Boolean).join(' ')}
+                            </span>
+                            <span className="font-mono font-extrabold text-emerald-700 shrink-0">
+                              {resolvePassengerTicketNumber(selectedBooking, idx, { fallback: 'Pending' })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   <AirlineVerificationPanel
@@ -1795,14 +2161,61 @@ export function MyTripsPortal({
                       <span className="text-[10px] font-bold uppercase text-slate-400 block">Payment Channel</span>
                       <p className="font-extrabold text-[#00026E]">
                         {selectedBooking.paymentMethod || 'Pending Gateway Selection'}
-                        {trxRef ? ` · ${trxRef}` : ''}
+                        {(selectedBooking.paymentTrxId || trxRef) ? ` · TrxID: ${selectedBooking.paymentTrxId || trxRef}` : ''}
                       </p>
                     </div>
                   </div>
-                  <span className="px-2.5 py-1 rounded-md bg-slate-100 font-bold uppercase text-[10px] text-slate-800">
-                    {selectedBooking.paymentStatus}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(() => {
+                      const verifyMeta = getPaymentVerificationStatusMeta(selectedBooking);
+                      if (verifyMeta.isProcessing || verifyMeta.isRejected) {
+                        return (
+                          <span className={`px-2.5 py-1 rounded-md border font-extrabold uppercase text-[10px] ${verifyMeta.badgeClass}`}>
+                            {verifyMeta.label}
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
+                    <span className="px-2.5 py-1 rounded-md bg-slate-100 font-bold uppercase text-[10px] text-slate-800">
+                      {selectedBooking.paymentStatus}
+                    </span>
+                  </div>
                 </div>
+
+                {(selectedBooking.paymentSlipDataUrl || selectedBooking.paymentTrxId) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-indigo-50/70 border border-indigo-200 px-3 py-2">
+                    <div className="text-[11px] text-indigo-950">
+                      <strong>Submitted Proof:</strong> {selectedBooking.paymentSlipName || 'Transaction Slip / TrxID'}{' '}
+                      {selectedBooking.paymentVerificationNote ? `· Desk Note: ${selectedBooking.paymentVerificationNote}` : ''}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const verifyMeta = getPaymentVerificationStatusMeta(selectedBooking);
+                        setSlipViewerData({
+                          title: `Payment Proof · ${selectedBooking.bookingRef}`,
+                          subtitle: selectedBooking.title,
+                          referenceCode: selectedBooking.bookingRef,
+                          paymentMethod: selectedBooking.paymentMethod,
+                          paymentTrxId: selectedBooking.paymentTrxId || trxRef || extractPaymentReference(selectedBooking.paymentMethod, selectedBooking.paymentTrxId),
+                          slipDataUrl: selectedBooking.paymentSlipDataUrl,
+                          slipName: selectedBooking.paymentSlipName,
+                          amountLabel: formatPrice(selectedBooking.totalAmount, selectedBooking.currency),
+                          verificationStatus: verifyMeta.status,
+                          submittedBy: selectedBooking.customerEmail,
+                          submittedAt: selectedBooking.paymentSubmittedAt,
+                          verifiedByEmail: selectedBooking.paymentVerifiedByEmail,
+                          verifiedAt: selectedBooking.paymentVerifiedAt,
+                          verificationNote: selectedBooking.paymentVerificationNote,
+                        });
+                      }}
+                      className="rounded-lg bg-white border border-indigo-300 px-2.5 py-1 text-[11px] font-extrabold text-[#00026E] cursor-pointer inline-flex items-center gap-1"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> View Payment Slip
+                    </button>
+                  </div>
+                )}
 
                 {selectedBooking.addonsSummary && (
                   <div className="flex justify-between gap-4">
@@ -1939,7 +2352,12 @@ export function MyTripsPortal({
                   }
                   className="relative z-10 px-3.5 py-2 bg-[#FCCD03] hover:bg-[#eab308] text-[#00026E] text-xs font-extrabold rounded-xl flex items-center gap-1.5 cursor-pointer"
                 >
-                  <Download className="w-3.5 h-3.5" /> {modalTicket.isReady ? 'E-Ticket PDF' : 'Booking PDF'} (Price)
+                  <Download className="w-3.5 h-3.5" />{' '}
+                  {selectedBooking.bookingType === 'hotel'
+                    ? modalTicket.isReady
+                      ? 'Hotel Voucher PDF (Price)'
+                      : 'Voucher Preview (Price)'
+                    : `${modalTicket.isReady ? 'E-Ticket PDF' : 'Booking PDF'} (Price)`}
                 </button>
                 <button
                   type="button"
@@ -1952,7 +2370,12 @@ export function MyTripsPortal({
                   }
                   className="relative z-10 px-3.5 py-2 border border-[#00026E] bg-white text-[#00026E] text-xs font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
                 >
-                  <FileText className="w-3.5 h-3.5" /> {modalTicket.isReady ? 'E-Ticket' : 'Booking'} (No Price)
+                  <FileText className="w-3.5 h-3.5" />{' '}
+                  {selectedBooking.bookingType === 'hotel'
+                    ? modalTicket.isReady
+                      ? 'Hotel Voucher (No Price)'
+                      : 'Voucher (No Price)'
+                    : `${modalTicket.isReady ? 'E-Ticket' : 'Booking'} (No Price)`}
                 </button>
                 <button
                   type="button"
@@ -2053,6 +2476,11 @@ export function MyTripsPortal({
         formatPrice={formatPrice}
         onClose={() => setReceiptTarget(null)}
         onPayNow={(bk) => onPayBooking?.(bk)}
+      />
+
+      <PaymentSlipViewerModal
+        slip={slipViewerData}
+        onClose={() => setSlipViewerData(null)}
       />
     </div>
   );
