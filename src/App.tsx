@@ -39,8 +39,10 @@ import type {
   Booking,
   FlightFareOption,
   FlightResult,
+  FlightRouteMeta,
   HotelResult,
   HotelRoomOption,
+  NearbyCountryFlightSuggestion,
   SearchEngineMeta,
   TravelPackage,
 } from './lib/types.ts';
@@ -111,7 +113,21 @@ function MTIAppShell() {
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [authReasonMessage, setAuthReasonMessage] = useState('');
+  const pendingSearchActionRef = React.useRef<(() => void) | null>(null);
   const [chatOpen, setChatOpen] = useState(false);
+
+  // Resume a gated search automatically once the user completes Sign In / Sign Up
+  React.useEffect(() => {
+    if (!firebaseUser || isPendingAgent) return;
+    if (pendingSearchActionRef.current) {
+      const action = pendingSearchActionRef.current;
+      pendingSearchActionRef.current = null;
+      setAuthReasonMessage('');
+      setAuthModalOpen(false);
+      action();
+    }
+  }, [firebaseUser, isPendingAgent]);
 
   // Flight Search & Selection State
   const [flightParams, setFlightParams] = useState<FlightSearchParams>({
@@ -130,6 +146,8 @@ function MTIAppShell() {
   const [flightNote, setFlightNote] = useState('');
   const [flightLive, setFlightLive] = useState(false);
   const [flightEngineMeta, setFlightEngineMeta] = useState<SearchEngineMeta | null>(null);
+  const [flightRouteMeta, setFlightRouteMeta] = useState<FlightRouteMeta | null>(null);
+  const [nearbyCountrySuggestions, setNearbyCountrySuggestions] = useState<NearbyCountryFlightSuggestion[]>([]);
   const [selectedFlight, setSelectedFlight] = useState<FlightResult | null>(null);
   const [selectedFare, setSelectedFare] = useState<FlightFareOption | null>(null);
 
@@ -259,7 +277,28 @@ function MTIAppShell() {
   const [depositSuggestedUsd, setDepositSuggestedUsd] = useState<number | undefined>(undefined);
   const [returnAfterDeposit, setReturnAfterDeposit] = useState<AppRoute>('profile');
 
-  const navigate = (
+  const openAuthWithReason = (
+    reason: string,
+    pendingAction?: () => void,
+    preferredMode: 'signin' | 'signup' = 'signin',
+  ) => {
+    pendingSearchActionRef.current = pendingAction ?? null;
+    setAuthReasonMessage(reason);
+    setAuthMode(preferredMode);
+    setAuthModalOpen(true);
+  };
+
+  const requireAuthForSearch = (serviceLabel: string, action: () => void): boolean => {
+    if (firebaseUser) return true;
+    openAuthWithReason(
+      `Please sign in or create an account first to search ${serviceLabel}.`,
+      action,
+      'signin',
+    );
+    return false;
+  };
+
+  const applyNavigate = (
     target: AppRoute,
     opts?: {
       serviceTab?: 'flight' | 'hotel' | 'tour' | 'visa' | 'giftcard';
@@ -283,7 +322,34 @@ function MTIAppShell() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const runFlightSearch = async (params: FlightSearchParams) => {
+  const navigate = (
+    target: AppRoute,
+    opts?: {
+      serviceTab?: 'flight' | 'hotel' | 'tour' | 'visa' | 'giftcard';
+      profileSection?: ProfileSection;
+      depositAmountUsd?: number;
+    },
+  ) => {
+    const protectedSearchRoutes: Record<string, string> = {
+      flights: 'flights',
+      hotels: 'hotels',
+      tours: 'tour packages',
+      tour_details: 'tour packages',
+      visa: 'visa requirements',
+    };
+    const label = protectedSearchRoutes[target];
+    if (label && !firebaseUser) {
+      openAuthWithReason(
+        `Please sign in or create an account first to search ${label}.`,
+        () => applyNavigate(target, opts),
+        'signin',
+      );
+      return;
+    }
+    applyNavigate(target, opts);
+  };
+
+  const executeFlightSearch = async (params: FlightSearchParams) => {
     const allowMultiCity = settings.enableMultiCityFlights !== false;
     const maxExtraLegs = Math.max(1, Math.min(3, (settings.multiCityMaxLegs ?? 4) - 1));
     const effectiveTripType =
@@ -371,23 +437,36 @@ function MTIAppShell() {
         setApiFlightResults([]);
         setFlightLive(false);
         setFlightEngineMeta(null);
+        setFlightRouteMeta(null);
+        setNearbyCountrySuggestions([]);
         setFlightNote(String(data?.error || 'Unable to search flights.'));
       } else {
         setApiFlightResults(excludeDuffelAirwaysFlights(Array.isArray(data.results) ? data.results : []));
         setFlightLive(Boolean(data.live));
         setFlightEngineMeta(data.engineMeta ?? null);
+        setFlightRouteMeta(data.routeMeta ?? null);
+        setNearbyCountrySuggestions(Array.isArray(data.nearbyCountrySuggestions) ? data.nearbyCountrySuggestions : []);
         setFlightNote('');
       }
     } catch {
       setApiFlightResults([]);
       setFlightEngineMeta(null);
+      setFlightRouteMeta(null);
+      setNearbyCountrySuggestions([]);
       setFlightNote('Network error searching flights.');
     } finally {
       setFlightLoading(false);
     }
   };
 
-  const runHotelSearch = async (params: HotelSearchParams) => {
+  const runFlightSearch = async (params: FlightSearchParams) => {
+    if (!requireAuthForSearch('flights', () => { void executeFlightSearch(params); })) {
+      return;
+    }
+    await executeFlightSearch(params);
+  };
+
+  const executeHotelSearch = async (params: HotelSearchParams) => {
     setHotelParams(params);
     setRoute('hotels');
     setHotelLoading(true);
@@ -413,6 +492,13 @@ function MTIAppShell() {
     } finally {
       setHotelLoading(false);
     }
+  };
+
+  const runHotelSearch = async (params: HotelSearchParams) => {
+    if (!requireAuthForSearch('hotels', () => { void executeHotelSearch(params); })) {
+      return;
+    }
+    await executeHotelSearch(params);
   };
 
   const activeNavTab: 'flight' | 'hotel' | 'tour' | 'visa' | 'giftcard' =
@@ -444,6 +530,8 @@ function MTIAppShell() {
         onNavigate={navigate}
         onOpenChat={() => setChatOpen(true)}
         onOpenAuth={(mode = 'signin') => {
+          pendingSearchActionRef.current = null;
+          setAuthReasonMessage('');
           setAuthMode(mode);
           setAuthModalOpen(true);
         }}
@@ -574,21 +662,35 @@ function MTIAppShell() {
               onSearchFlights={runFlightSearch}
               onSearchHotels={runHotelSearch}
               onSearchTours={(dest, category) => {
-                setTourQuery(dest);
-                setTourCategory(category || 'all');
-                navigate('tours');
+                const run = () => {
+                  setTourQuery(dest);
+                  setTourCategory(category || 'all');
+                  applyNavigate('tours');
+                };
+                if (!requireAuthForSearch('tour packages', run)) return;
+                run();
               }}
               onSelectTour={(pkg) => {
-                setSelectedTour(pkg);
-                navigate('tour_details');
+                const run = () => {
+                  setSelectedTour(pkg);
+                  applyNavigate('tour_details');
+                };
+                if (!requireAuthForSearch('tour packages', run)) return;
+                run();
               }}
               onSelectVisaCountry={(code, visaType) => {
-                setSelectedVisaCode(code);
-                setSelectedVisaType(visaType || '');
-                navigate('visa');
+                const run = () => {
+                  setSelectedVisaCode(code);
+                  setSelectedVisaType(visaType || '');
+                  applyNavigate('visa');
+                };
+                if (!requireAuthForSearch('visa requirements', run)) return;
+                run();
               }}
               onNavigate={(r) => navigate(r)}
               onOpenAuth={(mode = 'signin') => {
+                pendingSearchActionRef.current = null;
+                setAuthReasonMessage('');
                 setAuthMode(mode);
                 setAuthModalOpen(true);
               }}
@@ -603,6 +705,8 @@ function MTIAppShell() {
               dataSourceNote={flightNote}
               isLive={flightLive}
               engineMeta={flightEngineMeta}
+              routeMeta={flightRouteMeta}
+              nearbyCountrySuggestions={nearbyCountrySuggestions}
               onReSearch={runFlightSearch}
               onSelectFare={(flight, fare) => {
                 setSelectedFlight(flight);
@@ -697,10 +801,16 @@ function MTIAppShell() {
               initialQuery={tourQuery}
               initialCategory={tourCategory}
               onSelectTour={(pkg) => {
-                setSelectedTour(pkg);
-                navigate('tour_details');
+                const run = () => {
+                  setSelectedTour(pkg);
+                  applyNavigate('tour_details');
+                };
+                if (!requireAuthForSearch('tour packages', run)) return;
+                run();
               }}
               onOpenAuth={() => {
+                pendingSearchActionRef.current = null;
+                setAuthReasonMessage('');
                 setAuthMode('signin');
                 setAuthModalOpen(true);
               }}
@@ -875,7 +985,14 @@ function MTIAppShell() {
       <AuthModal
         open={authModalOpen}
         initialMode={authMode}
-        onClose={() => setAuthModalOpen(false)}
+        reasonMessage={authReasonMessage}
+        onClose={() => {
+          setAuthModalOpen(false);
+          setAuthReasonMessage('');
+        }}
+        onDismiss={() => {
+          pendingSearchActionRef.current = null;
+        }}
       />
 
       <SupportChatDrawer

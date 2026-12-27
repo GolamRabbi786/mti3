@@ -23,6 +23,10 @@ import {
   deriveGdsChannelMeta,
 } from './apihiver.ts';
 import { isDuffelAirwaysCarrier } from './businessLogic.ts';
+import {
+  classifyFlightCarrierPriority,
+  resolveAirportCountryCode,
+} from './countryFlightPriority.ts';
 
 export const DUFFEL_API_HOST = 'api.duffel.com';
 export const DUFFEL_API_BASE = 'https://api.duffel.com';
@@ -815,7 +819,7 @@ export function normalizeDuffelOffers(
   const travelers = Math.max(1, Math.floor(Number(params.travelersCount) || 1));
   const cabinCode = mapDuffelCabinToCode(mapCabinCodeToDuffel(params.cabinClass));
   const cabinMeta = CABIN_CODE_META[cabinCode];
-  const maxResults = Math.min(120, Math.max(10, params.maxResults ?? 60));
+  const maxResults = Math.min(120, Math.max(10, params.maxResults ?? 90));
 
   // Sort all offers by ascending total_amount first so deduplication preserves cheapest offer per flight signature
   const sortedOffers = [...offers]
@@ -903,12 +907,29 @@ export function normalizeDuffelOffers(
 
     const isAllDomestic = slices.every((sl) => {
       const segs = Array.isArray(sl.segments) ? (sl.segments as Record<string, unknown>[]) : [];
+      if (segs.length === 0) return false;
       return segs.every((sg) => {
-        const o = String(((sg.origin as Record<string, unknown> | undefined)?.iata_code) ?? '').toUpperCase();
-        const d = String(((sg.destination as Record<string, unknown> | undefined)?.iata_code) ?? '').toUpperCase();
-        return BD_DOMESTIC_CODES.has(o) && BD_DOMESTIC_CODES.has(d);
+        const origObj = (sg.origin as Record<string, unknown> | undefined) ?? {};
+        const destObj = (sg.destination as Record<string, unknown> | undefined) ?? {};
+        const o = String(origObj.iata_code ?? '').toUpperCase();
+        const d = String(destObj.iata_code ?? '').toUpperCase();
+        if (BD_DOMESTIC_CODES.has(o) && BD_DOMESTIC_CODES.has(d)) return true;
+        const oCc = resolveAirportCountryCode(o, typeof origObj.iata_country_code === 'string' ? origObj.iata_country_code : undefined);
+        const dCc = resolveAirportCountryCode(d, typeof destObj.iata_country_code === 'string' ? destObj.iata_country_code : undefined);
+        return Boolean(oCc && dCc && oCc === dCc);
       });
     });
+
+    const firstRawOrigObj = (firstRawSegs[0].origin as Record<string, unknown> | undefined) ?? {};
+    const lastRawDestObj = (firstRawSegs[firstRawSegs.length - 1].destination as Record<string, unknown> | undefined) ?? {};
+    const offerOriginCountryCode = resolveAirportCountryCode(
+      String(firstRawOrigObj.iata_code ?? params.origin ?? '').toUpperCase(),
+      typeof firstRawOrigObj.iata_country_code === 'string' ? firstRawOrigObj.iata_country_code : undefined,
+    );
+    const offerDestCountryCode = resolveAirportCountryCode(
+      firstSegDestCode,
+      typeof lastRawDestObj.iata_country_code === 'string' ? lastRawDestObj.iata_country_code : undefined,
+    );
 
     const parsedOut = parseDuffelSegments(firstRawSegs, ownerName, ownerCode, cabinCode, isAllDomestic);
     const outFirstSeg = parsedOut.segments[0];
@@ -1118,6 +1139,18 @@ export function normalizeDuffelOffers(
 
     const lastOverallDest = multiLegs ? multiLegs[multiLegs.length - 1] : undefined;
 
+    const priorityInfo = classifyFlightCarrierPriority(
+      {
+        airlineCode: ownerCode,
+        origin: outFirstSeg.origin || firstSegOrigCode,
+        destination: lastOverallDest?.destination || outLastSeg.destination || firstSegDestCode,
+        routeOriginCountryCode: offerOriginCountryCode,
+        routeDestCountryCode: offerDestCountryCode,
+      },
+      offerOriginCountryCode,
+      offerDestCountryCode,
+    );
+
     const baseFlight: FlightResult = {
       id: offerId || `duffel_${firstSegOrigCode}_${firstSegDestCode}_${itineraryBuckets.size}`,
       flightScope: isAllDomestic ? 'domestic' : 'international',
@@ -1190,6 +1223,13 @@ export function normalizeDuffelOffers(
       conditionsOfCarriageUrl,
       amenities: parsedOut.amenities,
       arrivalDayOffset: outDayOffset,
+      carrierPriority: priorityInfo.carrierPriority,
+      carrierCountryCode: priorityInfo.carrierCountryCode || undefined,
+      carrierCountry: priorityInfo.carrierCountry || undefined,
+      routeOriginCountryCode: priorityInfo.routeOriginCountryCode || undefined,
+      routeDestCountryCode: priorityInfo.routeDestCountryCode || undefined,
+      isNearbyCountryFlight: priorityInfo.isNearbyCountryFlight,
+      nearbyCountryLabel: priorityInfo.nearbyCountryLabel,
     };
 
     baseFlight.gdsMeta = {

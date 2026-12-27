@@ -5,6 +5,7 @@ import {
   getAirlineLogoPaths,
   getFlagImageUrl,
   hasLocalAirlineLogo,
+  hasLocalSvgAirlineLogo,
   resolveAirlineCodeForBooking,
 } from '../lib/iataDirectory';
 
@@ -16,12 +17,14 @@ interface AirlineLogoProps {
   logoUrl?: string;
 }
 
+const AIRLINE_LOGO_CACHE_BUST = '2026';
+
 const SIZE_CLASSES: Record<NonNullable<AirlineLogoProps['size']>, string> = {
-  xs: 'h-6 w-6 rounded-md p-0.5',
-  sm: 'h-9 w-9 rounded-lg p-1',
-  md: 'h-12 w-12 rounded-xl p-1',
-  lg: 'h-14 w-14 rounded-xl p-1.5',
-  xl: 'h-16 w-16 rounded-2xl p-1.5',
+  xs: 'h-7 w-7 rounded-lg p-0.5',
+  sm: 'h-11 w-11 rounded-xl p-1',
+  md: 'h-14 w-14 rounded-xl p-1.5',
+  lg: 'h-16 w-16 rounded-2xl p-1.5',
+  xl: 'h-20 w-20 rounded-2xl p-2',
 };
 
 const CARRIER_PALETTES: Array<[string, string, string]> = [
@@ -40,6 +43,8 @@ function getCarrierPalette(code: string): [string, string, string] {
   return CARRIER_PALETTES[sum % CARRIER_PALETTES.length];
 }
 
+type LogoTier = 'remote' | 'localSvg' | 'localPng' | 'proxy' | 'cdn1' | 'cdn2' | 'badge';
+
 export function AirlineLogo({ code, name, size = 'md', className = '', logoUrl }: AirlineLogoProps) {
   const cleanCode = useMemo(() => {
     const raw = (code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -57,6 +62,7 @@ export function AirlineLogo({ code, name, size = 'md', className = '', logoUrl }
   }, [code, name]);
 
   const safeRemoteLogo = useMemo(() => {
+    if (cleanCode === '2A') return '';
     if (!logoUrl || typeof logoUrl !== 'string') return '';
     const trimmed = logoUrl.trim();
     if (!trimmed.startsWith('https://')) return '';
@@ -66,48 +72,65 @@ export function AirlineLogo({ code, name, size = 'md', className = '', logoUrl }
     } catch {
       return '';
     }
-  }, [logoUrl]);
+  }, [logoUrl, cleanCode]);
 
   const meta = findAirlineByCode(cleanCode);
   const paths = getAirlineLogoPaths(cleanCode);
-  const isKnownLocal = hasLocalAirlineLogo(cleanCode);
+  const hasSvg = hasLocalSvgAirlineLogo(cleanCode);
+  const hasLocal = hasLocalAirlineLogo(cleanCode);
+  const isAirAstra = cleanCode === '2A';
 
-  const fallbackTier: 'local' | 'proxy' | 'badge' = !cleanCode || cleanCode === 'MT'
-    ? 'badge'
-    : isKnownLocal
-      ? 'local'
-      : 'proxy';
+  const tierSequence = useMemo<LogoTier[]>(() => {
+    if (!cleanCode || cleanCode === 'MT') return ['badge'];
+    const seq: LogoTier[] = [];
+    if (hasSvg) seq.push('localSvg');
+    if (safeRemoteLogo) seq.push('remote');
+    if (hasLocal && !isAirAstra) seq.push('localPng');
+    seq.push('proxy');
+    if (!isAirAstra) {
+      seq.push('cdn1');
+      seq.push('cdn2');
+    }
+    seq.push('badge');
+    return seq;
+  }, [cleanCode, hasSvg, safeRemoteLogo, hasLocal, isAirAstra]);
 
-  const initialTier: 'remote' | 'local' | 'proxy' | 'badge' = safeRemoteLogo ? 'remote' : fallbackTier;
-
-  const [tier, setTier] = useState<'remote' | 'local' | 'proxy' | 'cdn1' | 'cdn2' | 'badge'>(initialTier);
+  const [tierIndex, setTierIndex] = useState(0);
 
   React.useEffect(() => {
-    setTier(initialTier);
-  }, [initialTier]);
+    setTierIndex(0);
+  }, [cleanCode, safeRemoteLogo]);
+
+  const tier: LogoTier = tierSequence[Math.min(tierIndex, tierSequence.length - 1)] || 'badge';
+
+  const advanceTier = React.useCallback(() => {
+    setTierIndex((prev) => Math.min(prev + 1, tierSequence.length - 1));
+  }, [tierSequence.length]);
 
   const src =
-    tier === 'remote'
-      ? safeRemoteLogo
-      : tier === 'local'
-        ? paths.local
-        : tier === 'proxy'
-          ? `/api/airline-logo/${cleanCode}`
-          : tier === 'cdn1'
-            ? paths.cdnPrimary
-            : tier === 'cdn2'
-              ? paths.cdnSecondary
-              : '';
+    tier === 'localSvg'
+      ? `${paths.localSvg}?v=${AIRLINE_LOGO_CACHE_BUST}`
+      : tier === 'remote'
+        ? safeRemoteLogo
+        : tier === 'localPng'
+          ? `/assets/airlines/${cleanCode}.png?v=${AIRLINE_LOGO_CACHE_BUST}`
+          : tier === 'proxy'
+            ? `/api/airline-logo/${cleanCode}?v=${AIRLINE_LOGO_CACHE_BUST}`
+            : tier === 'cdn1'
+              ? paths.cdnPrimary
+              : tier === 'cdn2'
+                ? paths.cdnSecondary
+                : '';
 
   const showImg = tier !== 'badge' && Boolean(src);
   const [c1, c2, accent] = getCarrierPalette(cleanCode);
 
   return (
     <div
-      className={`mti-airline-badge inline-flex items-center justify-center shrink-0 overflow-hidden relative ${
+      className={`mti-airline-badge mti-airline-pop inline-flex items-center justify-center shrink-0 overflow-hidden relative ${
         showImg
-          ? 'bg-gradient-to-br from-white via-slate-50 to-blue-50/40 border border-slate-200/90 shadow-xs'
-          : 'border border-white/25 shadow-xs'
+          ? 'bg-gradient-to-br from-white via-slate-50 to-sky-50/70 border border-slate-200/90 shadow-sm'
+          : 'border border-white/30 shadow-sm'
       } ${SIZE_CLASSES[size]} ${className}`}
       style={!showImg ? { background: `linear-gradient(135deg, ${c1}, ${c2})` } : undefined}
       title={name || meta?.name || cleanCode}
@@ -116,29 +139,18 @@ export function AirlineLogo({ code, name, size = 'md', className = '', logoUrl }
         <img
           src={src}
           alt={name || meta?.name || cleanCode}
-          className="h-full w-full object-contain relative z-10 transition-transform duration-200"
+          className="mti-airline-img h-full w-full object-contain relative z-10"
           referrerPolicy="no-referrer"
+          loading="lazy"
           onLoad={(e) => {
             const img = e.currentTarget;
-            if (img.naturalWidth < 6 || img.naturalHeight < 6) {
-              setTier((prev) =>
-                prev === 'remote' ? fallbackTier : prev === 'local' ? 'proxy' : prev === 'proxy' ? 'badge' : 'badge',
-              );
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              if (img.naturalWidth < 6 || img.naturalHeight < 6) {
+                advanceTier();
+              }
             }
           }}
-          onError={() => {
-            setTier((prev) =>
-              prev === 'remote'
-                ? fallbackTier
-                : prev === 'local'
-                  ? 'proxy'
-                  : prev === 'proxy'
-                    ? 'badge'
-                    : prev === 'cdn1'
-                      ? 'cdn2'
-                      : 'badge',
-            );
-          }}
+          onError={advanceTier}
         />
       ) : (
         <svg

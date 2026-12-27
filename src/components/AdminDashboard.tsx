@@ -45,6 +45,7 @@ import {
   Settings,
   ShieldCheck,
   Sliders,
+  Smartphone,
   Sparkles,
   Star,
   Tag,
@@ -80,6 +81,8 @@ import {
 } from './BrandEmblems.tsx';
 import { PaymentLogo } from './PaymentLogos.tsx';
 import { CARD_NETWORK_OPTIONS, PAYMENT_METHODS } from './PaymentGatewayView.tsx';
+import { AdminPaymentGatewaysPanel } from './AdminPaymentGatewaysPanel.tsx';
+import { AdminApkPanel } from './AdminApkPanel.tsx';
 import { resolveAirlineOfficialLinks } from '../lib/airlineLinks.ts';
 import { AirlineCombobox, FlightLocationCombobox } from './SearchControls.tsx';
 import {
@@ -103,6 +106,7 @@ import {
   extractPaymentReference,
   extractPaymentTransactionRef,
   filterAndPaginate,
+  getEffectiveManualPaymentGateways,
   formatCombinedPassengerTickets,
   formatUserFacingError,
   generateBookingRef,
@@ -156,6 +160,7 @@ import {
   saveStaffInviteAdmin,
   saveVisaCountryDoc,
   seedStarterCatalogAndSettings,
+  syncBdDomesticManualFlightsAdmin,
   syncLocalBookingsWithDesk,
   updateInquiryAdmin,
   updateManualFlightDoc,
@@ -187,6 +192,7 @@ import type {
   StaffInvite,
   TravelPackage,
   UserProfile,
+  ManualPaymentGateway,
   UserRole,
   VisaCountry,
   WalletTransaction,
@@ -197,6 +203,7 @@ type AdminTab =
   | 'bookings'
   | 'payments'
   | 'wallet'
+  | 'gateways'
   | 'flights'
   | 'packages'
   | 'promotions'
@@ -204,7 +211,8 @@ type AdminTab =
   | 'inquiries'
   | 'reviews'
   | 'users'
-  | 'settings';
+  | 'settings'
+  | 'apk';
 
 const PRESET_GALLERY_IMAGES = [
   { label: 'Luxury Resort Hotel Deal', url: '/src/assets/images/promo_hotel_resort_deal_1796684998662.jpg' },
@@ -1059,6 +1067,28 @@ export function AdminDashboard() {
     }
   };
 
+  const handleSyncBdDomesticFlights = async () => {
+    setNotice('');
+    setError('');
+    setSaving(true);
+    try {
+      const result = await syncBdDomesticManualFlightsAdmin();
+      await Promise.all([loadAll(), refreshCatalog()]);
+      setFltScope('domestic');
+      setFltAirline('all');
+      setFltPage(1);
+      setNotice(
+        result.added > 0
+          ? `Added ${result.added} Bangladesh domestic flights (${result.domesticTotal} domestic schedules across Biman BG, US-Bangla BS, Air Astra 2A, and NOVOAIR VQ covering DAC, CXB, CGP, ZYL, RJH, JSR, SPD & BZL).`
+          : `All ${result.domesticTotal} Bangladesh domestic flight schedules (BG, BS, 2A, VQ) are already synced and active in Flight Inventory.`,
+      );
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to sync Bangladesh domestic schedules.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleExportBookingsCsv = () => {
     const header = [
       'BookingRef',
@@ -1531,6 +1561,31 @@ export function AdminDashboard() {
     }
   };
 
+  const handleSaveManualGateways = async (
+    nextGateways: ManualPaymentGateway[],
+    noticeMessage: string,
+  ) => {
+    setError('');
+    setNotice('');
+    setSaving(true);
+    const updatedDraft: BusinessSettings = {
+      ...settingsDraft,
+      manualPaymentGateways: nextGateways,
+    };
+    try {
+      await saveGlobalSettings(updatedDraft);
+      setSettingsDraft(updatedDraft);
+      await refreshSettings();
+      setNotice(noticeMessage);
+    } catch (err) {
+      setError(formatUserFacingError(err, 'Failed to save payment gateways.'));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const manualGatewaysCount = getEffectiveManualPaymentGateways(settingsDraft).length;
+
   const tabs: {
     id: AdminTab;
     label: string;
@@ -1570,6 +1625,14 @@ export function AdminDashboard() {
       idleBg: 'from-cyan-50 via-white to-emerald-50 border-cyan-200',
       activeGrad: 'from-cyan-700 via-teal-600 to-emerald-600 border-cyan-500',
       iconGrad: 'from-cyan-600 to-emerald-500',
+    },
+    {
+      id: 'gateways',
+      label: `Payment Gateways (${manualGatewaysCount})`,
+      icon: CreditCard,
+      idleBg: 'from-violet-50 via-white to-pink-50 border-violet-200',
+      activeGrad: 'from-indigo-700 via-violet-600 to-fuchsia-600 border-fuchsia-400',
+      iconGrad: 'from-violet-600 to-pink-600',
     },
     {
       id: 'flights',
@@ -1635,6 +1698,14 @@ export function AdminDashboard() {
       activeGrad: 'from-[#00026E] via-indigo-700 to-fuchsia-700 border-fuchsia-500',
       iconGrad: 'from-[#00026E] to-fuchsia-600',
     },
+    {
+      id: 'apk',
+      label: 'Android APK',
+      icon: Smartphone,
+      idleBg: 'from-emerald-50 via-cyan-50/60 to-indigo-50 border-emerald-200',
+      activeGrad: 'from-emerald-700 via-teal-600 to-indigo-700 border-emerald-400',
+      iconGrad: 'from-emerald-600 to-cyan-600',
+    },
   ];
 
   const maxTypeRev = Math.max(
@@ -1698,6 +1769,20 @@ export function AdminDashboard() {
                 {loading ? <InlineSpinner size="xs" tone="gold" /> : <RefreshCw className="h-3.5 w-3.5" />}
                 <span>{loading ? 'Syncing...' : 'Refresh'}</span>
               </button>
+              <a
+                href="/api/app/apk/download"
+                download="Maliha-Travels-MTI-v2.5.0.apk"
+                onClick={(e) => {
+                  if (tab !== 'apk') {
+                    e.preventDefault();
+                    setTab('apk');
+                  }
+                }}
+                className="mti-btn-colorful inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-teal-500 via-emerald-500 to-green-500 hover:brightness-110 border border-emerald-300/50 px-4 py-2.5 text-xs font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer shadow-md"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span>Android APK</span>
+              </a>
             </div>
           </div>
         </div>
@@ -1723,6 +1808,8 @@ export function AdminDashboard() {
                   whileHover={{ y: -2, scale: 1.01 }}
                   whileTap={{ scale: 0.98 }}
                   className={`group mti-btn-colorful mti-option-card w-full flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer ${
+                    idx >= 12 ? 'lg:col-span-2 justify-center' : ''
+                  } ${
                     active
                       ? `mti-cta-sheen bg-gradient-to-r ${t.activeGrad} text-white shadow-md ring-2 ring-[#FCCD03]/80`
                       : `bg-gradient-to-br ${t.idleBg} text-[#00026E] hover:shadow-md`
@@ -4036,6 +4123,15 @@ export function AdminDashboard() {
                   <Globe className="h-3.5 w-3.5" />
                   IATA Directory ({IATA_AIRLINES.length} Airlines · {airportCount.toLocaleString()} Airports)
                   {showIataExplorer ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleSyncBdDomesticFlights}
+                  className="mti-cta-sheen inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 px-3.5 py-2 text-xs font-extrabold text-white shadow-sm hover:brightness-110 disabled:opacity-60 cursor-pointer"
+                >
+                  <Plane className="h-3.5 w-3.5" />
+                  Sync BD Domestic Schedules
                 </button>
                 <button
                   type="button"
@@ -6777,6 +6873,24 @@ export function AdminDashboard() {
           </div>
         )}
 
+        {/* DEDICATED TAB: MANUAL PAYMENT GATEWAYS & BANK ACCOUNTS */}
+        {tab === 'gateways' && (
+          <div className="mti-panel-enter w-full">
+            <AdminPaymentGatewaysPanel
+              settings={settingsDraft}
+              saving={saving}
+              onSaveGateways={handleSaveManualGateways}
+            />
+          </div>
+        )}
+
+        {/* DEDICATED TAB: ANDROID KOTLIN APK DOWNLOAD CENTER */}
+        {tab === 'apk' && (
+          <div className="mti-panel-enter w-full">
+            <AdminApkPanel />
+          </div>
+        )}
+
         {/* TAB 9: SETTINGS, STOREFRONT CMS & IMMUTABLE AUDIT LOGS (Audit Logs at bottom, all other options full-width & larger) */}
         {tab === 'settings' && (
           <div className="mti-panel-enter space-y-6 w-full">
@@ -7262,17 +7376,27 @@ export function AdminDashboard() {
 
               {/* Payment Gateway & Checkout Methods Control */}
               <div className="mti-fare-list-bg rounded-2xl border border-blue-200/75 p-6 sm:p-7 space-y-4 shadow-xs">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2.5 text-[#00026E]">
                     <CreditCard className="h-5 w-5" />
                     <h2 className="text-base sm:text-lg font-extrabold">Payment Gateways &amp; Checkout Channels</h2>
                   </div>
-                  <span className="text-xs font-bold text-slate-500">
-                    {(settingsDraft.enabledPaymentMethods ?? DEFAULT_BUSINESS_SETTINGS.enabledPaymentMethods ?? []).length} / {PAYMENT_METHODS.length} Active
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-xs font-bold text-slate-500">
+                      {(settingsDraft.enabledPaymentMethods ?? DEFAULT_BUSINESS_SETTINGS.enabledPaymentMethods ?? []).length} / {PAYMENT_METHODS.length} Active
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTab('gateways')}
+                      className="mti-btn-colorful mti-cta-sheen rounded-xl px-3.5 py-1.5 text-xs font-extrabold text-[#00026E] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Add / Edit Bank Accounts ({manualGatewaysCount})
+                    </button>
+                  </div>
                 </div>
                 <p className="text-xs text-slate-500">
-                  Choose which live payment channels appear at MTI Checkout (bKash, Nagad, upay, Rocket, Tap, Cards, NPSB, Net Banking, EMI).
+                  Choose which live payment channels appear at MTI Checkout, or click <strong>Add / Edit Bank Accounts</strong> to manually add custom bank accounts, MFS wallets, and agent/user gateways.
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {PAYMENT_METHODS.map((pm) => {

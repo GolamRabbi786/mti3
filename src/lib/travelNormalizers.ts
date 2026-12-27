@@ -25,6 +25,17 @@ import {
   buildChannelFaresForFlight,
   deriveGdsChannelMeta,
 } from './apihiver.ts';
+import { BD_DOMESTIC_MANUAL_FLIGHTS } from './bdDomesticSchedules.ts';
+import {
+  classifyFlightCarrierPriority,
+  estimateShortHaulBaseFare,
+  getCountryRegionLabel,
+  getGlobalNetworkAirlines,
+  getHomeAndNearbyAirlines,
+  isEuMemberCountry,
+  pickCountryHub,
+  resolveAirportCountryCode,
+} from './countryFlightPriority.ts';
 
 function extractNumCoord(obj: Record<string, unknown>, keys: string[]): number | undefined {
   for (const k of keys) {
@@ -1273,12 +1284,21 @@ export function buildFallbackFlights(params: {
   returnDate?: string;
   tripType?: string;
   cabinClass: string;
+  originCountryCode?: string;
+  destCountryCode?: string;
+  excludeAirlineCodes?: string[];
+  onlyHomeAndNearby?: boolean;
+  minResults?: number;
 }): FlightResult[] {
   const o = (params.origin || 'DAC').toUpperCase().slice(0, 3);
   const d = (params.destination || 'CXB').toUpperCase().slice(0, 3);
   const isDomesticBd =
     ['DAC', 'CXB', 'CGP', 'ZYL', 'SPD', 'JSR', 'BZL', 'RJH'].includes(o) &&
     ['DAC', 'CXB', 'CGP', 'ZYL', 'SPD', 'JSR', 'BZL', 'RJH'].includes(d);
+  const originCountryCode = resolveAirportCountryCode(o, params.originCountryCode || (isDomesticBd ? 'BD' : undefined));
+  const destCountryCode = resolveAirportCountryCode(d, params.destCountryCode || (isDomesticBd ? 'BD' : undefined));
+  const isDomesticAny = isDomesticBd || Boolean(originCountryCode && destCountryCode && originCountryCode === destCountryCode);
+  const excludedCodes = new Set((params.excludeAirlineCodes ?? []).map((c) => c.trim().toUpperCase()));
 
   const isRoundWay = params.tripType === 'roundway' || Boolean(params.returnDate && params.returnDate.trim());
   const effectiveReturnDate = isRoundWay
@@ -1295,6 +1315,10 @@ export function buildFallbackFlights(params: {
   const originAirport = originMeta?.name ?? `${o} International Airport`;
   const destCity = destMeta?.city ?? d;
   const destAirport = destMeta?.name ?? `${d} International Airport`;
+
+  const routeDistance = resolveFlightSegmentDistance({ origin: o, destination: d });
+  const estDirectMins = Math.max(45, Math.round(30 + (routeDistance.distanceKm || 500) / 12.2));
+  const estBaseUsd = estimateShortHaulBaseFare(routeDistance.distanceKm || 500, isDomesticAny);
 
   interface FallbackRouteTemplate {
     airline: string;
@@ -1344,7 +1368,200 @@ export function buildFallbackFlights(params: {
     { airline: 'Air India', code: 'AI', num: 'AI-231', retNum: 'AI-232', aircraft: 'Boeing 787-8 Dreamliner', dep: '07:20', retDep: '14:45', hubs: [aiHub1, aiHub2], legMins: [65, 145, 480], layovers: [105, 130], base: 382, refundable: false, seatsLeft: 10, baggageCheckedKg: 25, baggagePieces: 2 },
   ];
 
-  const baseList = isDomesticBd ? domesticAirlines : intlAirlines;
+  // Build dynamic country-aware schedules for any non-BD domestic route or any international route
+  const buildCountryAwareTemplates = (): FallbackRouteTemplate[] => {
+    const { homeAirlines, nearbyAirlines } = getHomeAndNearbyAirlines(originCountryCode, destCountryCode);
+    const regionLabel =
+      isEuMemberCountry(originCountryCode) || isEuMemberCountry(destCountryCode)
+        ? 'European Union'
+        : getCountryRegionLabel(originCountryCode || destCountryCode);
+    const depSlots = [
+      '05:45', '06:25', '07:10', '07:55', '08:30', '09:15', '10:05', '10:50',
+      '11:35', '12:20', '13:15', '14:00', '14:50', '15:40', '16:25', '17:10',
+      '17:55', '18:45', '19:30', '20:15', '21:05', '21:55', '22:40', '23:20',
+    ];
+    const retSlots = [
+      '06:30', '07:20', '08:15', '09:10', '10:00', '10:45', '11:25', '12:15',
+      '13:05', '13:45', '14:35', '15:20', '16:05', '16:55', '17:40', '18:20',
+      '19:05', '19:50', '20:30', '21:15', '22:00', '22:45', '23:15', '05:55',
+    ];
+    const narrowbodies = ['Airbus A320neo', 'Airbus A321neo', 'Boeing 737-800', 'Airbus A319', 'Embraer E195', 'Boeing 737 MAX 8', 'Airbus A220-300'];
+    const widebodies = ['Airbus A350-900', 'Boeing 787-9 Dreamliner', 'Boeing 777-300ER', 'Airbus A330-300', 'Airbus A350-1000', 'Boeing 787-10'];
+    const isLongHaul = (routeDistance.distanceKm || 0) >= 3200;
+    const fleet = isLongHaul ? widebodies : narrowbodies;
+    const desiredTotal = params.minResults ? Math.max(8, Math.min(40, params.minResults)) : 26;
+
+    const templates: FallbackRouteTemplate[] = [];
+    const seenFlightNums = new Set<string>();
+    const usedGlobalCodes = new Set<string>();
+
+    const makeRow = (
+      airlineName: string,
+      code: string,
+      idx: number,
+      priceFactor: number,
+      withStop: boolean,
+      hubCountryCode?: string,
+      twoStopHubs?: string[],
+    ): FallbackRouteTemplate => {
+      const fNumBase = 100 + ((code.charCodeAt(0) * 17 + (code.charCodeAt(1) || 65) * 11 + idx * 41) % 790);
+      let num = `${code}-${fNumBase}`;
+      let bump = 2;
+      while (seenFlightNums.has(num)) {
+        num = `${code}-${fNumBase + bump}`;
+        bump += 2;
+      }
+      seenFlightNums.add(num);
+      const retNum = `${code}-${Number(num.split('-')[1] || fNumBase) + 1}`;
+
+      if (twoStopHubs && twoStopHubs.length === 2) {
+        const leg1 = Math.max(55, Math.round(estDirectMins * 0.36));
+        const leg2 = Math.max(50, Math.round(estDirectMins * 0.32));
+        const leg3 = Math.max(55, Math.round(estDirectMins * 0.44));
+        return {
+          airline: airlineName,
+          code,
+          num,
+          retNum,
+          aircraft: fleet[idx % fleet.length],
+          dep: depSlots[idx % depSlots.length],
+          retDep: retSlots[idx % retSlots.length],
+          hubs: twoStopHubs,
+          legMins: [leg1, leg2, leg3],
+          layovers: [80 + (idx % 3) * 15, 95 + (idx % 2) * 25],
+          base: Math.max(isDomesticAny ? 36 : 54, Math.round(estBaseUsd * priceFactor)),
+          refundable: idx % 3 !== 2,
+          seatsLeft: 5 + ((idx * 3) % 15),
+          baggageCheckedKg: isDomesticAny ? 23 : isLongHaul ? 30 : 23,
+          baggagePieces: isLongHaul ? 2 : 1,
+        };
+      }
+
+      const hub = withStop ? pickCountryHub(hubCountryCode || originCountryCode, o, d) : '';
+      const leg1Mins = withStop ? Math.max(40, Math.round(estDirectMins * 0.58)) : estDirectMins;
+      const leg2Mins = withStop ? Math.max(40, Math.round(estDirectMins * 0.56)) : 0;
+      return {
+        airline: airlineName,
+        code,
+        num,
+        retNum,
+        aircraft: fleet[idx % fleet.length],
+        dep: depSlots[idx % depSlots.length],
+        retDep: retSlots[idx % retSlots.length],
+        hubs: withStop && hub ? [hub] : [],
+        legMins: withStop && hub ? [leg1Mins, leg2Mins] : [estDirectMins],
+        layovers: withStop && hub ? [55 + (idx % 4) * 20] : [],
+        base: Math.max(isDomesticAny ? 36 : 48, Math.round(estBaseUsd * priceFactor)),
+        refundable: idx % 3 !== 2,
+        seatsLeft: 4 + ((idx * 3) % 16),
+        baggageCheckedKg: isDomesticAny ? 23 : isLongHaul ? 30 : 23,
+        baggagePieces: isLongHaul ? 2 : 1,
+      };
+    };
+
+    const usableHome = homeAirlines.filter((al) => !excludedCodes.has(al.code.toUpperCase()));
+    const usableNearby = nearbyAirlines.filter((al) => !excludedCodes.has(al.code.toUpperCase()));
+
+    // 1. Home-country airlines FIRST (multiple time banks: morning, midday, evening)
+    if (usableHome.length > 0) {
+      const targetHomeCount = params.onlyHomeAndNearby
+        ? Math.min(isDomesticAny ? 8 : 6, Math.max(usableHome.length, isDomesticAny ? 6 : 4))
+        : isDomesticAny
+          ? Math.min(10, Math.max(6, usableHome.length))
+          : Math.min(7, Math.max(4, usableHome.length));
+      for (let i = 0; i < targetHomeCount; i++) {
+        const al = usableHome[i % usableHome.length];
+        const code = al.code.toUpperCase();
+        usedGlobalCodes.add(code);
+        const isRepeatFreq = i >= usableHome.length;
+        const withStop = isDomesticAny && i >= Math.max(4, usableHome.length - 1) && i % 3 === 2 && (routeDistance.distanceKm || 0) >= 350;
+        const priceFactor = withStop ? 0.93 : isRepeatFreq ? 1.07 + (i % 4) * 0.04 : 0.95 + (i % 5) * 0.04;
+        templates.push(
+          makeRow(al.name, code, templates.length, priceFactor, withStop, al.countryCode),
+        );
+      }
+    }
+
+    // 2. Nearby neighboring-country & EU/regional airlines NEXT — strongly prioritize DIRECT non-stop flights
+    const targetNearbyCount = Math.min(
+      params.onlyHomeAndNearby ? 10 : isDomesticAny ? 10 : 12,
+      usableNearby.length,
+    );
+    const allowDirectNearby = (routeDistance.distanceKm || 0) <= 5200;
+    for (let i = 0; i < targetNearbyCount; i++) {
+      const al = usableNearby[i];
+      const code = al.code.toUpperCase();
+      usedGlobalCodes.add(code);
+      // Put direct non-stop flights FIRST for nearby airlines (70-80% direct across short & medium-haul corridors worldwide)
+      const withStop = allowDirectNearby ? (i >= 2 && i % 4 === 3) : (i % 3 !== 0);
+      const priceFactor = withStop ? 0.99 + (i % 5) * 0.04 : 1.0 + (i % 6) * 0.04;
+      templates.push(
+        makeRow(al.name, code, templates.length, priceFactor, withStop, al.countryCode),
+      );
+    }
+
+    // 3. International network airlines & long-haul 2-stop budget connectors to hit 24-32+ rich results
+    if (!params.onlyHomeAndNearby) {
+      if (!isDomesticAny && isLongHaul && !templates.some((t) => t.hubs.length === 2)) {
+        const twoStopFallback = intlAirlines.find(
+          (f) => f.hubs.length === 2 && !excludedCodes.has(f.code.toUpperCase()) && !usedGlobalCodes.has(f.code.toUpperCase()),
+        );
+        if (twoStopFallback) {
+          usedGlobalCodes.add(twoStopFallback.code.toUpperCase());
+          templates.push({
+            ...twoStopFallback,
+            base: Math.max(85, Math.round(estBaseUsd * 0.92)),
+          });
+        }
+      }
+
+      const globalExclude = new Set<string>([...excludedCodes, ...usedGlobalCodes]);
+      const globalPool = getGlobalNetworkAirlines(regionLabel, globalExclude, Math.max(8, desiredTotal - templates.length + 4));
+      let gIdx = 0;
+      while (templates.length < desiredTotal && gIdx < globalPool.length) {
+        const al = globalPool[gIdx];
+        gIdx += 1;
+        const code = al.code.toUpperCase();
+        if (usedGlobalCodes.has(code) || excludedCodes.has(code)) continue;
+        usedGlobalCodes.add(code);
+        const makeTwoStop = !isDomesticAny && isLongHaul && gIdx % 5 === 0;
+        const twoHubs = makeTwoStop
+          ? (() => {
+              const h1 = pickCountryHub(al.countryCode || originCountryCode, o, d);
+              const h2 = pickSafeHub(['IST', 'DOH', 'DXB', 'FRA', 'LHR', 'SIN'], o, d, [h1]);
+              return [h1, h2];
+            })()
+          : undefined;
+        // Include direct international flights on short/medium-haul and select long-haul trunk carriers
+        const withStopGlobal = makeTwoStop ? true : (routeDistance.distanceKm || 0) <= 3500 ? (gIdx % 3 === 2) : (gIdx % 2 === 1);
+        const priceFactor = 1.07 + (gIdx % 7) * 0.045;
+        templates.push(
+          makeRow(al.name, code, templates.length, priceFactor, withStopGlobal, al.countryCode, twoHubs),
+        );
+      }
+
+      // If still below desiredTotal (e.g. very small carrier set), add extra departure-bank frequencies from home/nearby
+      const extraBank = [...usableHome, ...usableNearby];
+      let eIdx = 0;
+      while (templates.length < desiredTotal && extraBank.length > 0 && eIdx < 16) {
+        const al = extraBank[eIdx % extraBank.length];
+        eIdx += 1;
+        const code = al.code.toUpperCase();
+        const withStop = eIdx % 3 === 0 && (routeDistance.distanceKm || 0) >= 260;
+        templates.push(
+          makeRow(al.name, code, templates.length, 1.08 + (eIdx % 5) * 0.04, withStop, al.countryCode),
+        );
+      }
+    }
+
+    return templates;
+  };
+
+  const baseList = isDomesticBd
+    ? domesticAirlines
+    : originCountryCode
+      ? buildCountryAwareTemplates()
+      : intlAirlines;
   const upperCabin = (params.cabinClass || 'ECO').toUpperCase();
   const list = (() => {
     if (isDomesticBd) {
@@ -1395,7 +1612,7 @@ export function buildFallbackFlights(params: {
       checked: `${checkedKg}kg (${checkedPieces} ${checkedPieces > 1 ? 'Pcs' : 'Pc'})`,
       checkedPieces,
       checkedWeightKg: checkedKg,
-      sourceLabel: isDomesticBd ? 'Domestic Carrier Baggage Rule' : 'Live Carrier Baggage Feed',
+      sourceLabel: isDomesticAny ? 'Domestic Carrier Baggage Rule' : 'Live Carrier Baggage Feed',
     };
 
     const outBuilt = buildMultiHopSegments({
@@ -1507,11 +1724,33 @@ export function buildFallbackFlights(params: {
     const effectiveBookingRbd = lowestGds?.rbd ?? cabinMeta.rbd;
     const retLegDetail = lowestGds?.legBreakdown?.[1];
 
+    const priorityInfo = classifyFlightCarrierPriority(
+      {
+        airlineCode: row.code,
+        origin: o,
+        destination: d,
+        routeOriginCountryCode: originCountryCode,
+        routeDestCountryCode: destCountryCode,
+      },
+      originCountryCode,
+      destCountryCode,
+    );
+
     return {
       id: `ref_flt_${o}_${d}_${isRoundWay ? 'rt' : 'ow'}_${idx}`,
-      flightScope: isDomesticBd ? 'domestic' : 'international',
+      flightScope: isDomesticAny ? 'domestic' : 'international',
       tripType: isRoundWay ? 'roundway' : 'oneway',
       returnDate: effectiveReturnDate,
+      carrierPriority: priorityInfo.carrierPriority,
+      carrierCountryCode: priorityInfo.carrierCountryCode || undefined,
+      carrierCountry: priorityInfo.carrierCountry || undefined,
+      carrierRegion: priorityInfo.carrierRegion || undefined,
+      isEuCarrier: priorityInfo.isEuCarrier,
+      routeRegionLabel: priorityInfo.routeRegionLabel,
+      routeOriginCountryCode: priorityInfo.routeOriginCountryCode || undefined,
+      routeDestCountryCode: priorityInfo.routeDestCountryCode || undefined,
+      isNearbyCountryFlight: priorityInfo.isNearbyCountryFlight,
+      nearbyCountryLabel: priorityInfo.nearbyCountryLabel,
       airline: row.airline,
       airlineCode: row.code,
       flightNumber: row.num,
@@ -1628,122 +1867,7 @@ export function buildFallbackFlights(params: {
 }
 
 export const STARTER_MANUAL_FLIGHTS: ManualFlight[] = [
-  {
-    id: 'mf_bs_153_daccxb',
-    flightScope: 'domestic',
-    airline: 'US-Bangla Airlines',
-    airlineCode: 'BS',
-    flightNumber: 'BS-153',
-    aircraft: 'Boeing 737-800',
-    origin: 'DAC',
-    originCity: 'Dhaka',
-    originAirport: 'Hazrat Shahjalal International Airport',
-    destination: 'CXB',
-    destinationCity: "Cox's Bazar",
-    destinationAirport: "Cox's Bazar Airport",
-    departureTime: '08:30',
-    arrivalTime: '09:35',
-    durationMinutes: 65,
-    stops: 0,
-    cabinClass: 'ECO',
-    basePrice: 39,
-    taxAmount: 9.75,
-    currency: 'USD',
-    refundable: true,
-    baggageAllowance: '20kg Checked + 7kg Cabin',
-    availableSeats: 42,
-    active: true,
-    createdBy: 'system',
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'mf_bg_435_daccxb',
-    flightScope: 'domestic',
-    airline: 'Biman Bangladesh Airlines',
-    airlineCode: 'BG',
-    flightNumber: 'BG-435',
-    aircraft: 'Dash 8-400',
-    origin: 'DAC',
-    originCity: 'Dhaka',
-    originAirport: 'Hazrat Shahjalal International Airport',
-    destination: 'CXB',
-    destinationCity: "Cox's Bazar",
-    destinationAirport: "Cox's Bazar Airport",
-    departureTime: '11:15',
-    arrivalTime: '12:20',
-    durationMinutes: 65,
-    stops: 0,
-    cabinClass: 'ECO',
-    basePrice: 41,
-    taxAmount: 10.25,
-    currency: 'USD',
-    refundable: true,
-    baggageAllowance: '20kg Checked + 7kg Cabin',
-    availableSeats: 28,
-    active: true,
-    createdBy: 'system',
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'mf_vq_911_daccgp',
-    flightScope: 'domestic',
-    airline: 'NOVOAIR',
-    airlineCode: 'VQ',
-    flightNumber: 'VQ-911',
-    aircraft: 'ATR 72-500',
-    origin: 'DAC',
-    originCity: 'Dhaka',
-    originAirport: 'Hazrat Shahjalal International Airport',
-    destination: 'CGP',
-    destinationCity: 'Chattogram',
-    destinationAirport: 'Shah Amanat International Airport',
-    departureTime: '10:00',
-    arrivalTime: '10:55',
-    durationMinutes: 55,
-    stops: 0,
-    cabinClass: 'ECO',
-    basePrice: 36,
-    taxAmount: 9.0,
-    currency: 'USD',
-    refundable: true,
-    baggageAllowance: '20kg Checked + 7kg Cabin',
-    availableSeats: 34,
-    active: true,
-    createdBy: 'system',
-    createdAt: '',
-    updatedAt: '',
-  },
-  {
-    id: 'mf_2a_401_daczyl',
-    flightScope: 'domestic',
-    airline: 'Air Astra',
-    airlineCode: '2A',
-    flightNumber: '2A-401',
-    aircraft: 'ATR 72-600',
-    origin: 'DAC',
-    originCity: 'Dhaka',
-    originAirport: 'Hazrat Shahjalal International Airport',
-    destination: 'ZYL',
-    destinationCity: 'Sylhet',
-    destinationAirport: 'Osmani International Airport',
-    departureTime: '14:15',
-    arrivalTime: '15:05',
-    durationMinutes: 50,
-    stops: 0,
-    cabinClass: 'ECO',
-    basePrice: 35,
-    taxAmount: 8.75,
-    currency: 'USD',
-    refundable: true,
-    baggageAllowance: '20kg Checked + 7kg Cabin',
-    availableSeats: 30,
-    active: true,
-    createdBy: 'system',
-    createdAt: '',
-    updatedAt: '',
-  },
+  ...BD_DOMESTIC_MANUAL_FLIGHTS,
   {
     id: 'mf_ek_585_dacdxb',
     flightScope: 'international',

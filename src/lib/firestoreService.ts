@@ -30,6 +30,7 @@ import {
   filterBookingsForAccount,
   filterWalletTransactionsForAccount,
   formatCombinedPassengerTickets,
+  getEffectiveManualPaymentGateways,
   isSyntheticGuestOrDeskUserId,
   sanitizeBookingCreatePayload,
   sanitizeBookingPassengers,
@@ -38,6 +39,7 @@ import {
   sanitizeGlobalSettingsPayload,
   sanitizeInquiryCreatePayload,
   sanitizeManualFlightPayload,
+  sanitizeManualPaymentGateways,
   sanitizePackagePayload,
   sanitizePaymentSlipDataUrl,
   sanitizePromotionPayload,
@@ -155,6 +157,7 @@ import {
   saveServerStaffInvite,
   saveServerTraveler,
   saveServerVisaCountry,
+  seedServerDomesticFlights,
   seedServerStarterCatalog,
   submitServerDeposit,
   updateServerAdminUserRole,
@@ -593,10 +596,26 @@ export async function fetchGlobalSettings(): Promise<BusinessSettings> {
   ]);
 
   const serverSettings = serverBootstrap?.settings ?? null;
+  const resolvedServerManualGateways = serverSettings && Array.isArray(serverSettings.manualPaymentGateways)
+    ? sanitizeManualPaymentGateways(serverSettings.manualPaymentGateways)
+    : readLocalManualGateways();
+
+  if (serverSettings && Array.isArray(serverSettings.manualPaymentGateways)) {
+    writeLocalManualGateways(resolvedServerManualGateways);
+  }
 
   try {
     if (!fsSnapResult || !fsSnapResult.exists()) {
-      return serverSettings ?? DEFAULT_BUSINESS_SETTINGS;
+      if (serverSettings) {
+        return {
+          ...serverSettings,
+          manualPaymentGateways: resolvedServerManualGateways,
+        };
+      }
+      return {
+        ...DEFAULT_BUSINESS_SETTINGS,
+        manualPaymentGateways: resolvedServerManualGateways,
+      };
     }
     const d = fsSnapResult.data();
     const rawCompany = String(d.companyName ?? '');
@@ -653,6 +672,9 @@ export async function fetchGlobalSettings(): Promise<BusinessSettings> {
       paymentGatewayNote: d.paymentGatewayNote
         ? String(d.paymentGatewayNote)
         : DEFAULT_BUSINESS_SETTINGS.paymentGatewayNote,
+      manualPaymentGateways: Array.isArray(d.manualPaymentGateways)
+        ? sanitizeManualPaymentGateways(d.manualPaymentGateways)
+        : resolvedServerManualGateways,
       defaultCurrency: String(d.defaultCurrency ?? 'BDT'),
       exchangeRateBdt: Number(d.exchangeRateBdt ?? 120),
       flightMarkupPercent: Number(d.flightMarkupPercent ?? 4.5),
@@ -685,11 +707,19 @@ export async function fetchGlobalSettings(): Promise<BusinessSettings> {
       updatedAt: normalizeTimestamp(d.updatedAt),
     };
     if (serverSettings && tsMs(serverSettings.updatedAt) > tsMs(fsSettings.updatedAt)) {
-      return serverSettings;
+      return {
+        ...serverSettings,
+        manualPaymentGateways: resolvedServerManualGateways,
+      };
     }
     return fsSettings;
   } catch (error) {
-    if (serverSettings) return serverSettings;
+    if (serverSettings) {
+      return {
+        ...serverSettings,
+        manualPaymentGateways: resolvedServerManualGateways,
+      };
+    }
     handleFirestoreError(error, OperationType.GET, path);
   }
 }
@@ -747,11 +777,40 @@ function writeLocalFlightEngineCfg(cfg: {
   }
 }
 
+const MANUAL_PAYMENT_GATEWAYS_CFG_KEY = 'mti_manual_payment_gateways_cfg';
+
+function readLocalManualGateways(): NonNullable<BusinessSettings['manualPaymentGateways']> {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const raw = window.localStorage.getItem(MANUAL_PAYMENT_GATEWAYS_CFG_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return sanitizeManualPaymentGateways(parsed);
+        }
+      }
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return getEffectiveManualPaymentGateways(DEFAULT_BUSINESS_SETTINGS);
+}
+
+function writeLocalManualGateways(gateways: NonNullable<BusinessSettings['manualPaymentGateways']>): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(MANUAL_PAYMENT_GATEWAYS_CFG_KEY, JSON.stringify(gateways));
+    }
+  } catch {
+    // ignore storage access issues
+  }
+}
+
 export async function saveGlobalSettings(settings: BusinessSettings): Promise<void> {
   const uid = getActiveClientUser()?.uid;
   if (!uid) throw new Error('Authentication required.');
   const path = 'settings/global';
-  const { corePayload, flightEngineCfg } = sanitizeGlobalSettingsPayload(settings, uid);
+  const { corePayload, flightEngineCfg, paymentGatewaysCfg } = sanitizeGlobalSettingsPayload(settings, uid);
   writeLocalFlightEngineCfg({
     enableMultiCityFlights: Boolean(flightEngineCfg.enableMultiCityFlights),
     multiCityMaxLegs: Number(flightEngineCfg.multiCityMaxLegs ?? 4),
@@ -759,8 +818,13 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
     gdsDefaultSortOrder:
       flightEngineCfg.gdsDefaultSortOrder === 'cabin_order' ? 'cabin_order' : 'lowest_first',
   });
+  writeLocalManualGateways(paymentGatewaysCfg.manualPaymentGateways);
+  const fullSettings: BusinessSettings = {
+    ...settings,
+    manualPaymentGateways: paymentGatewaysCfg.manualPaymentGateways,
+  };
   if (isUsingServerSession()) {
-    await saveServerSettings(settings);
+    await saveServerSettings(fullSettings);
     return;
   }
   const serverCore = {
@@ -772,6 +836,7 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
       await setDoc(doc(db, 'settings', 'global'), {
         ...serverCore,
         ...flightEngineCfg,
+        ...paymentGatewaysCfg,
       });
     } catch (innerErr) {
       const code = (innerErr as { code?: string })?.code ?? '';
@@ -788,10 +853,11 @@ export async function saveGlobalSettings(settings: BusinessSettings): Promise<vo
         ...DEFAULT_BUSINESS_SETTINGS,
         ...corePayload,
         ...flightEngineCfg,
+        ...paymentGatewaysCfg,
         updatedAt: new Date().toISOString(),
       },
     });
-    await writeAuditLog('UPDATE_SETTINGS', 'settings', 'global', 'Updated global branding, CMS, pricing, and system controls');
+    await writeAuditLog('UPDATE_SETTINGS', 'settings', 'global', 'Updated global branding, payment gateways, CMS, pricing, and system controls');
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -1223,7 +1289,7 @@ function mapManualFlightDoc(id: string, d: Record<string, unknown>): ManualFligh
 export async function fetchActiveManualFlights(): Promise<ManualFlight[]> {
   const path = 'manual_flights';
   const [fsSnap, serverBootstrap] = await Promise.all([
-    getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(100))).catch(() => null),
+    getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(300))).catch(() => null),
     fetchServerPublicBootstrap(),
   ]);
   const remoteList = fsSnap ? fsSnap.docs.map((d) => mapManualFlightDoc(d.id, d.data())) : [];
@@ -1231,7 +1297,7 @@ export async function fetchActiveManualFlights(): Promise<ManualFlight[]> {
   if (!fsSnap && serverBootstrap) return serverList;
   if (!fsSnap && !serverBootstrap) {
     try {
-      const retry = await getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(100)));
+      const retry = await getDocs(query(collection(db, 'manual_flights'), where('active', '==', true), limit(300)));
       return retry.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, path);
@@ -1244,7 +1310,7 @@ export async function fetchAllManualFlightsAdmin(): Promise<ManualFlight[]> {
   if (isUsingServerSession()) {
     const [snap, pubFs] = await Promise.all([
       fetchServerAdminSnapshot(),
-      getDocs(query(collection(db, 'manual_flights'), limit(200))).catch(() => null),
+      getDocs(query(collection(db, 'manual_flights'), limit(300))).catch(() => null),
     ]);
     const fsList = pubFs ? pubFs.docs.map((d) => mapManualFlightDoc(d.id, d.data())) : [];
     return mergeByIdPreferNewer(snap.manualFlights, fsList);
@@ -1252,7 +1318,7 @@ export async function fetchAllManualFlightsAdmin(): Promise<ManualFlight[]> {
   const path = 'manual_flights';
   try {
     const [fsSnap, serverSnap] = await Promise.all([
-      getDocs(query(collection(db, 'manual_flights'), orderBy('createdAt', 'desc'), limit(200))),
+      getDocs(query(collection(db, 'manual_flights'), orderBy('createdAt', 'desc'), limit(300))),
       fetchServerAdminSnapshot().catch(() => null),
     ]);
     const fsList = fsSnap.docs.map((d) => mapManualFlightDoc(d.id, d.data()));
@@ -1600,6 +1666,55 @@ export async function seedStarterCatalogAndSettings(): Promise<void> {
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'packages/starter_batch');
   }
+}
+
+export async function syncBdDomesticManualFlightsAdmin(): Promise<{
+  added: number;
+  total: number;
+  domesticTotal: number;
+}> {
+  const uid = getActiveClientUser()?.uid;
+  if (!uid) throw new Error('Authentication required.');
+  if (isUsingServerSession()) {
+    const res = await seedServerDomesticFlights();
+    return {
+      added: res.added,
+      total: res.total,
+      domesticTotal: res.domesticTotal,
+    };
+  }
+  const domesticList = STARTER_MANUAL_FLIGHTS.filter((f) => f.flightScope === 'domestic');
+  const existingSnap = await getDocs(query(collection(db, 'manual_flights'), limit(300)));
+  const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+  const missing = domesticList.filter((f) => !existingIds.has(f.id));
+  if (missing.length > 0) {
+    const batch = writeBatch(db);
+    for (const flight of missing) {
+      const clean = sanitizeManualFlightPayload(flight.id, flight, uid);
+      batch.set(doc(db, 'manual_flights', flight.id), {
+        ...clean,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'manual_flights/bd_domestic_batch');
+    }
+  }
+  void seedServerDomesticFlights().catch(() => undefined);
+  await writeAuditLog(
+    'SEED_DOMESTIC_FLIGHTS',
+    'manual_flight',
+    'bd_domestic_batch',
+    `Synced Bangladesh domestic schedules (+${missing.length} added, ${domesticList.length} domestic ready)`,
+  );
+  return {
+    added: missing.length,
+    total: existingIds.size + missing.length,
+    domesticTotal: domesticList.length,
+  };
 }
 
 // --- Bookings ---

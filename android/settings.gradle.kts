@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "MeridianOpsAndroid"
+rootProject.name = "MalihaTravelsMTI"
 include(":app")

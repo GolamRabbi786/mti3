@@ -66,17 +66,21 @@ export function getFlagImageUrl(countryCode: string): string {
 
 const LOCAL_SVG_AIRLINE_CODES = new Set(['2A']);
 
+const LOCAL_PNG_ONLY_AIRLINE_CODES = new Set(['3L', '7L', 'FD', 'PF', 'QP', 'QZ', 'VF', 'Z2']);
+
 export const LOCAL_AIRLINE_LOGO_CODES = new Set([
-  '2A', '3K', '6E', '7C', 'AA', 'AC', 'AF', 'AI', 'AK', 'AM', 'AT', 'AV', 'AY', 'AZ',
-  'B2', 'BA', 'BG', 'BI', 'BR', 'BS', 'BT', 'BX', 'CA', 'CI', 'CM', 'CX', 'CZ',
-  'DL', 'DY', 'EI', 'EK', 'ET', 'EY', 'FD', 'FI', 'FJ', 'FR', 'FY', 'FZ',
-  'G9', 'GA', 'GF', 'GK', 'HU', 'HX', 'HY', 'IB', 'ID', 'IX', 'J9', 'JL', 'JT', 'JU',
-  'KC', 'KE', 'KL', 'KQ', 'KU', 'LA', 'LH', 'LJ', 'LO', 'LX', 'LY',
-  'ME', 'MH', 'MM', 'MS', 'MU', 'NH', 'NZ', 'OD', 'OK', 'OS', 'OV', 'OZ',
-  'PA', 'PC', 'PG', 'PK', 'PR', 'PS', 'QF', 'QG', 'QR', 'RJ', 'RO',
-  'SA', 'SG', 'SK', 'SL', 'SN', 'SQ', 'SU', 'SV', 'TG', 'TK', 'TP', 'TR', 'TW',
-  'U2', 'UA', 'UK', 'UL', 'VA', 'VF', 'VJ', 'VN', 'VQ', 'VS', 'W6', 'WE', 'WS', 'WY',
-  'XQ', 'XY', 'Z2', 'ZE',
+  '2A', '3K', '3L', '3U', '4Y', '5J', '6E', '7C', '7L', 'AA', 'AC', 'AD', 'AF', 'AI',
+  'AK', 'AM', 'AT', 'AV', 'AY', 'AZ', 'B2', 'BA', 'BG', 'BI', 'BL', 'BR', 'BS', 'BT',
+  'BX', 'CA', 'CI', 'CM', 'CX', 'CZ', 'D7', 'DD', 'DE', 'DL', 'DR', 'DY', 'EI', 'EK',
+  'ER', 'ET', 'EW', 'EY', 'F3', 'FB', 'FD', 'FI', 'FJ', 'FM', 'FR', 'FY', 'FZ', 'G3',
+  'G9', 'GA', 'GF', 'GK', 'GP', 'GS', 'HO', 'HU', 'HX', 'HY', 'IB', 'ID', 'IX', 'J2',
+  'J9', 'JL', 'JT', 'JU', 'JX', 'K6', 'KB', 'KC', 'KE', 'KL', 'KQ', 'KR', 'KU', 'LA',
+  'LH', 'LJ', 'LO', 'LX', 'LY', 'ME', 'MF', 'MH', 'MM', 'MS', 'MU', 'NH', 'NP', 'NZ',
+  'OD', 'OK', 'OS', 'OV', 'OZ', 'PA', 'PC', 'PD', 'PF', 'PG', 'PK', 'PR', 'PS', 'QF',
+  'QG', 'QH', 'QP', 'QR', 'QZ', 'RJ', 'RO', 'RX', 'S7', 'SA', 'SC', 'SG', 'SK', 'SL',
+  'SM', 'SN', 'SQ', 'SU', 'SV', 'TA', 'TG', 'TK', 'TP', 'TR', 'TS', 'TW', 'U2', 'UA',
+  'UK', 'UL', 'UO', 'VA', 'VF', 'VJ', 'VN', 'VQ', 'VS', 'W2', 'W6', 'WE', 'WS', 'WY',
+  'XQ', 'XY', 'Z2', 'ZE', 'ZH',
 ]);
 
 export function hasLocalAirlineLogo(code: string): boolean {
@@ -84,13 +88,27 @@ export function hasLocalAirlineLogo(code: string): boolean {
   return LOCAL_AIRLINE_LOGO_CODES.has(clean);
 }
 
-export function getAirlineLogoPaths(code: string): { local: string; cdnPrimary: string; cdnSecondary: string } {
+export function hasLocalSvgAirlineLogo(code: string): boolean {
+  const clean = (code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return LOCAL_AIRLINE_LOGO_CODES.has(clean) && !LOCAL_PNG_ONLY_AIRLINE_CODES.has(clean);
+}
+
+export function getAirlineLogoPaths(code: string): {
+  local: string;
+  localSvg: string;
+  cdnPrimary: string;
+  cdnSecondary: string;
+} {
   const clean = (code || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const ext = LOCAL_SVG_AIRLINE_CODES.has(clean) ? 'svg' : 'png';
+  const isAirAstra = clean === '2A';
   return {
     local: `/assets/airlines/${clean}.${ext}`,
-    cdnPrimary: `https://pics.avs.io/240/240/${clean}.png`,
-    cdnSecondary: `https://images.kiwi.com/airlines/64x64/${clean}.png`,
+    localSvg: `/assets/airlines/${clean}.svg`,
+    cdnPrimary: isAirAstra
+      ? `/assets/airlines/2A.svg`
+      : `https://assets.duffel.com/img/airlines/for-light-background/full-color-logo/${clean}.svg`,
+    cdnSecondary: isAirAstra ? `/assets/airlines/2A.svg` : `https://pics.avs.io/400/400/${clean}.png`,
   };
 }
 
@@ -491,6 +509,25 @@ export const IATA_AIRLINES: IataAirline[] = [
   { code: 'VN', prefix3: '738', icao: 'HVN', name: 'Vietnam Airlines', country: 'Viet Nam', countryCode: 'VN', alliance: 'SkyTeam', iataMember: true },
   { code: 'P0', prefix3: '659', icao: 'PFZ', name: 'Proflight Zambia', country: 'Zambia', countryCode: 'ZM', alliance: 'Independent', iataMember: true },
   { code: 'FN', prefix3: '334', icao: 'FJW', name: 'Fastjet Zimbabwe', country: 'Zimbabwe', countryCode: 'ZW', alliance: 'Independent', iataMember: true },
+  { code: 'HV', prefix3: '979', icao: 'TRA', name: 'Transavia', country: 'Netherlands', countryCode: 'NL', alliance: 'Independent', iataMember: true },
+  { code: 'TO', prefix3: '978', icao: 'TVF', name: 'Transavia France', country: 'France', countryCode: 'FR', alliance: 'Independent', iataMember: true },
+  { code: 'LS', prefix3: '930', icao: 'EXS', name: 'Jet2.com', country: 'United Kingdom', countryCode: 'GB', alliance: 'Independent', iataMember: true },
+  { code: 'DY', prefix3: '328', icao: 'NOZ', name: 'Norwegian Air Shuttle', country: 'Norway', countryCode: 'NO', alliance: 'Independent', iataMember: true },
+  { code: 'ZB', prefix3: '747', icao: 'ABN', name: 'Air Albania', country: 'Albania', countryCode: 'AL', alliance: 'Independent', iataMember: true },
+  { code: '6A', prefix3: '942', icao: 'AMW', name: 'Armenia Airways', country: 'Armenia', countryCode: 'AM', alliance: 'Independent', iataMember: true },
+  { code: 'Q2', prefix3: '811', icao: 'DQA', name: 'Maldivian', country: 'Maldives', countryCode: 'MV', alliance: 'Independent', iataMember: true },
+  { code: 'UR', prefix3: '673', icao: 'UGD', name: 'Uganda Airlines', country: 'Uganda', countryCode: 'UG', alliance: 'Independent', iataMember: true },
+  { code: 'HF', prefix3: '310', icao: 'VRE', name: 'Air Côte d\'Ivoire', country: 'Côte d\'Ivoire', countryCode: 'CI', alliance: 'Independent', iataMember: true },
+  { code: 'NK', prefix3: '487', icao: 'NKS', name: 'Spirit Airlines', country: 'United States', countryCode: 'US', alliance: 'Independent', iataMember: true },
+  { code: 'VB', prefix3: '962', icao: 'VIV', name: 'Viva Aerobus', country: 'Mexico', countryCode: 'MX', alliance: 'Independent', iataMember: true },
+  { code: 'JQ', prefix3: '041', icao: 'JST', name: 'Jetstar Airways', country: 'Australia', countryCode: 'AU', alliance: 'Independent', iataMember: true },
+  { code: 'RA', prefix3: '285', icao: 'RNA', name: 'Nepal Airlines', country: 'Nepal', countryCode: 'NP', alliance: 'Independent', iataMember: true },
+  { code: 'ER', prefix3: '991', icao: 'SEP', name: 'SereneAir', country: 'Pakistan', countryCode: 'PK', alliance: 'Independent', iataMember: false },
+  { code: 'IA', prefix3: '073', icao: 'IAW', name: 'Iraqi Airways', country: 'Iraq', countryCode: 'IQ', alliance: 'Independent', iataMember: true },
+  { code: '3K', prefix3: '126', icao: 'JSA', name: 'Jetstar Asia', country: 'Singapore', countryCode: 'SG', alliance: 'Independent', iataMember: true },
+  { code: 'Z2', prefix3: '856', icao: 'EZD', name: 'Philippines AirAsia', country: 'Philippines', countryCode: 'PH', alliance: 'Independent', iataMember: false },
+  { code: 'MM', prefix3: '266', icao: 'APJ', name: 'Peach Aviation', country: 'Japan', countryCode: 'JP', alliance: 'Independent', iataMember: false },
+  { code: 'PS', prefix3: '566', icao: 'AUI', name: 'Ukraine International Airlines', country: 'Ukraine', countryCode: 'UA', alliance: 'Independent', iataMember: true },
 ];
 
 // Global Airport Directory covering 100% of IATA Member Countries & Territories
@@ -590,8 +627,21 @@ export const IATA_AIRPORTS: IataAirportEntry[] = [
   { code: 'SAW', name: 'Sabiha Gokcen International Airport', city: 'Istanbul', country: 'Türkiye', countryCode: 'TR', region: 'Europe', airlines: ['TK', 'VF', 'B5', 'XC', 'FH', 'MB', '4M', 'PC', '2S', 'XQ', 'TI*', 'GO*', 'FZ', 'G9', 'J9', 'XY', 'QR', 'EK'] },
   { code: 'AYT', name: 'Antalya Airport', city: 'Antalya', country: 'Türkiye', countryCode: 'TR', region: 'Europe', airlines: ['TK', 'VF', 'B5', 'XC', 'FH', 'MB', '4M', 'PC', '2S', 'XQ', 'TI*', 'GO*', 'LH', 'BA', 'OS', 'LX', 'FZ', 'QR'] },
   { code: 'CDG', name: 'Paris Charles de Gaulle Airport', city: 'Paris', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'GP', '5O', 'UU', 'XK', '8R', 'CE', 'SS', 'BF', 'B0', 'EK', 'QR', 'EY', 'SV', 'SQ', 'TG', 'CX', 'JL', 'NH', 'KE', 'TK', 'LH', 'BA', 'KL', 'AA', 'DL', 'UA', 'AC', 'AI'] },
-  { code: 'FRA', name: 'Frankfurt Airport', city: 'Frankfurt', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'DE', '4Y', 'QY', 'EW', 'ZQ', 'HR*', 'VL', 'CL', 'X3', 'SQ', 'TG', 'CX', 'JL', 'NH', 'KE', 'OZ', 'EK', 'QR', 'EY', 'SV', 'TK', 'BA', 'AF', 'KL', 'UA', 'AC', 'AA', 'DL', 'AI'] },
-  { code: 'MUC', name: 'Munich Airport', city: 'Munich', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'DE', '4Y', 'QY', 'EW', 'ZQ', 'HR*', 'VL', 'CL', 'X3', 'SQ', 'TG', 'NH', 'EK', 'QR', 'EY', 'TK', 'BA', 'AF', 'KL', 'UA', 'AC', 'DL'] },
+  { code: 'FRA', name: 'Frankfurt Airport', city: 'Frankfurt', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'DE', '4Y', 'EW', 'ZQ', 'VL', 'CL', 'X3', 'SQ', 'TG', 'CX', 'JL', 'NH', 'KE', 'OZ', 'EK', 'QR', 'EY', 'SV', 'TK', 'BA', 'AF', 'KL', 'UA', 'AC', 'AA', 'DL', 'AI', 'LX', 'OS', 'LO', 'SK'] },
+  { code: 'MUC', name: 'Munich Airport', city: 'Munich', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'DE', '4Y', 'EW', 'ZQ', 'VL', 'CL', 'X3', 'SQ', 'TG', 'NH', 'EK', 'QR', 'EY', 'TK', 'BA', 'AF', 'KL', 'UA', 'AC', 'DL', 'LX', 'OS', 'LO', 'SK'] },
+  { code: 'BER', name: 'Berlin Brandenburg Airport', city: 'Berlin', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', '4Y', 'VL', 'CL', 'LX', 'OS', 'KL', 'AF', 'BA', 'SK', 'LO', 'AZ', 'TK', 'QR'] },
+  { code: 'HAM', name: 'Hamburg Airport', city: 'Hamburg', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', '4Y', 'CL', 'LX', 'OS', 'KL', 'AF', 'BA', 'SK', 'LO', 'TK'] },
+  { code: 'DUS', name: 'Düsseldorf Airport', city: 'Düsseldorf', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', '4Y', 'CL', 'LX', 'OS', 'KL', 'AF', 'BA', 'SK', 'LO', 'TK', 'EK', 'QR'] },
+  { code: 'CGN', name: 'Cologne Bonn Airport', city: 'Cologne', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['EW', 'LH', 'X3', 'DE', 'CL', 'OS', 'LX', 'KL', 'BA', 'TK', 'PC'] },
+  { code: 'STR', name: 'Stuttgart Airport', city: 'Stuttgart', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['EW', 'LH', 'DE', 'X3', '4Y', 'CL', 'LX', 'OS', 'KL', 'AF', 'BA', 'SK', 'TK'] },
+  { code: 'NUE', name: 'Nuremberg Airport', city: 'Nuremberg', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', 'CL', 'KL', 'AF', 'OS', 'LX', 'TK'] },
+  { code: 'HAJ', name: 'Hannover Airport', city: 'Hannover', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', 'CL', 'KL', 'AF', 'OS', 'LX', 'BA', 'SK', 'TK'] },
+  { code: 'BRE', name: 'Bremen Airport', city: 'Bremen', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'CL', 'KL', 'LX', 'OS', 'TK'] },
+  { code: 'LEJ', name: 'Leipzig/Halle Airport', city: 'Leipzig', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', 'CL', 'OS', 'LX', 'TK'] },
+  { code: 'DRS', name: 'Dresden Airport', city: 'Dresden', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'CL', 'LX', 'OS', 'KL'] },
+  { code: 'DTM', name: 'Dortmund Airport', city: 'Dortmund', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['EW', 'LH', 'DE', 'X3', 'CL', 'W6', 'FR', 'OS', 'LX'] },
+  { code: 'FMO', name: 'Münster Osnabrück Airport', city: 'Münster', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['LH', 'EW', 'DE', 'X3', 'CL', 'OS', 'TK'] },
+  { code: 'FKB', name: 'Karlsruhe/Baden-Baden Airport', city: 'Karlsruhe', country: 'Germany', countryCode: 'DE', region: 'Europe', airlines: ['EW', 'LH', 'X3', 'DE', 'FR', 'OS'] },
   { code: 'AMS', name: 'Amsterdam Airport Schiphol', city: 'Amsterdam', country: 'Netherlands', countryCode: 'NL', region: 'Europe', airlines: ['KL', 'MP', 'EK', 'QR', 'EY', 'SQ', 'CX', 'KE', 'TK', 'BA', 'LH', 'AF', 'DL', 'UA', 'AC', 'AI'] },
   { code: 'FCO', name: 'Leonardo da Vinci–Fiumicino Airport', city: 'Rome', country: 'Italy', countryCode: 'IT', region: 'Europe', airlines: ['XZ', 'EN', 'AZ', 'NO', 'M4', 'BG', 'EK', 'QR', 'EY', 'SV', 'SQ', 'TG', 'TK', 'BA', 'LH', 'AF', 'KL', 'IB', 'AA', 'DL', 'UA', 'AC'] },
   { code: 'MXP', name: 'Milan Malpensa Airport', city: 'Milan', country: 'Italy', countryCode: 'IT', region: 'Europe', airlines: ['XZ', 'EN', 'AZ', 'NO', 'M4', 'EK', 'QR', 'EY', 'SV', 'SQ', 'TK', 'BA', 'LH', 'AF', 'KL', 'AA', 'DL', 'UA'] },
@@ -629,6 +679,36 @@ export const IATA_AIRPORTS: IataAirportEntry[] = [
   { code: 'SVO', name: 'Sheremetyevo International Airport', city: 'Moscow', country: 'Russia', countryCode: 'RU', region: 'Europe', airlines: ['SU', 'EO', 'Y7', 'N4', 'FV', '7R', 'S7', '5N', 'UT', 'U6', 'TK', 'EK', 'QR', 'CA', 'MU', 'CZ'] },
   { code: 'BEG', name: 'Belgrade Nikola Tesla Airport', city: 'Belgrade', country: 'Serbia', countryCode: 'RS', region: 'Europe', airlines: ['JU', 'LH', 'AF', 'KL', 'TK', 'QR', 'FZ'] },
   { code: 'KBP', name: 'Boryspil International Airport', city: 'Kyiv', country: 'Ukraine', countryCode: 'UA', region: 'Europe', airlines: ['PQ', 'LH', 'AF', 'KL', 'TK', 'LO'] },
+  // Expanded EU-27 & Europe Airports
+  { code: 'TLL', name: 'Lennart Meri Tallinn Airport', city: 'Tallinn', country: 'Estonia', countryCode: 'EE', region: 'Europe', airlines: ['BT', 'AY', 'LH', 'LO', 'SK', 'FR', 'W6', 'TK'] },
+  { code: 'BTS', name: 'M. R. Štefánik Airport', city: 'Bratislava', country: 'Slovakia', countryCode: 'SK', region: 'Europe', airlines: ['QS', 'FR', 'W6', 'OS', 'LH', 'LO'] },
+  { code: 'LJU', name: 'Ljubljana Jože Pučnik Airport', city: 'Ljubljana', country: 'Slovenia', countryCode: 'SI', region: 'Europe', airlines: ['LH', 'OS', 'LX', 'AF', 'OU', 'JU', 'TK', 'LO', 'KL'] },
+  { code: 'TIA', name: 'Tirana International Airport', city: 'Tirana', country: 'Albania', countryCode: 'AL', region: 'Europe', airlines: ['ZB', 'W6', 'FR', 'LH', 'OS', 'AZ', 'A3', 'TK', 'JU'] },
+  { code: 'SJJ', name: 'Sarajevo International Airport', city: 'Sarajevo', country: 'Bosnia and Herzegovina', countryCode: 'BA', region: 'Europe', airlines: ['OS', 'LH', 'OU', 'JU', 'TK', 'PC', 'FZ', 'W6'] },
+  { code: 'SKP', name: 'Skopje International Airport', city: 'Skopje', country: 'North Macedonia', countryCode: 'MK', region: 'Europe', airlines: ['W6', 'OS', 'LH', 'OU', 'JU', 'TK', 'PC', 'A3'] },
+  { code: 'EVN', name: 'Zvartnots International Airport', city: 'Yerevan', country: 'Armenia', countryCode: 'AM', region: 'Europe', airlines: ['6A', 'LH', 'OS', 'AF', 'W6', 'A3', 'QR', 'FZ', 'TK'] },
+  { code: 'ORY', name: 'Paris Orly Airport', city: 'Paris', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'TO', 'SS', 'BF', 'VY', 'IB', 'TP', 'AZ', 'U2', 'AT', 'TU'] },
+  { code: 'NCE', name: 'Nice Côte d\'Azur Airport', city: 'Nice', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'TO', 'U2', 'LH', 'LX', 'OS', 'KL', 'BA', 'AZ', 'IB', 'SK', 'EK', 'TK'] },
+  { code: 'MRS', name: 'Marseille Provence Airport', city: 'Marseille', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'TO', 'FR', 'U2', 'LH', 'KL', 'SN', 'LX', 'IB', 'TK', 'AT'] },
+  { code: 'TLS', name: 'Toulouse–Blagnac Airport', city: 'Toulouse', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'TO', 'U2', 'FR', 'LH', 'KL', 'SN', 'IB', 'TP', 'BA', 'TK'] },
+  { code: 'LYS', name: 'Lyon–Saint-Exupéry Airport', city: 'Lyon', country: 'France', countryCode: 'FR', region: 'Europe', airlines: ['AF', 'TO', 'U2', 'LH', 'LX', 'OS', 'KL', 'SN', 'BA', 'IB', 'TP', 'AZ', 'TK', 'EK'] },
+  { code: 'LIN', name: 'Milan Linate Airport', city: 'Milan', country: 'Italy', countryCode: 'IT', region: 'Europe', airlines: ['AZ', 'LH', 'AF', 'KL', 'BA', 'IB', 'SN', 'OS', 'LX', 'U2', 'SK'] },
+  { code: 'VCE', name: 'Venice Marco Polo Airport', city: 'Venice', country: 'Italy', countryCode: 'IT', region: 'Europe', airlines: ['AZ', 'EN', 'LH', 'OS', 'LX', 'AF', 'KL', 'BA', 'IB', 'U2', 'FR', 'TK', 'EK', 'QR'] },
+  { code: 'NAP', name: 'Naples International Airport', city: 'Naples', country: 'Italy', countryCode: 'IT', region: 'Europe', airlines: ['AZ', 'U2', 'FR', 'LH', 'AF', 'KL', 'BA', 'IB', 'LX', 'OS', 'TK'] },
+  { code: 'PMI', name: 'Palma de Mallorca Airport', city: 'Palma de Mallorca', country: 'Spain', countryCode: 'ES', region: 'Europe', airlines: ['IB', 'UX', 'VY', 'YW', 'LH', 'EW', 'DE', 'U2', 'FR', 'BA', 'LX', 'OS', 'KL', 'AF'] },
+  { code: 'AGP', name: 'Málaga-Costa del Sol Airport', city: 'Málaga', country: 'Spain', countryCode: 'ES', region: 'Europe', airlines: ['IB', 'VY', 'UX', 'FR', 'U2', 'LH', 'EW', 'KL', 'AF', 'BA', 'SK', 'LX', 'TK'] },
+  { code: 'OPO', name: 'Francisco Sá Carneiro Airport', city: 'Porto', country: 'Portugal', countryCode: 'PT', region: 'Europe', airlines: ['TP', 'FR', 'U2', 'IB', 'LH', 'AF', 'KL', 'LX', 'SN', 'BA', 'TK'] },
+  { code: 'KRK', name: 'Kraków John Paul II International Airport', city: 'Kraków', country: 'Poland', countryCode: 'PL', region: 'Europe', airlines: ['LO', 'FR', 'W6', 'LH', 'OS', 'LX', 'KL', 'AF', 'BA', 'SK', 'AY', 'TK'] },
+  { code: 'GDN', name: 'Gdańsk Lech Wałęsa Airport', city: 'Gdańsk', country: 'Poland', countryCode: 'PL', region: 'Europe', airlines: ['LO', 'FR', 'W6', 'LH', 'SK', 'KL', 'AY', 'DY'] },
+  { code: 'GOT', name: 'Göteborg Landvetter Airport', city: 'Gothenburg', country: 'Sweden', countryCode: 'SE', region: 'Europe', airlines: ['SK', 'DY', 'AY', 'LH', 'KL', 'AF', 'BA', 'LX', 'FR', 'TK'] },
+  { code: 'BGO', name: 'Bergen Airport', city: 'Bergen', country: 'Norway', countryCode: 'NO', region: 'Europe', airlines: ['SK', 'DY', 'WF', 'KL', 'LH', 'BA', 'AY'] },
+  { code: 'SPU', name: 'Split Airport', city: 'Split', country: 'Croatia', countryCode: 'HR', region: 'Europe', airlines: ['OU', 'LH', 'OS', 'EW', 'AF', 'KL', 'BA', 'U2', 'FR', 'SK'] },
+  { code: 'SKG', name: 'Thessaloniki Airport', city: 'Thessaloniki', country: 'Greece', countryCode: 'GR', region: 'Europe', airlines: ['A3', 'GQ', 'OA', 'FR', 'LH', 'OS', 'LX', 'AF', 'BA', 'TK'] },
+  { code: 'HER', name: 'Heraklion International Airport', city: 'Heraklion', country: 'Greece', countryCode: 'GR', region: 'Europe', airlines: ['A3', 'GQ', 'DE', 'X3', 'U2', 'FR', 'LH', 'OS', 'LX', 'AF', 'BA'] },
+  { code: 'CLJ', name: 'Cluj Avram Iancu International Airport', city: 'Cluj-Napoca', country: 'Romania', countryCode: 'RO', region: 'Europe', airlines: ['RO', 'W6', 'LH', 'OS', 'LO', 'TK', 'FR'] },
+  { code: 'VAR', name: 'Varna Airport', city: 'Varna', country: 'Bulgaria', countryCode: 'BG', region: 'Europe', airlines: ['FB', 'W6', 'OS', 'LH', 'TK', 'FR'] },
+  { code: 'EDI', name: 'Edinburgh Airport', city: 'Edinburgh', country: 'United Kingdom', countryCode: 'GB', region: 'Europe', airlines: ['BA', 'U2', 'FR', 'LS', 'LM', 'EI', 'KL', 'AF', 'LH', 'SK', 'TK', 'QR', 'EK'] },
+  { code: 'BHX', name: 'Birmingham Airport', city: 'Birmingham', country: 'United Kingdom', countryCode: 'GB', region: 'Europe', airlines: ['BA', 'U2', 'FR', 'LS', 'EI', 'KL', 'AF', 'LH', 'LX', 'TK', 'QR', 'EK', 'AI'] },
   { code: 'JFK', name: 'John F. Kennedy International Airport', city: 'New York', country: 'United States', countryCode: 'US', region: 'Americas', airlines: ['AA', 'DL', 'UA', 'GB', 'AS', 'G4', '5Y', '2D*', 'FX', 'F9', 'G6', 'HA', 'B6', 'N8', 'PO', 'WN', 'SY', '5X', 'EK', 'QR', 'EY', 'SV', 'SQ', 'TK', 'BA', 'VS', 'LH', 'LX', 'AF', 'KL', 'CX', 'JL', 'NH', 'KE', 'OZ', 'AI'] },
   { code: 'EWR', name: 'Newark Liberty International Airport', city: 'Newark / New York', country: 'United States', countryCode: 'US', region: 'Americas', airlines: ['AA', 'DL', 'UA', 'GB', 'AS', 'G4', '5Y', '2D*', 'FX', 'F9', 'G6', 'HA', 'B6', 'N8', 'PO', 'WN', 'SY', '5X', 'AC', 'BA', 'VS', 'LH', 'LX', 'OS', 'AF', 'EK', 'SQ', 'TK', 'AI', 'TP'] },
   { code: 'IAD', name: 'Washington Dulles International Airport', city: 'Washington, D.C.', country: 'United States', countryCode: 'US', region: 'Americas', airlines: ['AA', 'DL', 'UA', 'GB', 'AS', 'G4', '5Y', '2D*', 'FX', 'F9', 'G6', 'HA', 'B6', 'N8', 'PO', 'WN', 'SY', '5X', 'EK', 'QR', 'EY', 'SV', 'TK', 'BA', 'VS', 'LH', 'AF', 'KL', 'NH', 'KE', 'ET', 'AI'] },
@@ -661,6 +741,12 @@ export const IATA_AIRPORTS: IataAirportEntry[] = [
   { code: 'LIM', name: 'Jorge Chávez International Airport', city: 'Lima', country: 'Peru', countryCode: 'PE', region: 'Americas', airlines: ['JZ', 'LP', 'AA', 'DL', 'UA', 'AC', 'AF', 'KL', 'IB', 'CM', 'AV'] },
   { code: 'SXM', name: 'Princess Juliana International Airport', city: 'Philipsburg', country: 'Sint Maarten', countryCode: 'SX', region: 'Americas', airlines: ['WM', 'AA', 'DL', 'UA', 'AC', 'AF', 'KL', 'CM'] },
   { code: 'POS', name: 'Piarco International Airport', city: 'Port of Spain', country: 'Trinidad and Tobago', countryCode: 'TT', region: 'Americas', airlines: ['BW', 'AA', 'UA', 'AC', 'BA', 'KL', 'CM'] },
+  { code: 'MVD', name: 'Carrasco International Airport', city: 'Montevideo', country: 'Uruguay', countryCode: 'UY', region: 'Americas', airlines: ['AR', 'LA', 'G3', 'AD', 'CM', 'AV', 'IB', 'AA'] },
+  { code: 'SAP', name: 'Ramón Villeda Morales International Airport', city: 'San Pedro Sula', country: 'Honduras', countryCode: 'HN', region: 'Americas', airlines: ['AV', 'CM', 'AA', 'UA', 'DL', 'NK', 'VB'] },
+  { code: 'MGA', name: 'Augusto C. Sandino International Airport', city: 'Managua', country: 'Nicaragua', countryCode: 'NI', region: 'Americas', airlines: ['AV', 'CM', 'AA', 'UA', 'AM', 'NK'] },
+  { code: 'KIN', name: 'Norman Manley International Airport', city: 'Kingston', country: 'Jamaica', countryCode: 'JM', region: 'Americas', airlines: ['BW', 'AA', 'DL', 'UA', 'B6', 'AC', 'BA', 'VS'] },
+  { code: 'EBB', name: 'Entebbe International Airport', city: 'Entebbe / Kampala', country: 'Uganda', countryCode: 'UG', region: 'Africa', airlines: ['UR', 'KQ', 'ET', 'QR', 'EK', 'TK', 'KL', 'SN', 'MS'] },
+  { code: 'ABJ', name: 'Félix-Houphouët-Boigny International Airport', city: 'Abidjan', country: 'Côte d\'Ivoire', countryCode: 'CI', region: 'Africa', airlines: ['HF', 'AF', 'SN', 'TP', 'AT', 'ET', 'KQ', 'TK', 'QR'] },
   { code: 'CAI', name: 'Cairo International Airport', city: 'Cairo', country: 'Egypt', countryCode: 'EG', region: 'Africa', airlines: ['SM', 'UJ', 'MS', 'NP', 'UF', '4S', 'NE', 'EK', 'QR', 'EY', 'SV', 'G9', 'KU', 'RJ', 'TK', 'BA', 'LH', 'AF', 'KL', 'ET'] },
   { code: 'ADD', name: 'Addis Ababa Bole International Airport', city: 'Addis Ababa', country: 'Ethiopia', countryCode: 'ET', region: 'Africa', airlines: ['ET', 'EK', 'QR', 'SV', 'TK', 'KQ'] },
   { code: 'NBO', name: 'Jomo Kenyatta International Airport', city: 'Nairobi', country: 'Kenya', countryCode: 'KE', region: 'Africa', airlines: ['KQ', 'ET', 'EK', 'QR', 'TK', 'BA', 'LH', 'KL'] },
@@ -1371,7 +1457,7 @@ export function resolveAirportTerminalAndRoad(params: {
   };
 }
 
-const AIRPORT_COORDINATES: Record<string, [number, number]> = {
+export const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   // Bangladesh
   DAC: [23.8433, 90.3978],
   CGP: [22.2496, 91.8133],
@@ -1465,6 +1551,19 @@ const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   CDG: [49.0097, 2.5479],
   FRA: [50.0379, 8.5622],
   MUC: [48.3537, 11.7750],
+  BER: [52.3667, 13.5033],
+  HAM: [53.6304, 9.9882],
+  DUS: [51.2895, 6.7668],
+  CGN: [50.8659, 7.1427],
+  STR: [48.6899, 9.2220],
+  NUE: [49.4987, 11.0669],
+  HAJ: [52.4611, 9.6851],
+  BRE: [53.0475, 8.7867],
+  LEJ: [51.4239, 12.2364],
+  DRS: [51.1328, 13.7672],
+  DTM: [51.5183, 7.6122],
+  FMO: [52.1346, 7.6848],
+  FKB: [48.7794, 8.0805],
   AMS: [52.3105, 4.7683],
   FCO: [41.8003, 12.2389],
   MXP: [45.6301, 8.7255],
@@ -1486,6 +1585,48 @@ const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   BUD: [47.4369, 19.2556],
   OTP: [44.5711, 26.0850],
   SVO: [55.9726, 37.4146],
+  TLL: [59.4133, 24.8328],
+  RIX: [56.9236, 23.9711],
+  VNO: [54.6341, 25.2858],
+  LUX: [49.6233, 6.2044],
+  MLA: [35.8575, 14.4775],
+  BTS: [48.1702, 17.2127],
+  LJU: [46.2237, 14.4576],
+  ZAG: [45.7429, 16.0688],
+  SPU: [43.5389, 16.2980],
+  SOF: [42.6967, 23.4114],
+  VAR: [43.2321, 27.8251],
+  LCA: [34.8751, 33.6249],
+  BEG: [44.8184, 20.3091],
+  TIA: [41.4147, 19.7206],
+  SJJ: [43.8246, 18.3315],
+  TGD: [42.3594, 19.2519],
+  SKP: [41.9616, 21.6214],
+  RMO: [46.9277, 28.9310],
+  KBP: [50.3450, 30.8947],
+  TBS: [41.6692, 44.9547],
+  EVN: [40.1473, 44.3959],
+  KEF: [63.9850, -22.6056],
+  ORY: [48.7262, 2.3652],
+  NCE: [43.6584, 7.2159],
+  MRS: [43.4393, 5.2214],
+  TLS: [43.6291, 1.3638],
+  LYS: [45.7256, 5.0811],
+  LIN: [45.4451, 9.2767],
+  VCE: [45.5053, 12.3519],
+  NAP: [40.8860, 14.2908],
+  PMI: [39.5517, 2.7388],
+  AGP: [36.6749, -4.4991],
+  OPO: [41.2481, -8.6814],
+  KRK: [50.0777, 19.7848],
+  GDN: [54.3776, 18.4662],
+  GOT: [57.6628, 12.2798],
+  BGO: [60.2934, 5.2181],
+  SKG: [40.5197, 22.9709],
+  HER: [35.3397, 25.1803],
+  CLJ: [46.7852, 23.6862],
+  EDI: [55.9508, -3.3615],
+  BHX: [52.4539, -1.7480],
   // Americas
   JFK: [40.6413, -73.7781],
   EWR: [40.6895, -74.1745],
@@ -1507,6 +1648,30 @@ const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   BOG: [4.7016, -74.1469],
   LIM: [-12.0219, -77.1143],
   PTY: [9.0714, -79.3835],
+  MVD: [-34.8384, -56.0308],
+  ASU: [-25.2400, -57.5191],
+  VVI: [-17.6448, -63.1354],
+  UIO: [-0.1292, -78.3575],
+  SJO: [9.9939, -84.2088],
+  GUA: [14.5833, -90.5275],
+  SAL: [13.4409, -89.0557],
+  SAP: [15.4526, -87.9236],
+  MGA: [12.1415, -86.1682],
+  HAV: [22.9892, -82.4091],
+  SDQ: [18.4297, -69.6689],
+  KIN: [17.9357, -76.7875],
+  NAS: [25.0390, -77.4662],
+  POS: [10.5954, -61.3372],
+  EBB: [0.0424, 32.4435],
+  ABJ: [5.2614, -3.9263],
+  KGL: [-1.9686, 30.1395],
+  DSS: [14.6700, -17.0733],
+  MRU: [-20.4302, 57.6836],
+  WDH: [-22.4799, 17.4709],
+  GBE: [-24.5552, 25.9182],
+  MPM: [-25.9208, 32.5726],
+  LAD: [-8.8584, 13.2312],
+  DLA: [4.0061, 9.7195],
   // Africa
   CAI: [30.1219, 31.4056],
   ADD: [8.9779, 38.7993],
@@ -1518,6 +1683,9 @@ const AIRPORT_COORDINATES: Record<string, [number, number]> = {
   LOS: [6.5774, 3.3212],
   DAR: [-6.8781, 39.2026],
   TUN: [36.8510, 10.2272],
+  UBN: [47.6469, 106.8198],
+  NAN: [-17.7554, 177.4434],
+  POM: [-9.4434, 147.2200],
 };
 
 export function calculateGreatCircleDistanceKm(
@@ -1595,6 +1763,12 @@ export function resolveFlightSegmentDistance(params: {
     distanceKm: estimatedKm,
     distanceMiles: Math.max(55, Math.round(estimatedKm * 0.621371)),
   };
+}
+
+export function getCountryNameFromCode(countryCode?: string | null): string {
+  const cc = (countryCode || '').trim().toUpperCase();
+  if (!cc) return '';
+  return COUNTRY_NAME_BY_CODE.get(cc) || cc;
 }
 
 export function formatFlightDistance(distanceKm?: number, compact = false): string {

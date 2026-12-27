@@ -88,6 +88,12 @@ export function setLocalSessionEmail(email: string): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LOCAL_SESSION_KEY, email);
+    const bridge = (
+      window as Window & {
+        MtiAndroidApp?: { saveLocalSessionEmail?: (e: string) => void };
+      }
+    ).MtiAndroidApp;
+    bridge?.saveLocalSessionEmail?.(email);
   } catch {
     // Ignore storage errors
   }

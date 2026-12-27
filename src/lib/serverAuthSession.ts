@@ -4,6 +4,18 @@ import { auth } from './firebase.ts';
 const SERVER_TOKEN_STORAGE_KEY = 'mti_server_auth_token_v1';
 const SERVER_USER_STORAGE_KEY = 'mti_server_auth_user_v1';
 
+interface MtiNativeAuthBridge {
+  saveAuthSession?: (token: string, userJson: string) => void;
+  getAuthSession?: () => string;
+  clearAuthSession?: () => void;
+}
+
+function getNativeAuthBridge(): MtiNativeAuthBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { MtiAndroidApp?: MtiNativeAuthBridge }).MtiAndroidApp;
+  return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
 export interface ServerSessionUserRecord {
   uid: string;
   email: string;
@@ -37,25 +49,61 @@ function writeStorage(key: string, value: string | null): void {
   }
 }
 
+function readNativeBridgeSession(): { token: string | null; user: ServerSessionUserRecord | null } {
+  const bridge = getNativeAuthBridge();
+  if (!bridge?.getAuthSession) return { token: null, user: null };
+  try {
+    const raw = bridge.getAuthSession();
+    if (!raw) return { token: null, user: null };
+    const parsed = JSON.parse(raw) as { token?: string; user?: ServerSessionUserRecord };
+    const token = typeof parsed.token === 'string' && parsed.token.trim() ? parsed.token.trim() : null;
+    const user =
+      parsed.user && typeof parsed.user.uid === 'string' && typeof parsed.user.email === 'string'
+        ? parsed.user
+        : null;
+    if (token) writeStorage(SERVER_TOKEN_STORAGE_KEY, token);
+    if (user) writeStorage(SERVER_USER_STORAGE_KEY, JSON.stringify(user));
+    return { token, user };
+  } catch {
+    return { token: null, user: null };
+  }
+}
+
 export function getStoredServerToken(): string | null {
   if (inMemoryToken) return inMemoryToken;
   const raw = readStorage(SERVER_TOKEN_STORAGE_KEY);
-  inMemoryToken = raw || null;
-  return inMemoryToken;
+  if (raw) {
+    inMemoryToken = raw;
+    return inMemoryToken;
+  }
+  const native = readNativeBridgeSession();
+  if (native.token) {
+    inMemoryToken = native.token;
+    if (native.user && !inMemoryUser) inMemoryUser = native.user;
+    return inMemoryToken;
+  }
+  return null;
 }
 
 export function getStoredServerUserRecord(): ServerSessionUserRecord | null {
   if (inMemoryUser) return inMemoryUser;
   const raw = readStorage(SERVER_USER_STORAGE_KEY);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as ServerSessionUserRecord;
-    if (parsed && typeof parsed.uid === 'string' && typeof parsed.email === 'string') {
-      inMemoryUser = parsed;
-      return parsed;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as ServerSessionUserRecord;
+      if (parsed && typeof parsed.uid === 'string' && typeof parsed.email === 'string') {
+        inMemoryUser = parsed;
+        return parsed;
+      }
+    } catch {
+      // ignore corrupted cache
     }
-  } catch {
-    // ignore corrupted cache
+  }
+  const native = readNativeBridgeSession();
+  if (native.user) {
+    inMemoryUser = native.user;
+    if (native.token && !inMemoryToken) inMemoryToken = native.token;
+    return inMemoryUser;
   }
   return null;
 }
@@ -67,7 +115,20 @@ export function saveServerSessionState(
   inMemoryToken = token || null;
   inMemoryUser = user || null;
   writeStorage(SERVER_TOKEN_STORAGE_KEY, inMemoryToken);
-  writeStorage(SERVER_USER_STORAGE_KEY, user ? JSON.stringify(user) : null);
+  const userJson = user ? JSON.stringify(user) : null;
+  writeStorage(SERVER_USER_STORAGE_KEY, userJson);
+
+  // Mirror to Android native SharedPreferences so refreshing, exiting, or clearing recents never logs out
+  const bridge = getNativeAuthBridge();
+  try {
+    if (inMemoryToken && userJson) {
+      bridge?.saveAuthSession?.(inMemoryToken, userJson);
+    } else if (!inMemoryToken && !userJson) {
+      bridge?.clearAuthSession?.();
+    }
+  } catch {
+    // Non-fatal in web browsers
+  }
 }
 
 export function clearServerSessionState(): void {
@@ -103,7 +164,7 @@ export function createServerAuthUser(
     getIdToken: async () => getTokenValue(),
     getIdTokenResult: async () => ({
       token: getTokenValue(),
-      expirationTime: new Date(Date.now() + 7 * 24 * 3600000).toISOString(),
+      expirationTime: new Date(Date.now() + 365 * 24 * 3600000).toISOString(),
       claims: { email_verified: true, email: record.email },
     }),
     reload: async () => undefined,

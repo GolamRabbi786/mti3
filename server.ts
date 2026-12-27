@@ -31,14 +31,23 @@ import type {
   ApiProviderId,
   ApiRoutingMode,
   FlightResult,
+  FlightRouteMeta,
   MultiCityLegInput,
   SearchEngineMeta,
 } from './src/lib/types.ts';
 import {
+  getCountryNameFromCode,
   resolveAirlineCodeForBooking,
   searchHotelDestinations,
   searchIataAirportsAndAirlines,
 } from './src/lib/iataDirectory.ts';
+import {
+  annotateAndRankFlights,
+  buildNearbyCountrySuggestions,
+  getCountryRegionLabel,
+  isEuMemberCountry,
+  resolveAirportCountryCode,
+} from './src/lib/countryFlightPriority.ts';
 import {
   APIHIVER_AIRPORT_AIRLINE_HOST,
   apiHiverAirportToLocation,
@@ -104,6 +113,8 @@ let cachedGoogleCerts: { expiresAtMs: number; certs: Record<string, string> } = 
   expiresAtMs: 0,
   certs: {},
 };
+
+const airportCountryRuntimeCache = new Map<string, string>();
 
 async function getFirebasePublicCerts(): Promise<Record<string, string>> {
   if (Date.now() < cachedGoogleCerts.expiresAtMs && Object.keys(cachedGoogleCerts.certs).length > 0) {
@@ -1282,6 +1293,81 @@ async function createApp() {
     });
   });
 
+  const resolveMtiApkPath = (): string | null => {
+    const candidates = [
+      path.resolve(__dirname, 'android/app/build/outputs/apk/release/maliha-travels-mti.apk'),
+      path.resolve(__dirname, 'public/downloads/maliha-travels-mti.apk'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) ?? null;
+  };
+
+  app.get('/api/app/apk/info', (_req: Request, res: Response) => {
+    try {
+      const apkFile = resolveMtiApkPath();
+      const kotlinDir = path.resolve(__dirname, 'android/app/src/main/java/com/malihatravels/app');
+      const kotlinFiles = fs.existsSync(kotlinDir)
+        ? fs
+            .readdirSync(kotlinDir)
+            .filter((f) => f.endsWith('.kt'))
+            .sort()
+        : [];
+
+      if (!apkFile) {
+        return res.status(404).json({
+          ok: false,
+          available: false,
+          error: 'APK file not found. Run bash android/build-apk.sh to build it.',
+        });
+      }
+
+      const stat = fs.statSync(apkFile);
+      const buffer = fs.readFileSync(apkFile);
+      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+      const sizeKb = Math.round(stat.size / 1024);
+      const sizeFormatted =
+        stat.size >= 1024 * 1024
+          ? `${(stat.size / (1024 * 1024)).toFixed(2)} MB`
+          : `${sizeKb} KB`;
+
+      return res.json({
+        ok: true,
+        available: true,
+        appName: 'Maliha Travels (MTI)',
+        fileName: 'Maliha-Travels-MTI-v2.5.0.apk',
+        packageName: 'com.malihatravels.app',
+        versionName: '2.5.0',
+        versionCode: 250,
+        minAndroid: 'Android 7.0+ (API 24)',
+        targetAndroid: 'Android 15 (API 35)',
+        language: 'Kotlin (.kt)',
+        signature: 'APK Signature Scheme v2 + v3 (RSA-2048)',
+        sizeBytes: stat.size,
+        sizeFormatted,
+        sha256,
+        builtAt: stat.mtime.toISOString(),
+        liveAppUrl: 'https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/',
+        downloadUrl: '/api/app/apk/download',
+        staticUrl: '/downloads/maliha-travels-mti.apk',
+        sourcePath: 'android/app/build/outputs/apk/release/maliha-travels-mti.apk',
+        kotlinFiles,
+      });
+    } catch {
+      return res.status(500).json({ ok: false, available: false, error: 'Failed to inspect APK metadata.' });
+    }
+  });
+
+  app.get('/api/app/apk/download', (_req: Request, res: Response) => {
+    const apkFile = resolveMtiApkPath();
+    if (!apkFile) {
+      return res.status(404).json({ error: 'APK file not found.' });
+    }
+    res.setHeader('Content-Type', 'application/vnd.android.package-archive');
+    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-v2.5.0.apk"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(apkFile);
+  });
+
   const renderAirlineLogoSvgFallback = (code: string): Buffer => {
     const palettes: Array<[string, string, string]> = [
       ['#00026E', '#1D4ED8', '#FCCD03'],
@@ -1326,7 +1412,7 @@ async function createApp() {
     }
 
     const airlinesDir = path.resolve(__dirname, 'public', 'assets', 'airlines');
-    for (const ext of ['png', 'svg'] as const) {
+    for (const ext of ['svg', 'png'] as const) {
       const localFile = path.join(airlinesDir, `${clean}.${ext}`);
       if (fs.existsSync(localFile)) {
         const buf = fs.readFileSync(localFile);
@@ -1338,11 +1424,15 @@ async function createApp() {
       }
     }
 
-    const remoteUrls = [
-      `https://pics.avs.io/240/240/${clean}.png`,
-      `https://images.kiwi.com/airlines/64x64/${clean}.png`,
-      `https://content.airhex.com/content/logos/airlines_${clean}_200_200_s.png`,
-    ];
+    // Never hit third-party CDNs for Air Astra (2A) because Aviasales maps 2A to Deutsche Bahn (DB).
+    const remoteUrls =
+      clean === '2A'
+        ? []
+        : [
+            `https://assets.duffel.com/img/airlines/for-light-background/full-color-logo/${clean}.svg`,
+            `https://pics.avs.io/400/400/${clean}.png`,
+            `https://images.kiwi.com/airlines/128x128/${clean}.png`,
+          ];
 
     for (const url of remoteUrls) {
       const controller = new AbortController();
@@ -1433,6 +1523,13 @@ async function createApp() {
       );
       const duffelAirports = duffelRes.ok ? normalizeDuffelPlaceSuggestions(duffelRes.json) : [];
       if (duffelAirports.length > 0) {
+        for (const loc of duffelAirports) {
+          const code = (loc.code || '').trim().toUpperCase();
+          const cc = (loc.countryCode || '').trim().toUpperCase();
+          if (code && cc.length === 2) {
+            airportCountryRuntimeCache.set(code, cc);
+          }
+        }
         const mergedLocations = mergeAirportLocations(duffelAirports, localAsLocations, 40);
         return res.json({
           source: 'duffel',
@@ -1715,19 +1812,170 @@ async function createApp() {
     });
 
     const filteredDuffelFlights = excludeDuffelAirwaysFlights(duffelAttempt.flights);
+    for (const f of filteredDuffelFlights) {
+      if (f.origin && f.routeOriginCountryCode) {
+        airportCountryRuntimeCache.set(f.origin.toUpperCase(), f.routeOriginCountryCode.toUpperCase());
+      }
+      if (f.destination && f.routeDestCountryCode) {
+        airportCountryRuntimeCache.set(f.destination.toUpperCase(), f.routeDestCountryCode.toUpperCase());
+      }
+    }
+
+    const originCountryCode = resolveAirportCountryCode(
+      origin,
+      filteredDuffelFlights.find((f) => f.routeOriginCountryCode)?.routeOriginCountryCode,
+      airportCountryRuntimeCache,
+    );
+    const destCountryCode = resolveAirportCountryCode(
+      destination,
+      filteredDuffelFlights.find((f) => f.routeDestCountryCode)?.routeDestCountryCode,
+      airportCountryRuntimeCache,
+    );
+    const isDomesticRoute = Boolean(originCountryCode && destCountryCode && originCountryCode === destCountryCode);
     const usedDuffel = filteredDuffelFlights.length > 0;
-    const baseFlights = excludeDuffelAirwaysFlights(
-      usedDuffel
-        ? filteredDuffelFlights
-        : buildFallbackFlights({
+
+    const MIN_RICH_RESULTS = 28;
+    let supplementedHomeFlights = false;
+    let combinedFlights: FlightResult[];
+
+    if (!usedDuffel) {
+      combinedFlights = buildFallbackFlights({
+        origin,
+        destination,
+        departureDate,
+        returnDate: effectiveReturnDate,
+        tripType: isRoundWay ? 'roundway' : 'oneway',
+        cabinClass,
+        originCountryCode,
+        destCountryCode,
+        minResults: MIN_RICH_RESULTS,
+      });
+    } else {
+      const rankedDuffel = annotateAndRankFlights(
+        filteredDuffelFlights,
+        origin,
+        destination,
+        originCountryCode,
+        destCountryCode,
+        airportCountryRuntimeCache,
+      );
+      const homeCountDuffel = rankedDuffel.filter((f) => f.carrierPriority === 'home').length;
+      const nearbyCountDuffel = rankedDuffel.filter((f) => f.carrierPriority === 'nearby').length;
+      const nearbyDirectDuffel = rankedDuffel.filter((f) => f.carrierPriority === 'nearby' && (f.stops ?? 0) === 0).length;
+      const globalCountDuffel = rankedDuffel.filter((f) => f.carrierPriority === 'global' || !f.carrierPriority).length;
+      const shouldSupplement =
+        rankedDuffel.length < MIN_RICH_RESULTS ||
+        (Boolean(originCountryCode) && homeCountDuffel < 3) ||
+        nearbyCountDuffel < 4 ||
+        nearbyDirectDuffel < 4 ||
+        globalCountDuffel < 4;
+
+      if (shouldSupplement) {
+        const existingAirlineCounts = new Map<string, number>();
+        for (const f of rankedDuffel) {
+          const ac = (f.airlineCode || '').toUpperCase();
+          if (ac) existingAirlineCounts.set(ac, (existingAirlineCounts.get(ac) || 0) + 1);
+        }
+        const saturatedCodes = Array.from(existingAirlineCounts.entries())
+          .filter(([, count]) => count >= 3)
+          .map(([code]) => code);
+
+        const targetSupplementTotal = Math.max(MIN_RICH_RESULTS, rankedDuffel.length + 14);
+        const supplement = excludeDuffelAirwaysFlights(
+          buildFallbackFlights({
             origin,
             destination,
             departureDate,
             returnDate: effectiveReturnDate,
             tripType: isRoundWay ? 'roundway' : 'oneway',
             cabinClass,
+            originCountryCode,
+            destCountryCode,
+            excludeAirlineCodes: saturatedCodes,
+            minResults: Math.min(40, targetSupplementTotal),
           }),
+        );
+
+        const seenKeys = new Set(
+          rankedDuffel.map((f) => `${f.airlineCode.toUpperCase()}|${f.flightNumber.toUpperCase()}|${f.departureTime.slice(0, 16)}`),
+        );
+        const mergedExtras: FlightResult[] = [];
+        // Prioritize DIRECT Home -> DIRECT Nearby/EU -> Home -> Nearby/EU -> DIRECT Global -> Global
+        const orderedSupplement = [
+          ...supplement.filter((f) => f.carrierPriority === 'home' && (f.stops ?? 0) === 0),
+          ...supplement.filter((f) => f.carrierPriority === 'nearby' && (f.stops ?? 0) === 0),
+          ...supplement.filter((f) => f.carrierPriority === 'home' && (f.stops ?? 0) > 0),
+          ...supplement.filter((f) => f.carrierPriority === 'nearby' && (f.stops ?? 0) > 0),
+          ...supplement.filter((f) => (f.carrierPriority === 'global' || !f.carrierPriority) && (f.stops ?? 0) === 0),
+          ...supplement.filter((f) => (f.carrierPriority === 'global' || !f.carrierPriority) && (f.stops ?? 0) > 0),
+        ];
+
+        for (const f of orderedSupplement) {
+          const k = `${f.airlineCode.toUpperCase()}|${f.flightNumber.toUpperCase()}|${f.departureTime.slice(0, 16)}`;
+          if (seenKeys.has(k)) continue;
+          const ac = (f.airlineCode || '').toUpperCase();
+          if ((existingAirlineCounts.get(ac) || 0) >= 4) continue;
+          const totalSoFar = rankedDuffel.length + mergedExtras.length;
+          const isDirect = (f.stops ?? 0) === 0;
+          const needMoreHome = homeCountDuffel + mergedExtras.filter((x) => x.carrierPriority === 'home').length < 4 && f.carrierPriority === 'home';
+          const needMoreNearbyDirect = nearbyDirectDuffel + mergedExtras.filter((x) => x.carrierPriority === 'nearby' && (x.stops ?? 0) === 0).length < 5 && f.carrierPriority === 'nearby' && isDirect;
+          const needMoreNearby = nearbyCountDuffel + mergedExtras.filter((x) => x.carrierPriority === 'nearby').length < 6 && f.carrierPriority === 'nearby';
+          const needMoreGlobal = globalCountDuffel + mergedExtras.filter((x) => x.carrierPriority === 'global' || !x.carrierPriority).length < 4 && (f.carrierPriority === 'global' || !f.carrierPriority);
+          if (totalSoFar >= MIN_RICH_RESULTS + 8 && !needMoreHome && !needMoreNearbyDirect && !needMoreNearby && !needMoreGlobal) continue;
+          seenKeys.add(k);
+          existingAirlineCounts.set(ac, (existingAirlineCounts.get(ac) || 0) + 1);
+          mergedExtras.push(f);
+        }
+
+        if (mergedExtras.length > 0) {
+          supplementedHomeFlights = true;
+          combinedFlights = [...rankedDuffel, ...mergedExtras];
+        } else {
+          combinedFlights = rankedDuffel;
+        }
+      } else {
+        combinedFlights = rankedDuffel;
+      }
+    }
+
+    const baseFlights = annotateAndRankFlights(
+      excludeDuffelAirwaysFlights(combinedFlights),
+      origin,
+      destination,
+      originCountryCode,
+      destCountryCode,
+      airportCountryRuntimeCache,
     );
+
+    const isEuRoute = isEuMemberCountry(originCountryCode) || isEuMemberCountry(destCountryCode);
+    const regionLabel = isEuRoute ? 'European Union' : getCountryRegionLabel(originCountryCode || destCountryCode);
+    const routeMeta: FlightRouteMeta = {
+      origin,
+      destination,
+      originCountryCode,
+      originCountry: getCountryNameFromCode(originCountryCode),
+      destCountryCode,
+      destCountry: getCountryNameFromCode(destCountryCode),
+      isDomestic: isDomesticRoute,
+      regionLabel,
+      isEuRoute,
+      euCarrierCount: baseFlights.filter((f) => f.isEuCarrier).length,
+      homeCarrierCount: baseFlights.filter((f) => f.carrierPriority === 'home').length,
+      nearbyCarrierCount: baseFlights.filter((f) => f.carrierPriority === 'nearby').length,
+      globalCarrierCount: baseFlights.filter((f) => f.carrierPriority === 'global' || !f.carrierPriority).length,
+      totalCount: baseFlights.length,
+      supplementedHomeFlights,
+    };
+
+    const nearbyCountrySuggestions = buildNearbyCountrySuggestions({
+      origin,
+      destination,
+      originCountryCode,
+      destCountryCode,
+      cabinClass,
+      maxItems: 8,
+      runtimeCache: airportCountryRuntimeCache,
+    });
 
     const engineMeta: SearchEngineMeta = {
       activeProvider: usedDuffel ? 'duffel' : 'mti_gds',
@@ -1752,6 +2000,8 @@ async function createApp() {
       duffelConfigured: hasAnyConfiguredSlot('duffel'),
       gdsEngine: engineMeta.gdsEngine,
       engineMeta,
+      routeMeta,
+      nearbyCountrySuggestions,
       tripType: isRoundWay ? 'roundway' : 'oneway',
       returnDate: effectiveReturnDate || undefined,
       totalCount: baseFlights.length,

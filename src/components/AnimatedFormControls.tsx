@@ -30,6 +30,7 @@ export interface FloatingPopoverProps {
   maxWidth?: number;
   estimatedHeight?: number;
   overflow?: 'auto' | 'hidden';
+  showPrismRibbon?: boolean;
   repositionKey?: unknown;
   className?: string;
   children: React.ReactNode;
@@ -44,6 +45,7 @@ export function FloatingPopover({
   maxWidth = 340,
   estimatedHeight = 320,
   overflow = 'auto',
+  showPrismRibbon = true,
   repositionKey,
   className = '',
   children,
@@ -150,10 +152,16 @@ export function FloatingPopover({
         zIndex: 9999,
         visibility: coords.ready ? 'visible' : 'hidden',
       }}
-      className={`mti-dropdown-enter mti-popover-colorful rounded-2xl ${
-        overflow === 'hidden' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto'
+      className={`mti-popover-colorful rounded-2xl ${
+        overflow === 'hidden' ? 'overflow-hidden flex flex-col' : 'overflow-y-auto mti-popup-scroll'
       } text-slate-900 ${className}`}
     >
+      {showPrismRibbon && (
+        <div
+          className={`mti-popup-ribbon shrink-0 ${overflow === 'hidden' ? '' : 'sticky top-0 z-20'}`}
+          aria-hidden="true"
+        />
+      )}
       {children}
     </div>,
     document.body,
@@ -173,15 +181,35 @@ export interface AnimatedSelectOption {
   disabledReason?: string;
 }
 
+const OPTION_ICON_PALETTES = [
+  'bg-gradient-to-br from-blue-100 to-indigo-100 text-indigo-700 border border-indigo-200/70',
+  'bg-gradient-to-br from-cyan-100 to-sky-100 text-cyan-800 border border-cyan-200/70',
+  'bg-gradient-to-br from-emerald-100 to-teal-100 text-emerald-800 border border-emerald-200/70',
+  'bg-gradient-to-br from-amber-100 to-orange-100 text-amber-800 border border-amber-200/70',
+  'bg-gradient-to-br from-fuchsia-100 to-pink-100 text-fuchsia-800 border border-pink-200/70',
+  'bg-gradient-to-br from-violet-100 to-purple-100 text-violet-800 border border-violet-200/70',
+];
+
+const ACCENT_SELECTED_GRADIENTS: Record<'prism' | 'indigo' | 'emerald' | 'rose' | 'amber', string> = {
+  prism: 'bg-gradient-to-r from-[#00026E] via-indigo-700 to-fuchsia-600',
+  indigo: 'bg-gradient-to-r from-[#00026E] via-blue-700 to-indigo-600',
+  emerald: 'bg-gradient-to-r from-emerald-700 via-teal-600 to-cyan-600',
+  rose: 'bg-gradient-to-r from-rose-600 via-pink-600 to-fuchsia-600',
+  amber: 'bg-gradient-to-r from-amber-600 via-orange-600 to-rose-600',
+};
+
 interface AnimatedSelectFieldProps {
   value: string;
   onChange: (value: string) => void;
   options: AnimatedSelectOption[];
   placeholder?: string;
+  title?: string;
   ariaLabel?: string;
   leadingIcon?: React.ReactNode;
   align?: 'left' | 'right';
   size?: 'sm' | 'md';
+  accent?: 'prism' | 'indigo' | 'emerald' | 'rose' | 'amber';
+  searchable?: boolean;
   showDescriptionInTrigger?: boolean;
   hideBadgeInTrigger?: boolean;
   className?: string;
@@ -193,23 +221,53 @@ export function AnimatedSelectField({
   onChange,
   options,
   placeholder = 'Select option',
+  title,
   ariaLabel,
   leadingIcon,
   align = 'left',
   size = 'md',
+  accent = 'prism',
+  searchable,
   showDescriptionInTrigger = true,
   hideBadgeInTrigger = false,
   className = '',
-  dropdownMinWidth = 240,
+  dropdownMinWidth = 250,
 }: AnimatedSelectFieldProps) {
   const [open, setOpen] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
+  const [filterText, setFilterText] = useState('');
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const showSearch = searchable ?? options.length >= 9;
 
   const selected = useMemo(
     () => options.find((opt) => opt.value === value) ?? null,
     [options, value],
   );
+
+  const visibleOptions = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return options;
+    return options.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(q) ||
+        (opt.description || '').toLowerCase().includes(q) ||
+        (opt.badge || '').toLowerCase().includes(q) ||
+        opt.value.toLowerCase().includes(q),
+    );
+  }, [options, filterText]);
+
+  useEffect(() => {
+    if (!open) {
+      setFilterText('');
+      return;
+    }
+    if (showSearch) {
+      const t = window.setTimeout(() => searchRef.current?.focus(), 40);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, showSearch]);
 
   const handleOpenToggle = () => {
     if (!open) {
@@ -225,27 +283,29 @@ export function AnimatedSelectField({
       e.preventDefault();
       if (!open) {
         setOpen(true);
-        setActiveIndex(Math.max(0, options.findIndex((opt) => opt.value === value)));
+        setActiveIndex(Math.max(0, visibleOptions.findIndex((opt) => opt.value === value)));
       } else {
         let next = activeIndex + 1;
-        while (next < options.length && options[next]?.disabled) next += 1;
-        if (next < options.length) setActiveIndex(next);
+        while (next < visibleOptions.length && visibleOptions[next]?.disabled) next += 1;
+        if (next < visibleOptions.length) setActiveIndex(next);
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (open) {
         let prevIdx = activeIndex - 1;
-        while (prevIdx >= 0 && options[prevIdx]?.disabled) prevIdx -= 1;
+        while (prevIdx >= 0 && visibleOptions[prevIdx]?.disabled) prevIdx -= 1;
         if (prevIdx >= 0) setActiveIndex(prevIdx);
       }
-    } else if (e.key === 'Enter' && open && options[activeIndex] && !options[activeIndex].disabled) {
+    } else if (e.key === 'Enter' && open && visibleOptions[activeIndex] && !visibleOptions[activeIndex].disabled) {
       e.preventDefault();
-      onChange(options[activeIndex].value);
+      onChange(visibleOptions[activeIndex].value);
       setOpen(false);
     }
   };
 
   const paddingClass = size === 'sm' ? 'px-3 py-1.5 min-h-[38px]' : 'px-3.5 py-2.5 min-h-[46px]';
+  const headerTitle = title || ariaLabel || placeholder || 'Choose Option';
+  const selectedGradClass = ACCENT_SELECTED_GRADIENTS[accent];
 
   return (
     <div className={`relative ${className}`}>
@@ -297,78 +357,137 @@ export function AnimatedSelectField({
         onClose={() => setOpen(false)}
         align={align}
         minWidth={dropdownMinWidth}
-        maxWidth={320}
-        estimatedHeight={280}
+        maxWidth={340}
+        estimatedHeight={showSearch ? 340 : 290}
+        overflow="hidden"
+        repositionKey={`${filterText}_${visibleOptions.length}`}
       >
-        <div className="p-1.5 space-y-0.5">
-          {options.map((opt, idx) => {
-            const isSelected = opt.value === value;
-            const isDisabled = Boolean(opt.disabled);
-            const isHighlighted = !isDisabled && idx === activeIndex;
-            const desc = isDisabled ? (opt.disabledReason || opt.description) : opt.description;
-            return (
-              <button
-                key={`${opt.value}_${idx}`}
-                type="button"
-                disabled={isDisabled}
-                title={isDisabled ? opt.disabledReason : undefined}
-                onMouseEnter={() => {
-                  if (!isDisabled) setActiveIndex(idx);
+        <div className="mti-popup-header px-3 py-2 flex items-center justify-between gap-2 shrink-0">
+          <span className="relative z-10 inline-flex items-center gap-1.5 min-w-0">
+            <span className="h-5 w-5 rounded-md bg-gradient-to-br from-[#00026E] via-indigo-600 to-fuchsia-600 text-[#FCCD03] flex items-center justify-center shrink-0 shadow-2xs">
+              <Sparkles className="h-3 w-3" />
+            </span>
+            <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#00026E] truncate">
+              {headerTitle}
+            </span>
+          </span>
+          <span className="relative z-10 rounded-md bg-white/90 border border-indigo-200/80 px-1.5 py-0.5 text-[10px] font-extrabold text-indigo-700 tabular-nums shrink-0">
+            {visibleOptions.length} {visibleOptions.length === 1 ? 'Option' : 'Options'}
+          </span>
+        </div>
+
+        {showSearch && (
+          <div className="px-2 pt-2 pb-1 bg-white/65 border-b border-indigo-100/80 shrink-0">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-indigo-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                ref={searchRef}
+                type="text"
+                value={filterText}
+                onChange={(e) => {
+                  setFilterText(e.target.value);
+                  setActiveIndex(0);
                 }}
-                onClick={() => {
-                  if (isDisabled) return;
-                  onChange(opt.value);
-                  setOpen(false);
-                }}
-                style={{ animationDelay: `${Math.min(idx, 8) * 18}ms` }}
-                className={`mti-option-enter mti-option-card w-full rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-left transition-colors ${
-                  isDisabled
-                    ? 'opacity-55 cursor-not-allowed bg-slate-50 text-slate-400'
-                    : isSelected
-                      ? 'bg-gradient-to-r from-[#00026E] via-blue-700 to-indigo-700 text-white shadow-xs cursor-pointer'
-                      : isHighlighted
-                        ? 'bg-gradient-to-r from-blue-50 via-indigo-50 to-amber-50 text-[#00026E] cursor-pointer'
-                        : 'text-slate-700 hover:bg-gradient-to-r hover:from-blue-50/90 hover:to-amber-50/70 cursor-pointer'
-                }`}
-              >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  {opt.icon && (
-                    <span
-                      className={`shrink-0 inline-flex h-6 w-6 items-center justify-center rounded-lg ${
-                        isSelected ? 'bg-white/15 text-[#FCCD03]' : 'bg-blue-100/80 text-[#00026E]'
-                      }`}
-                    >
-                      {opt.icon}
+                onKeyDown={handleKeyDown}
+                placeholder="Search options..."
+                className="mti-field-box mti-input-colorful w-full rounded-xl pl-8 pr-7 py-1.5 text-xs font-semibold text-[#00026E] placeholder:text-slate-400"
+              />
+              {filterText && (
+                <button
+                  type="button"
+                  aria-label="Clear option search"
+                  onClick={() => setFilterText('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="mti-popup-scroll overflow-y-auto flex-1 p-1.5 space-y-1">
+          {visibleOptions.length === 0 ? (
+            <div className="py-5 px-3 text-center text-xs font-semibold text-slate-500">
+              No matching options found.
+            </div>
+          ) : (
+            visibleOptions.map((opt, idx) => {
+              const isSelected = opt.value === value;
+              const isDisabled = Boolean(opt.disabled);
+              const isHighlighted = !isDisabled && idx === activeIndex;
+              const desc = isDisabled ? (opt.disabledReason || opt.description) : opt.description;
+              const iconPalette = OPTION_ICON_PALETTES[idx % OPTION_ICON_PALETTES.length];
+              return (
+                <button
+                  key={`${opt.value}_${idx}`}
+                  type="button"
+                  disabled={isDisabled}
+                  title={isDisabled ? opt.disabledReason : undefined}
+                  onMouseEnter={() => {
+                    if (!isDisabled) setActiveIndex(idx);
+                  }}
+                  onClick={() => {
+                    if (isDisabled) return;
+                    onChange(opt.value);
+                    setOpen(false);
+                  }}
+                  style={{ animationDelay: `${Math.min(idx, 10) * 20}ms` }}
+                  className={`mti-option-enter mti-popup-option w-full rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-left ${
+                    isDisabled
+                      ? 'opacity-55 cursor-not-allowed bg-slate-50 text-slate-400'
+                      : isSelected
+                        ? `mti-popup-option-selected ${selectedGradClass} text-white cursor-pointer`
+                        : isHighlighted
+                          ? 'bg-gradient-to-r from-indigo-50 via-sky-50 to-fuchsia-50 text-[#00026E] ring-1 ring-indigo-200/90 cursor-pointer'
+                          : 'bg-white/60 text-slate-700 hover:bg-gradient-to-r hover:from-indigo-50/90 hover:via-cyan-50/80 hover:to-amber-50/80 cursor-pointer'
+                  }`}
+                >
+                  <span className="relative z-10 flex items-center gap-2.5 min-w-0">
+                    {opt.icon && (
+                      <span
+                        className={`shrink-0 inline-flex h-7 w-7 items-center justify-center rounded-lg overflow-hidden ${
+                          isSelected
+                            ? 'bg-white/20 text-[#FCCD03] ring-1 ring-white/35'
+                            : iconPalette
+                        }`}
+                      >
+                        {opt.icon}
+                      </span>
+                    )}
+                    <span className="min-w-0">
+                      <span className="block text-xs font-extrabold truncate">{opt.label}</span>
+                      {desc && (
+                        <span className={`block text-[10px] truncate ${isSelected ? 'text-blue-100' : 'text-slate-500'}`}>
+                          {desc}
+                        </span>
+                      )}
                     </span>
-                  )}
-                  <span className="min-w-0">
-                    <span className="block text-xs font-bold truncate">{opt.label}</span>
-                    {desc && (
-                      <span className={`block text-[10px] truncate ${isSelected ? 'text-blue-200' : 'text-slate-500'}`}>
-                        {desc}
+                  </span>
+                  <span className="relative z-10 flex items-center gap-1.5 shrink-0">
+                    {(opt.badge || isDisabled) && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${
+                          isDisabled
+                            ? 'bg-slate-200 text-slate-500'
+                            : isSelected
+                              ? 'bg-[#FCCD03] text-[#00026E] shadow-2xs'
+                              : 'bg-indigo-50 text-indigo-700 border border-indigo-200/70'
+                        }`}
+                      >
+                        {isDisabled ? 'Locked' : opt.badge}
+                      </span>
+                    )}
+                    {isSelected && (
+                      <span className="mti-check-pop h-5 w-5 rounded-full bg-[#FCCD03] text-[#00026E] inline-flex items-center justify-center shadow-xs">
+                        <Check className="h-3 w-3 stroke-[3]" />
                       </span>
                     )}
                   </span>
-                </span>
-                <span className="flex items-center gap-1.5 shrink-0">
-                  {(opt.badge || isDisabled) && (
-                    <span
-                      className={`rounded px-1.5 py-0.5 text-[10px] font-extrabold ${
-                        isDisabled
-                          ? 'bg-slate-200 text-slate-500'
-                          : isSelected
-                            ? 'bg-[#FCCD03] text-[#00026E]'
-                            : 'bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {isDisabled ? 'Locked' : opt.badge}
-                    </span>
-                  )}
-                  {isSelected && <Check className="mti-check-pop h-3.5 w-3.5 text-[#FCCD03]" />}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </div>
       </FloatingPopover>
     </div>

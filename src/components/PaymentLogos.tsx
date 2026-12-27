@@ -124,6 +124,19 @@ export function PaymentLogo({
     );
   }
 
+  if (key === 'bank') {
+    return (
+      <div
+        className={`inline-flex items-center justify-center rounded-md bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 border border-indigo-400/50 px-1.5 py-0.5 overflow-hidden shadow-2xs ${className}`}
+        title="Bank Transfer"
+      >
+        <span className="font-mono text-[9px] font-black tracking-wider uppercase whitespace-nowrap text-white drop-shadow-xs">
+          BANK
+        </span>
+      </div>
+    );
+  }
+
   const asset =
     PAYMENT_ASSET_MAP[key as Exclude<PaymentBrandId, 'card' | 'netbanking' | 'other' | 'wallet'>] || PAYMENT_ASSET_MAP.npsb;
 

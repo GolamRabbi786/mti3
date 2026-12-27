@@ -952,7 +952,7 @@ export function buildETicketViewModel(
 // Browser Raster Logo Preloader (Local /assets/airlines + CDN Fallback)
 // ============================================================================
 
-async function loadImageAsPngDataUrl(url: string, timeoutMs = 1100): Promise<string | null> {
+async function loadImageAsPngDataUrl(url: string, timeoutMs = 1800): Promise<string | null> {
   if (typeof window === 'undefined' || typeof Image === 'undefined' || typeof document === 'undefined') {
     return null;
   }
@@ -977,14 +977,15 @@ async function loadImageAsPngDataUrl(url: string, timeoutMs = 1100): Promise<str
 
     img.onload = () => {
       try {
-        const natW = img.naturalWidth || img.width || 128;
-        const natH = img.naturalHeight || img.height || 128;
+        const isSvgUrl = /\.svg(\?|$)/i.test(url);
+        const natW = img.naturalWidth || img.width || (isSvgUrl ? 256 : 128);
+        const natH = img.naturalHeight || img.height || (isSvgUrl ? 256 : 128);
         if (natW <= 1 || natH <= 1) {
           finish(null);
           return;
         }
-        const size = 160;
-        const padding = 10;
+        const size = 256;
+        const padding = 12;
         const maxDraw = size - padding * 2;
         const ratio = Math.min(maxDraw / natW, maxDraw / natH);
         const drawW = natW * ratio;
@@ -1103,12 +1104,19 @@ async function preloadAirlineLogos(codes: string[]): Promise<Map<string, string>
     uniqueCodes.map(async (clean) => {
       const paths = getAirlineLogoPaths(clean);
       const localKnown = hasLocalAirlineLogo(clean);
+      const isAirAstra = clean === '2A';
       const candidates = Array.from(
         new Set([
-          ...(localKnown ? [paths.local, `/assets/airlines/${clean}.png`, `/assets/airlines/${clean}.svg`] : []),
-          `/api/airline-logo/${clean}`,
-          paths.cdnPrimary,
-          paths.cdnSecondary,
+          ...(localKnown
+            ? isAirAstra
+              ? [`/assets/airlines/2A.svg?v=2026`]
+              : [
+                  `/assets/airlines/${clean}.svg?v=2026`,
+                  `/assets/airlines/${clean}.png?v=2026`,
+                ]
+            : []),
+          `/api/airline-logo/${clean}?v=2026`,
+          ...(isAirAstra ? [] : [paths.cdnPrimary, paths.cdnSecondary]),
         ]),
       );
 
@@ -1926,7 +1934,7 @@ export async function downloadETicketPdf(
         .filter(Boolean),
     ),
   ).slice(0, 3);
-  const badgeClusterW = uniqueCarrierCodes.length > 0 ? uniqueCarrierCodes.length * 8.6 + 3 : 0;
+  const badgeClusterW = uniqueCarrierCodes.length > 0 ? uniqueCarrierCodes.length * 10.8 + 3 : 0;
   const stripTextMaxW = contentWidth - 15 - badgeClusterW;
 
   const stripText = `${vm.summaryRouteText}   |   ${vm.journeyDateText}   |   ${vm.stopsSummaryText}${vm.totalDistanceText ? `   |   ${vm.totalDistanceText}` : ''}   |   ${vm.cabinDisplayText}`;
@@ -1937,7 +1945,7 @@ export async function downloadETicketPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.1);
   const stripCorridorLines = stripCorridorText ? safeSplit(doc, stripCorridorText, stripTextMaxW) : [];
-  const stripH = Math.max(11.0, stripLines.length * 4.0 + stripCorridorLines.length * 3.6 + 4.4);
+  const stripH = Math.max(12.6, stripLines.length * 4.0 + stripCorridorLines.length * 3.6 + 4.4);
 
   doc.setFillColor(239, 246, 255);
   doc.setDrawColor(147, 197, 253);
@@ -1971,13 +1979,13 @@ export async function downloadETicketPdf(
   }
 
   if (uniqueCarrierCodes.length > 0) {
-    const stripBadgeSize = 7.4;
+    const stripBadgeSize = 9.2;
     let bx = pageWidth - marginX - 2.4 - stripBadgeSize;
     const by = y + (stripH - stripBadgeSize) / 2;
     for (let i = uniqueCarrierCodes.length - 1; i >= 0; i--) {
       const code = uniqueCarrierCodes[i];
       drawCarrierBadgeBox(doc, bx, by, code, carrierLogos.get(code), stripBadgeSize);
-      bx -= stripBadgeSize + 1.4;
+      bx -= stripBadgeSize + 1.6;
     }
   }
   y += stripH + 3.8;
@@ -2105,8 +2113,8 @@ export async function downloadETicketPdf(
     doc.line(marginX + 4.2, innerY - 1.2, pageWidth - marginX - 3.2, innerY - 1.2);
     innerY += 1.4;
 
-    const leftBlockX = marginX + 17.0;
-    drawCarrierBadgeBox(doc, marginX + 3.8, innerY + 0.5, leg.airlineCode, logoDataUrl, 11.2);
+    const leftBlockX = marginX + 19.2;
+    drawCarrierBadgeBox(doc, marginX + 3.6, innerY + 0.2, leg.airlineCode, logoDataUrl, 13.4);
 
     // Left (Departure + Terminal & Road)
     let ly = innerY + 3.4;

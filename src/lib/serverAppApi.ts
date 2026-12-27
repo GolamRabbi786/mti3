@@ -21,6 +21,7 @@ import {
   clearServerSessionState,
   getActiveAuthToken,
   getStoredServerToken,
+  getStoredServerUserRecord,
   saveServerSessionState,
   type ServerSessionUserRecord,
 } from './serverAuthSession.ts';
@@ -138,6 +139,7 @@ export async function hydrateServerSession(): Promise<{
   profile: UserProfile | null;
 }> {
   const storedTok = getStoredServerToken();
+  const storedUser = getStoredServerUserRecord();
   try {
     const data = await apiFetch<{
       authenticated: boolean;
@@ -151,11 +153,27 @@ export async function hydrateServerSession(): Promise<{
     });
     if (data.authenticated && data.user) {
       saveServerSessionState(data.token || storedTok, data.user);
-    } else {
-      clearServerSessionState();
+      return data;
+    }
+    // Keep stored session alive until user explicitly clicks Logout (prevents APK refresh/cold-start logouts)
+    if (storedTok && storedUser) {
+      return {
+        authenticated: true,
+        token: storedTok,
+        user: storedUser,
+        profile: null,
+      };
     }
     return data;
   } catch {
+    if (storedTok && storedUser) {
+      return {
+        authenticated: true,
+        token: storedTok,
+        user: storedUser,
+        profile: null,
+      };
+    }
     return { authenticated: false, user: null, profile: null };
   }
 }
@@ -721,4 +739,18 @@ export async function saveServerSettings(settings: BusinessSettings): Promise<Bu
 
 export async function seedServerStarterCatalog(): Promise<void> {
   await apiFetch<{ ok: true }>('/api/app/admin/seed', { method: 'POST' });
+}
+
+export async function seedServerDomesticFlights(): Promise<{
+  ok: true;
+  added: number;
+  total: number;
+  domesticTotal: number;
+}> {
+  return apiFetch<{
+    ok: true;
+    added: number;
+    total: number;
+    domesticTotal: number;
+  }>('/api/app/admin/manual-flights/seed-domestic', { method: 'POST' });
 }

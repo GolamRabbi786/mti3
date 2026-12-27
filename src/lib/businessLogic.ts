@@ -11,6 +11,10 @@ import type {
   FlightResult,
   GdsBookingClassAvailability,
   GdsChannelKey,
+  ManualPaymentGateway,
+  ManualPaymentGatewayAudience,
+  ManualPaymentGatewayTheme,
+  ManualPaymentGatewayType,
   PackageCategory,
   PaymentStatus,
   PaymentVerificationStatus,
@@ -25,6 +29,267 @@ import type {
 } from './types.ts';
 
 export const WALLET_PAYMENT_LABEL = 'Main Balance (Advance Deposit)';
+
+export const MANUAL_GATEWAY_METHOD_PREFIX = 'manual:';
+
+export const MANUAL_PAYMENT_GATEWAY_THEMES: Record<
+  ManualPaymentGatewayTheme,
+  {
+    label: string;
+    gradient: string;
+    softBg: string;
+    border: string;
+    accentHex: string;
+    badgeBg: string;
+    ring: string;
+  }
+> = {
+  navy: {
+    label: 'Royal Navy',
+    gradient: 'from-[#00026E] via-[#1338B8] to-[#0284C7]',
+    softBg: 'from-blue-50/95 via-indigo-50/75 to-sky-50/85',
+    border: 'border-indigo-300',
+    accentHex: '#00026E',
+    badgeBg: 'bg-indigo-100 text-[#00026E]',
+    ring: 'ring-indigo-400',
+  },
+  emerald: {
+    label: 'Emerald Teal',
+    gradient: 'from-emerald-700 via-teal-600 to-cyan-600',
+    softBg: 'from-emerald-50/95 via-teal-50/75 to-cyan-50/85',
+    border: 'border-emerald-300',
+    accentHex: '#059669',
+    badgeBg: 'bg-emerald-100 text-emerald-800',
+    ring: 'ring-emerald-400',
+  },
+  rose: {
+    label: 'Magenta Rose',
+    gradient: 'from-rose-600 via-pink-600 to-fuchsia-600',
+    softBg: 'from-rose-50/95 via-pink-50/75 to-fuchsia-50/85',
+    border: 'border-rose-300',
+    accentHex: '#E11D48',
+    badgeBg: 'bg-rose-100 text-rose-800',
+    ring: 'ring-rose-400',
+  },
+  amber: {
+    label: 'Sunset Gold',
+    gradient: 'from-amber-500 via-orange-500 to-rose-500',
+    softBg: 'from-amber-50/95 via-orange-50/75 to-yellow-50/85',
+    border: 'border-amber-300',
+    accentHex: '#D97706',
+    badgeBg: 'bg-amber-100 text-amber-900',
+    ring: 'ring-amber-400',
+  },
+  violet: {
+    label: 'Royal Violet',
+    gradient: 'from-violet-700 via-purple-600 to-fuchsia-600',
+    softBg: 'from-violet-50/95 via-purple-50/75 to-fuchsia-50/85',
+    border: 'border-violet-300',
+    accentHex: '#7C3AED',
+    badgeBg: 'bg-violet-100 text-violet-900',
+    ring: 'ring-violet-400',
+  },
+  cyan: {
+    label: 'Ocean Cyan',
+    gradient: 'from-cyan-700 via-sky-600 to-blue-700',
+    softBg: 'from-cyan-50/95 via-sky-50/75 to-blue-50/85',
+    border: 'border-cyan-300',
+    accentHex: '#0284C7',
+    badgeBg: 'bg-cyan-100 text-cyan-900',
+    ring: 'ring-cyan-400',
+  },
+  indigo: {
+    label: 'Electric Indigo',
+    gradient: 'from-indigo-700 via-blue-600 to-violet-600',
+    softBg: 'from-indigo-50/95 via-blue-50/75 to-violet-50/85',
+    border: 'border-indigo-300',
+    accentHex: '#4338CA',
+    badgeBg: 'bg-indigo-100 text-indigo-900',
+    ring: 'ring-indigo-400',
+  },
+};
+
+export const DEFAULT_MANUAL_PAYMENT_GATEWAYS: ManualPaymentGateway[] = [
+  {
+    id: 'gw_brac_bank',
+    label: 'BRAC Bank PLC (Corporate)',
+    type: 'bank',
+    providerName: 'BRAC Bank PLC',
+    accountName: 'Maliha Travels International',
+    accountNumber: '1501203948120001',
+    branch: 'Banani Branch, Dhaka',
+    routingNumber: '060260434',
+    swiftCode: 'BRAKBDDH',
+    instructions: 'Send via NPSB, RTGS, BEFTN or BRAC Astha, then enter your TrxID/UTR and attach the transfer slip.',
+    badge: 'Corporate',
+    theme: 'navy',
+    audience: 'all',
+    requireTrxId: true,
+    requireSlip: true,
+    active: true,
+    displayOrder: 0,
+    logoBrand: 'brac',
+  },
+  {
+    id: 'gw_ebl_bank',
+    label: 'Eastern Bank PLC (Corporate)',
+    type: 'bank',
+    providerName: 'Eastern Bank PLC',
+    accountName: 'Maliha Travels International',
+    accountNumber: '1041070441298',
+    branch: 'Gulshan Branch, Dhaka',
+    routingNumber: '095261724',
+    swiftCode: 'EBLDBDDH',
+    instructions: 'Send via NPSB, RTGS, BEFTN or EBL Skybanking, then enter your reference ID and attach the deposit slip.',
+    badge: 'Instant',
+    theme: 'amber',
+    audience: 'all',
+    requireTrxId: true,
+    requireSlip: true,
+    active: true,
+    displayOrder: 1,
+    logoBrand: 'ebl',
+  },
+];
+
+const VALID_MANUAL_GW_TYPES = new Set<ManualPaymentGatewayType>(['bank', 'mfs', 'card', 'other']);
+const VALID_MANUAL_GW_AUDIENCES = new Set<ManualPaymentGatewayAudience>(['all', 'customer', 'agent']);
+const VALID_MANUAL_GW_THEMES = new Set<ManualPaymentGatewayTheme>([
+  'navy',
+  'emerald',
+  'rose',
+  'amber',
+  'violet',
+  'cyan',
+  'indigo',
+]);
+
+export function makeManualGatewayMethodId(gatewayId: string): string {
+  return `${MANUAL_GATEWAY_METHOD_PREFIX}${gatewayId.trim()}`;
+}
+
+export function isManualGatewayMethodId(methodId?: string | null): boolean {
+  return (methodId ?? '').trim().toLowerCase().startsWith(MANUAL_GATEWAY_METHOD_PREFIX);
+}
+
+export function extractManualGatewayId(methodId?: string | null): string {
+  const raw = (methodId ?? '').trim();
+  return raw.toLowerCase().startsWith(MANUAL_GATEWAY_METHOD_PREFIX)
+    ? raw.slice(MANUAL_GATEWAY_METHOD_PREFIX.length)
+    : '';
+}
+
+export function sanitizeManualPaymentGateway(
+  input: Partial<ManualPaymentGateway> | null | undefined,
+  fallbackIndex = 0,
+): ManualPaymentGateway | null {
+  if (!input || typeof input !== 'object') return null;
+  const label = clampFieldStr(input.label ?? input.providerName, 80);
+  const providerName = clampFieldStr(input.providerName ?? input.label, 80);
+  const accountNumber = clampFieldStr(input.accountNumber, 64);
+  if (!label || !accountNumber) return null;
+
+  const rawId = clampFieldStr(input.id, 64)
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const id = rawId || `gw_${providerName.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 24)}_${fallbackIndex}`;
+  const type: ManualPaymentGatewayType = VALID_MANUAL_GW_TYPES.has(input.type as ManualPaymentGatewayType)
+    ? (input.type as ManualPaymentGatewayType)
+    : 'bank';
+  const audience: ManualPaymentGatewayAudience = VALID_MANUAL_GW_AUDIENCES.has(
+    input.audience as ManualPaymentGatewayAudience,
+  )
+    ? (input.audience as ManualPaymentGatewayAudience)
+    : 'all';
+  const theme: ManualPaymentGatewayTheme = VALID_MANUAL_GW_THEMES.has(input.theme as ManualPaymentGatewayTheme)
+    ? (input.theme as ManualPaymentGatewayTheme)
+    : type === 'mfs'
+      ? 'rose'
+      : type === 'bank'
+        ? 'navy'
+        : 'violet';
+  const orderNum = Number(input.displayOrder);
+  const displayOrder = Number.isFinite(orderNum) ? Math.max(0, Math.min(999, Math.round(orderNum))) : fallbackIndex;
+
+  return {
+    id,
+    label,
+    type,
+    providerName: providerName || label,
+    accountName: clampFieldStr(input.accountName, 100) || DEFAULT_BUSINESS_SETTINGS.companyName,
+    accountNumber,
+    branch: clampFieldStr(input.branch, 100),
+    routingNumber: clampFieldStr(input.routingNumber, 40),
+    swiftCode: clampFieldStr(input.swiftCode, 32).toUpperCase(),
+    instructions: clampFieldStr(input.instructions, 320),
+    badge: clampFieldStr(input.badge, 24) || (type === 'bank' ? 'Bank' : type === 'mfs' ? 'MFS' : 'Manual'),
+    theme,
+    audience,
+    requireTrxId: input.requireTrxId !== false,
+    requireSlip: input.requireSlip !== false,
+    active: input.active !== false,
+    displayOrder,
+    logoBrand: clampFieldStr(input.logoBrand, 24).toLowerCase(),
+  };
+}
+
+export function sanitizeManualPaymentGateways(list: unknown): ManualPaymentGateway[] {
+  if (!Array.isArray(list)) return DEFAULT_MANUAL_PAYMENT_GATEWAYS.map((g) => ({ ...g }));
+  const seen = new Set<string>();
+  const out: ManualPaymentGateway[] = [];
+  for (let i = 0; i < list.length && out.length < 30; i += 1) {
+    const clean = sanitizeManualPaymentGateway(list[i] as Partial<ManualPaymentGateway>, i);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    out.push({ ...clean, displayOrder: out.length });
+  }
+  return out;
+}
+
+export function getEffectiveManualPaymentGateways(
+  settings?: Pick<BusinessSettings, 'manualPaymentGateways'> | null,
+): ManualPaymentGateway[] {
+  if (!settings || !Array.isArray(settings.manualPaymentGateways)) {
+    return DEFAULT_MANUAL_PAYMENT_GATEWAYS.map((g) => ({ ...g }));
+  }
+  return sanitizeManualPaymentGateways(settings.manualPaymentGateways);
+}
+
+export function getVisibleManualPaymentGateways(
+  settings?: Pick<BusinessSettings, 'manualPaymentGateways'> | null,
+  options: { isAgent?: boolean; type?: ManualPaymentGatewayType } = {},
+): ManualPaymentGateway[] {
+  const isAgent = Boolean(options.isAgent);
+  return getEffectiveManualPaymentGateways(settings)
+    .filter((gw) => {
+      if (!gw.active) return false;
+      if (options.type && gw.type !== options.type) return false;
+      if (gw.audience === 'agent' && !isAgent) return false;
+      if (gw.audience === 'customer' && isAgent) return false;
+      return true;
+    })
+    .sort((a, b) => a.displayOrder - b.displayOrder);
+}
+
+export function validateManualPaymentGatewayInput(
+  input: Partial<ManualPaymentGateway>,
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+  if (!input.label || input.label.trim().length < 2) {
+    errors.push('Gateway display name must be at least 2 characters.');
+  }
+  if (!input.providerName || input.providerName.trim().length < 2) {
+    errors.push('Bank / provider name must be at least 2 characters.');
+  }
+  if (!input.accountNumber || input.accountNumber.trim().length < 4) {
+    errors.push('Account / wallet number must be at least 4 characters.');
+  }
+  if (input.type === 'bank' && (!input.accountName || input.accountName.trim().length < 2)) {
+    errors.push('Account holder name is required for bank accounts.');
+  }
+  return { valid: errors.length === 0, errors };
+}
 
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   id: 'global',
@@ -55,6 +320,7 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   enabledPaymentMethods: ['card', 'bkash', 'nagad', 'upay', 'rocket', 'tap', 'npsb', 'netbanking', 'emi'],
   enabledCardNetworks: ['visa', 'mastercard', 'amex', 'nexus', 'other'],
   paymentGatewayNote: '256-bit SSL encrypted checkout. Instant e-ticket & voucher confirmation across Bangladesh and global gateways.',
+  manualPaymentGateways: DEFAULT_MANUAL_PAYMENT_GATEWAYS,
   defaultCurrency: 'BDT',
   exchangeRateBdt: 120,
   flightMarkupPercent: 4.5,
@@ -1244,7 +1510,7 @@ export function resolvePaymentBrandKey(method?: string): ResolvedPaymentBrandKey
   if (m.includes('nexus') || m.includes('dbbl')) return 'nexus';
   if (m.includes('brac')) return 'brac';
   if (m.includes('eastern') || m.includes('ebl')) return 'ebl';
-  if (m.includes('npsb') || m.includes('rtgs')) return 'npsb';
+  if (m.includes('npsb') || m.includes('rtgs') || m.includes('bank transfer') || m.includes('city bank') || m.includes('islami') || m.includes('sonali') || m.includes('prime bank') || m.includes('mtb') || m.includes('ucb') || m.includes('standard chartered') || m.includes('hsbc')) return 'npsb';
   if (m.includes('net banking')) return 'netbanking';
   if (m.includes('emi')) return 'emi';
   if (m.includes('visa')) return 'visa';
@@ -1432,9 +1698,16 @@ export function isMerchantPromptBlocked(methodId?: string | null, mfsMode?: stri
   return isMfsPaymentMethodId(methodId) && (mfsMode ?? 'trxid').trim().toLowerCase() === 'prompt';
 }
 
-export function requiresPaymentSlipForMethod(methodId?: string | null, mfsMode?: string | null): boolean {
+export function requiresPaymentSlipForMethod(
+  methodId?: string | null,
+  mfsMode?: string | null,
+  manualGateway?: Pick<ManualPaymentGateway, 'requireSlip'> | null,
+): boolean {
   const cleanId = (methodId ?? '').trim().toLowerCase();
   if (!cleanId || cleanId === 'wallet') return false;
+  if (isManualGatewayMethodId(cleanId)) {
+    return manualGateway ? manualGateway.requireSlip !== false : true;
+  }
   if (isMfsPaymentMethodId(cleanId)) {
     return (mfsMode ?? 'trxid').trim().toLowerCase() !== 'prompt';
   }
@@ -2327,13 +2600,20 @@ export function sanitizeVisaCountryPayload(
 export function sanitizeGlobalSettingsPayload(
   settings: BusinessSettings,
   updatedBy: string,
-): { corePayload: Record<string, unknown>; flightEngineCfg: Record<string, unknown> } {
+): {
+  corePayload: Record<string, unknown>;
+  flightEngineCfg: Record<string, unknown>;
+  paymentGatewaysCfg: { manualPaymentGateways: ManualPaymentGateway[] };
+} {
   const rawCurrency = clampFieldStr(settings.defaultCurrency, 8).toUpperCase();
   const flightEngineCfg = {
     enableMultiCityFlights: settings.enableMultiCityFlights !== false,
     multiCityMaxLegs: clampBoundedInt(settings.multiCityMaxLegs ?? 4, 2, 4, 4),
     enableGdsClassMatrix: settings.enableGdsClassMatrix !== false,
     gdsDefaultSortOrder: settings.gdsDefaultSortOrder === 'cabin_order' ? 'cabin_order' : 'lowest_first',
+  };
+  const paymentGatewaysCfg = {
+    manualPaymentGateways: getEffectiveManualPaymentGateways(settings),
   };
   const corePayload: Record<string, unknown> = {
     id: 'global',
@@ -2411,7 +2691,7 @@ export function sanitizeGlobalSettingsPayload(
       : [],
     updatedBy: sanitizeFirestoreDocId(updatedBy, 'admin', 128),
   };
-  return { corePayload, flightEngineCfg };
+  return { corePayload, flightEngineCfg, paymentGatewaysCfg };
 }
 
 export function sanitizeWalletAmount(value: unknown, min = 0, max = 10000000): number {
@@ -2832,11 +3112,17 @@ export function sortFlightsByMode(
   mode: 'cheapest' | 'fastest',
   requestedCabin?: string | null,
   preferredChannelKey?: GdsChannelKey,
+  prioritizeHomeCarriers = false,
 ): FlightResult[] {
   const priceMap = new Map<string, number>();
   for (const f of flights) {
     priceMap.set(f.id, getFlightPriceForCabinAndChannel(f, requestedCabin, preferredChannelKey));
   }
+  const priorityRank = (f: FlightResult): number => {
+    if (f.carrierPriority === 'home') return 0;
+    if (f.carrierPriority === 'nearby') return 1;
+    return 2;
+  };
   return [...flights].sort((a, b) => {
     const priceA = priceMap.get(a.id) ?? a.basePrice;
     const priceB = priceMap.get(b.id) ?? b.basePrice;
@@ -2847,6 +3133,14 @@ export function sortFlightsByMode(
       if ((a.stops ?? 0) !== (b.stops ?? 0)) return (a.stops ?? 0) - (b.stops ?? 0);
       if (priceA !== priceB) return priceA - priceB;
       return String(a.departureTime).localeCompare(String(b.departureTime));
+    }
+    if (prioritizeHomeCarriers) {
+      const prA = priorityRank(a);
+      const prB = priorityRank(b);
+      if (prA !== prB) return prA - prB;
+      const directA = (a.stops ?? 0) === 0 ? 0 : 1;
+      const directB = (b.stops ?? 0) === 0 ? 0 : 1;
+      if (directA !== directB) return directA - directB;
     }
     if (priceA !== priceB) return priceA - priceB;
     if (durA !== durB) return durA - durB;

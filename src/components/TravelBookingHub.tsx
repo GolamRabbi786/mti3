@@ -12,6 +12,7 @@ import { formatDurationMinutes, MAJOR_AIRPORTS } from '../lib/travelNormalizers.
 import type { FlightResult, HotelResult, TravelPackage } from '../lib/types.ts';
 import { AirlineLogo } from './AirlineLogo.tsx';
 import type { BookingDraftTarget } from './BookingWizardModal.tsx';
+import { AnimatedSelectField } from './AnimatedFormControls.tsx';
 
 export const GENERATED_IMAGES = {
   heroLounge: '/src/assets/images/hero_aviation_lounge_1796657925060.jpg',
@@ -466,21 +467,26 @@ export function TravelBookingHub({ sectionFocus, onSelectBooking }: TravelBookin
                   />
                 </div>
 
-                <div className="lg:w-36 shrink-0">
-                  <label htmlFor="flt-cabin" className="block text-xs font-medium text-slate-700 mb-1">
+                <div className="lg:w-44 shrink-0">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
                     Cabin
                   </label>
-                  <select
-                    id="flt-cabin"
+                  <AnimatedSelectField
                     value={cabinClass}
-                    onChange={(e) => setCabinClass(e.target.value)}
-                    className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-lg bg-white"
-                  >
-                    <option value="ECO">Economy</option>
-                    <option value="PEC">Premium</option>
-                    <option value="BUS">Business</option>
-                    <option value="FST">First</option>
-                  </select>
+                    onChange={(val) => setCabinClass(val)}
+                    title="Select Cabin Class"
+                    ariaLabel="Cabin class"
+                    size="sm"
+                    accent="indigo"
+                    showDescriptionInTrigger={false}
+                    dropdownMinWidth={210}
+                    options={[
+                      { value: 'ECO', label: 'Economy', badge: 'ECO' },
+                      { value: 'PEC', label: 'Premium', badge: 'PEC' },
+                      { value: 'BUS', label: 'Business', badge: 'BUS' },
+                      { value: 'FST', label: 'First', badge: 'FST' },
+                    ]}
+                  />
                 </div>
 
                 <button
@@ -766,19 +772,24 @@ export function TravelBookingHub({ sectionFocus, onSelectBooking }: TravelBookin
                     {filteredHotels.totalItems} properties available in {hotelCity}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <select
-                      aria-label="Filter by minimum star rating"
-                      value={minStars}
-                      onChange={(e) => {
-                        setMinStars(Number(e.target.value));
+                    <AnimatedSelectField
+                      value={String(minStars)}
+                      onChange={(val) => {
+                        setMinStars(Number(val));
                         setResultsPage(1);
                       }}
-                      className="px-3 py-1.5 text-xs border border-slate-200 rounded-lg bg-white"
-                    >
-                      <option value={0}>All star ratings</option>
-                      <option value={4}>4+ Stars</option>
-                      <option value={5}>5 Stars only</option>
-                    </select>
+                      title="Minimum Star Rating"
+                      ariaLabel="Filter by minimum star rating"
+                      size="sm"
+                      accent="amber"
+                      dropdownMinWidth={210}
+                      className="min-w-[160px]"
+                      options={[
+                        { value: '0', label: 'All star ratings', badge: 'All' },
+                        { value: '4', label: '4+ Stars', badge: '4★+' },
+                        { value: '5', label: '5 Stars only', badge: '5★' },
+                      ]}
+                    />
                     <label className="flex items-center gap-2 text-xs text-slate-700 px-3 py-1.5 border border-slate-200 rounded-lg cursor-pointer">
                       <input
                         type="checkbox"
@@ -887,18 +898,23 @@ export function TravelBookingHub({ sectionFocus, onSelectBooking }: TravelBookin
               placeholder="Filter destination or code..."
               className="w-64 px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
             />
-            <select
-              aria-label="Filter packages by category"
+            <AnimatedSelectField
               value={packageCategory}
-              onChange={(e) => setPackageCategory(e.target.value)}
-              className="px-3 py-2 text-sm border border-slate-300 rounded-lg bg-white"
-            >
-              <option value="all">All Categories</option>
-              <option value="corporate_retreat">Corporate Retreats</option>
-              <option value="hotel_stay">Hotel Stays</option>
-              <option value="flight_bundle">Flight Bundles</option>
-              <option value="visa_concierge">Visa & Concierge</option>
-            </select>
+              onChange={(val) => setPackageCategory(val)}
+              title="Package Category"
+              ariaLabel="Filter packages by category"
+              size="sm"
+              accent="emerald"
+              dropdownMinWidth={230}
+              className="min-w-[190px]"
+              options={[
+                { value: 'all', label: 'All Categories', badge: 'All' },
+                { value: 'corporate_retreat', label: 'Corporate Retreats', badge: 'Corp' },
+                { value: 'hotel_stay', label: 'Hotel Stays', badge: 'Stay' },
+                { value: 'flight_bundle', label: 'Flight Bundles', badge: 'Air' },
+                { value: 'visa_concierge', label: 'Visa & Concierge', badge: 'Visa' },
+              ]}
+            />
           </div>
         </div>
 

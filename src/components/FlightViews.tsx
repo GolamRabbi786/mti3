@@ -85,7 +85,7 @@ import {
 import { fetchUserTravelers, payBookingWithMainBalance } from '../lib/firestoreService.ts';
 import { buildFlightItineraryMeta } from '../lib/eticketPdf.ts';
 import { computeArrivalDayOffset, formatOfferExpiryLabel } from '../lib/duffel.ts';
-import { formatFlightDistance, resolveFlightSegmentDistance } from '../lib/iataDirectory.ts';
+import { findAirportByCode, formatFlightDistance, getCountryNameFromCode, resolveFlightSegmentDistance } from '../lib/iataDirectory.ts';
 import { formatDurationMinutes } from '../lib/travelNormalizers.ts';
 import type {
   Booking,
@@ -94,10 +94,12 @@ import type {
   FlightChannelFare,
   FlightFareOption,
   FlightResult,
+  FlightRouteMeta,
   FlightRuleCondition,
   FlightScope,
   GdsBookingClassAvailability,
   GdsChannelKey,
+  NearbyCountryFlightSuggestion,
   Promotion,
   SavedTraveler,
   SearchEngineMeta,
@@ -118,10 +120,19 @@ const DOMESTIC_AIRPORT_CODES = new Set(['DAC', 'CXB', 'CGP', 'ZYL', 'SPD', 'JSR'
 
 function resolveFlightScope(f: FlightResult): FlightScope {
   if (f.flightScope) return f.flightScope;
-  return DOMESTIC_AIRPORT_CODES.has(f.origin.toUpperCase()) &&
-    DOMESTIC_AIRPORT_CODES.has(f.destination.toUpperCase())
-    ? 'domestic'
-    : 'international';
+  const o = f.origin.toUpperCase();
+  const d = f.destination.toUpperCase();
+  if (DOMESTIC_AIRPORT_CODES.has(o) && DOMESTIC_AIRPORT_CODES.has(d)) return 'domestic';
+  const oCc = f.routeOriginCountryCode || findAirportByCode(o)?.countryCode || '';
+  const dCc = f.routeDestCountryCode || findAirportByCode(d)?.countryCode || '';
+  if (oCc && dCc && oCc.toUpperCase() === dCc.toUpperCase()) return 'domestic';
+  return 'international';
+}
+
+function getDomesticScopeLabel(f: FlightResult): string {
+  const cc = f.routeOriginCountryCode || findAirportByCode(f.origin.toUpperCase())?.countryCode || '';
+  const country = cc ? getCountryNameFromCode(cc) : '';
+  return country ? `${country} Domestic` : 'Domestic Route';
 }
 
 function formatRuleConditionBadge(
@@ -386,6 +397,8 @@ interface FlightResultsViewProps {
   dataSourceNote: string;
   isLive: boolean;
   engineMeta?: SearchEngineMeta | null;
+  routeMeta?: FlightRouteMeta | null;
+  nearbyCountrySuggestions?: NearbyCountryFlightSuggestion[];
   onReSearch: (params: FlightSearchParams) => void;
   onSelectFare: (flight: FlightResult, fare: FlightFareOption) => void;
   onOpenAuth: () => void;
@@ -398,6 +411,8 @@ export function FlightResultsView({
   dataSourceNote,
   isLive,
   engineMeta,
+  routeMeta,
+  nearbyCountrySuggestions = [],
   onReSearch,
   onSelectFare,
   onOpenAuth,
@@ -406,6 +421,8 @@ export function FlightResultsView({
   const agentPricingEligible = canViewAgentFlightPrices(userProfile, userRole, settings);
   const [showAgentPrice, setShowAgentPrice] = useState(true);
   const [sortBy, setSortBy] = useState<'cheapest' | 'fastest'>('cheapest');
+  const [prioritizeHomeCarriers, setPrioritizeHomeCarriers] = useState(true);
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'home' | 'nearby' | 'global'>('all');
   const [scopeFilter, setScopeFilter] = useState<'all' | 'domestic' | 'international'>('all');
   const [selectedAirlines, setSelectedAirlines] = useState<string[]>([]);
   const [stopsFilter, setStopsFilter] = useState<'all' | 'nonstop' | '1stop' | '2stop'>('all');
@@ -439,6 +456,35 @@ export function FlightResultsView({
       ),
     [results, activeCabinCode],
   );
+
+  React.useEffect(() => {
+    setPriorityFilter('all');
+  }, [searchParams.origin, searchParams.destination]);
+
+  const priorityTierCounts = useMemo(() => {
+    let home = 0;
+    let nearby = 0;
+    let global = 0;
+    let direct = 0;
+    let nearbyDirect = 0;
+    for (const f of cabinMatchedResults) {
+      const isDirect = (f.stops ?? 0) === 0;
+      if (isDirect) direct += 1;
+      if (f.carrierPriority === 'home') home += 1;
+      else if (f.carrierPriority === 'nearby') {
+        nearby += 1;
+        if (isDirect) nearbyDirect += 1;
+      } else global += 1;
+    }
+    return {
+      all: cabinMatchedResults.length,
+      home,
+      nearby,
+      global,
+      direct,
+      nearbyDirect,
+    };
+  }, [cabinMatchedResults]);
 
   React.useEffect(() => {
     if (!drawerFlight) return;
@@ -716,6 +762,10 @@ export function FlightResultsView({
 
   const preSortFiltered = useMemo(() => {
     return cabinMatchedResults.filter((f) => {
+      if (priorityFilter !== 'all') {
+        const tier = f.carrierPriority || 'global';
+        if (tier !== priorityFilter) return false;
+      }
       if (scopeFilter !== 'all' && resolveFlightScope(f) !== scopeFilter) return false;
       if (selectedAirlines.length > 0 && !selectedAirlines.includes(f.airline)) return false;
       if (stopsFilter === 'nonstop' && f.stops !== 0) return false;
@@ -732,16 +782,16 @@ export function FlightResultsView({
       }
       return true;
     });
-  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey, scopeFilter, selectedAirlines, stopsFilter, maxPriceLimit, timeSlot]);
+  }, [cabinMatchedResults, activeCabinCode, preferredChannelKey, priorityFilter, scopeFilter, selectedAirlines, stopsFilter, maxPriceLimit, timeSlot]);
 
   const filteredResults = useMemo(
-    () => sortFlightsByMode(preSortFiltered, sortBy, activeCabinCode, preferredChannelKey),
-    [preSortFiltered, sortBy, activeCabinCode, preferredChannelKey],
+    () => sortFlightsByMode(preSortFiltered, sortBy, activeCabinCode, preferredChannelKey, prioritizeHomeCarriers),
+    [preSortFiltered, sortBy, activeCabinCode, preferredChannelKey, prioritizeHomeCarriers],
   );
 
   const sortSummary = useMemo(() => {
     if (preSortFiltered.length === 0) return null;
-    const byCheapest = sortFlightsByMode(preSortFiltered, 'cheapest', activeCabinCode, preferredChannelKey);
+    const byCheapest = sortFlightsByMode(preSortFiltered, 'cheapest', activeCabinCode, preferredChannelKey, false);
     const byFastest = sortFlightsByMode(preSortFiltered, 'fastest', activeCabinCode, preferredChannelKey);
     const cTop = byCheapest[0];
     const fTop = byFastest[0];
@@ -757,13 +807,14 @@ export function FlightResultsView({
 
   const activeFilterCount = useMemo(() => {
     let count = 0;
+    if (priorityFilter !== 'all') count += 1;
     if (scopeFilter !== 'all') count += 1;
     if (selectedAirlines.length > 0) count += selectedAirlines.length;
     if (stopsFilter !== 'all') count += 1;
     if (timeSlot !== 'all') count += 1;
     if (maxPriceLimit < sliderMaxPrice) count += 1;
     return count;
-  }, [scopeFilter, selectedAirlines, stopsFilter, timeSlot, maxPriceLimit, sliderMaxPrice]);
+  }, [priorityFilter, scopeFilter, selectedAirlines, stopsFilter, timeSlot, maxPriceLimit, sliderMaxPrice]);
 
   const filteredStopCounts = useMemo(() => {
     let direct = 0;
@@ -1802,6 +1853,7 @@ export function FlightResultsView({
                     <button
                       type="button"
                       onClick={() => {
+                        setPriorityFilter('all');
                         setScopeFilter('all');
                         setSelectedAirlines([]);
                         setStopsFilter('all');
@@ -2198,6 +2250,161 @@ export function FlightResultsView({
             </button>
           </div>
 
+          {/* Local Carrier Priority, Regional Coverage & Animated Nearby Strip */}
+          {(routeMeta || nearbyCountrySuggestions.length > 0) && (
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.28, ease: 'easeOut' }}
+              className="rounded-2xl border border-slate-200/90 bg-white p-3.5 sm:p-4 shadow-xs space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-[#00026E] to-sky-700 text-[#FCCD03] flex items-center justify-center shrink-0 shadow-xs">
+                    <Compass className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs sm:text-[13px] font-extrabold text-[#00026E] truncate">
+                      {routeMeta?.isDomestic
+                        ? `${routeMeta.originCountry || routeMeta.originCountryCode} Domestic · Local Airlines First`
+                        : `${routeMeta?.originCountry || routeMeta?.origin || searchParams.origin} → ${routeMeta?.destCountry || routeMeta?.destination || searchParams.destination}`}
+                      {routeMeta?.regionLabel && (
+                        <span className="font-semibold text-slate-400">{` · ${routeMeta.regionLabel}`}</span>
+                      )}
+                    </p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      <span className="font-bold text-teal-700">{priorityTierCounts.direct} direct</span>
+                      {' · '}
+                      <span className="font-semibold text-emerald-700">{priorityTierCounts.home} home</span>
+                      {' · '}
+                      <span className="font-semibold text-sky-700">
+                        {priorityTierCounts.nearby} {routeMeta?.isEuRoute ? 'EU / nearby' : 'nearby / regional'}
+                        {priorityTierCounts.nearbyDirect > 0 ? ` (${priorityTierCounts.nearbyDirect} direct)` : ''}
+                      </span>
+                      {' · '}
+                      <span className="font-semibold text-indigo-700">{priorityTierCounts.global} international</span>
+                      {' · '}
+                      <span className="font-bold text-slate-700">{priorityTierCounts.all} flights</span>
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPrioritizeHomeCarriers((v) => !v)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold border transition-all cursor-pointer ${
+                    prioritizeHomeCarriers
+                      ? 'bg-[#00026E] text-white border-[#00026E] shadow-xs'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>{prioritizeHomeCarriers ? 'Direct & Local First: ON' : 'All Prices Mixed'}</span>
+                </button>
+              </div>
+
+              {/* Animated Priority Tier Segmented Control */}
+              <div
+                role="tablist"
+                aria-label="Filter flights by airline region priority"
+                className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-100/90 border border-slate-200/80"
+              >
+                {([
+                  { key: 'all', label: 'All Flights', count: priorityTierCounts.all },
+                  { key: 'home', label: 'Home Airlines', count: priorityTierCounts.home },
+                  { key: 'nearby', label: routeMeta?.isEuRoute ? 'EU / Nearby' : 'Nearby / Regional', count: priorityTierCounts.nearby },
+                  { key: 'global', label: 'International', count: priorityTierCounts.global },
+                ] as const).map((tab) => {
+                  const isActive = priorityFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setPriorityFilter(tab.key)}
+                      className={`relative flex-1 min-w-[105px] px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        isActive ? 'text-[#00026E]' : 'text-slate-600 hover:text-[#00026E]'
+                      }`}
+                    >
+                      {isActive && (
+                        <motion.span
+                          layoutId="mtiPriorityTabBar"
+                          transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                          className="absolute inset-0 rounded-lg bg-white shadow-xs border border-slate-200/80"
+                        />
+                      )}
+                      <span className="relative z-10 inline-flex items-center justify-center gap-1.5">
+                        <span>{tab.label}</span>
+                        <span className={`tabular-nums text-[10px] font-extrabold ${isActive ? 'text-sky-700' : 'text-slate-400'}`}>
+                          {tab.count}
+                        </span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {nearbyCountrySuggestions.length > 0 && (
+                <div className="space-y-2 pt-1 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
+                      <Globe className="h-3.5 w-3.5 text-sky-600" />
+                      {routeMeta?.isEuRoute
+                        ? 'Nearby EU & European Countries · Low-Fare Flights'
+                        : 'Nearby Countries · Low-Fare International Flights'}
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-400">
+                      From {searchParams.origin}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+                    {nearbyCountrySuggestions.map((s, sIdx) => (
+                      <motion.button
+                        key={`${s.origin}_${s.destination}`}
+                        type="button"
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.22, delay: Math.min(sIdx * 0.03, 0.24), ease: 'easeOut' }}
+                        whileHover={{ y: -2 }}
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() =>
+                          onReSearch({
+                            ...searchParams,
+                            origin: s.origin,
+                            destination: s.destination,
+                            tripType: 'oneway',
+                            returnDate: '',
+                          })
+                        }
+                        className="group text-left rounded-xl border border-slate-200/90 bg-slate-50/75 hover:bg-gradient-to-br hover:from-sky-50 hover:to-indigo-50/80 hover:border-sky-300 px-2.5 py-2 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-black text-[#00026E] group-hover:text-sky-800">
+                            {s.destination}
+                          </span>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            {s.destinationCountryCode}
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-semibold text-slate-700 truncate mt-0.5">
+                          {s.destinationCity}
+                        </p>
+                        <div className="flex items-center justify-between gap-1 mt-1">
+                          <span className="text-[11px] font-black text-emerald-700 tabular-nums">
+                            {formatPrice(s.lowestFare)}
+                          </span>
+                          <span className="text-[10px] text-slate-400 tabular-nums">
+                            {formatDurationMinutes(s.durationMinutes)}
+                          </span>
+                        </div>
+                      </motion.button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          )}
+
           {/* Duffel-Style Fare, Schedule & Rules Filter Bar */}
           <div className="mti-fare-list-bg rounded-2xl border border-slate-200/90 p-3.5 shadow-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -2377,7 +2584,7 @@ export function FlightResultsView({
               <p className="text-xs text-slate-500 mt-1">Reset filters or try an adjacent date above.</p>
             </div>
           ) : (
-            filteredResults.map((flight) => {
+            filteredResults.map((flight, flightIdx) => {
               const isDuffelOffer = Boolean(flight.duffelOfferId);
               const expanded = expandedFlightId === flight.id;
               const showAdvanced = Boolean(showAdvancedByFlight[flight.id]);
@@ -2498,9 +2705,10 @@ export function FlightResultsView({
                 <motion.div
                   key={flight.id}
                   layout
-                  initial={{ opacity: 0, y: 8 }}
+                  initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.22, ease: 'easeOut' }}
+                  whileHover={{ y: -2 }}
+                  transition={{ duration: 0.24, delay: Math.min(flightIdx * 0.02, 0.3), ease: 'easeOut' }}
                   className="mti-card-interactive mti-flight-result-colorful rounded-2xl border border-slate-200/95 bg-white shadow-xs overflow-hidden"
                 >
                   <div className="mti-colorful-top-ribbon" aria-hidden="true" />
@@ -2832,7 +3040,17 @@ export function FlightResultsView({
                           {displayCabinName} ({displayRbd})
                           {activeGds?.fareBasis || activeTier?.fareBasis ? ` · ${activeTier?.fareBasis || activeGds?.fareBasis}` : ''}
                           {' · '}
-                          {resolveFlightScope(flight) === 'domestic' ? 'Domestic' : 'International'}
+                          {resolveFlightScope(flight) === 'domestic' ? getDomesticScopeLabel(flight) : 'International'}
+                          {flight.carrierPriority === 'home' && (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-sm bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-bold">
+                              Home Airline
+                            </span>
+                          )}
+                          {flight.carrierPriority === 'nearby' && (
+                            <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-sm bg-sky-50 text-sky-800 border border-sky-200 px-1.5 py-0.5 text-[10px] font-bold">
+                              Nearby · {flight.carrierCountryCode || flight.nearbyCountryLabel || 'Regional'}
+                            </span>
+                          )}
                         </span>
                         {carriageUrl && (
                           <a
@@ -4110,7 +4328,7 @@ export function FlightResultsView({
                         +{drawerFlight.loyaltyPoints ?? 120} MTI Miles
                       </p>
                       <p className="text-[10px] text-slate-500">
-                        {resolveFlightScope(drawerFlight) === 'domestic' ? 'Bangladesh Domestic' : 'International Route'}
+                        {resolveFlightScope(drawerFlight) === 'domestic' ? getDomesticScopeLabel(drawerFlight) : 'International Route'}
                       </p>
                     </div>
                   </div>

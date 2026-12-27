@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MtiApp" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/mti_navy</item>
+        <item name="android:statusBarColor">@color/mti_navy</item>
+        <item name="android:navigationBarColor">@color/mti_navy_dark</item>
+        <item name="android:colorPrimary">@color/mti_navy</item>
+        <item name="android:colorAccent">@color/mti_gold</item>
+    </style>
+    <color name="mti_navy">#00026E</color>
+    <color name="mti_navy_dark">#000147</color>
+    <color name="mti_gold">#FCCD03</color>
+</resources>

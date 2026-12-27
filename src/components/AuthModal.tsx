@@ -30,7 +30,9 @@ import { MTILogo } from './TopNav.tsx';
 interface AuthModalProps {
   open: boolean;
   initialMode?: 'signin' | 'signup';
+  reasonMessage?: string;
   onClose: () => void;
+  onDismiss?: () => void;
 }
 
 function formatAuthError(err: unknown): string {
@@ -104,7 +106,13 @@ const EMPTY_AGENT_FORM: AgentApplicationInput = {
   tinNumber: '',
 };
 
-export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalProps) {
+export function AuthModal({
+  open,
+  initialMode = 'signin',
+  reasonMessage,
+  onClose,
+  onDismiss,
+}: AuthModalProps) {
   const {
     firebaseUser,
     userProfile,
@@ -289,7 +297,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
           className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/65 backdrop-blur-[2px] p-3 sm:p-4 overflow-hidden"
-          onClick={onClose}
+          onClick={() => {
+            onDismiss?.();
+            onClose();
+          }}
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.94, y: 16 }}
@@ -304,7 +315,10 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
             <div className="mti-colorful-top-ribbon -mx-6 sm:-mx-8 -mt-6 sm:-mt-8 mb-5" aria-hidden="true" />
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => {
+                onDismiss?.();
+                onClose();
+              }}
               className="absolute right-4 top-5 p-1.5 rounded-lg text-slate-400 hover:text-[#00026E] hover:bg-blue-50 cursor-pointer"
               aria-label="Close"
             >
@@ -341,6 +355,31 @@ export function AuthModal({ open, initialMode = 'signin', onClose }: AuthModalPr
                           : 'Create your Maliha Travels International (MTI) account in seconds with Google or email.'
                         : 'Enter your registered email address to receive a password reset link.'}
               </p>
+
+              {reasonMessage && !showPendingAgentScreen && !pendingVerificationEmail && (mode === 'signin' || mode === 'signup') && (
+                <motion.div
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 28 }}
+                  role="alert"
+                  className="mt-3.5 rounded-2xl p-[1.5px] bg-gradient-to-r from-[#00026E] via-fuchsia-500 via-50% to-[#FCCD03] shadow-md"
+                >
+                  <div className="rounded-[14.5px] bg-gradient-to-br from-indigo-50/95 via-white to-amber-50/90 px-3.5 py-2.5 flex items-start gap-2.5">
+                    <span className="h-8 w-8 rounded-xl bg-gradient-to-br from-[#00026E] via-indigo-600 to-fuchsia-600 text-[#FCCD03] flex items-center justify-center shrink-0 shadow-xs">
+                      <Lock className="h-4 w-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#00026E] flex items-center gap-1">
+                        <Sparkles className="h-3 w-3 text-fuchsia-600 shrink-0" />
+                        <span>Login or Sign Up Required</span>
+                      </p>
+                      <p className="text-xs font-semibold text-slate-700 mt-0.5 leading-snug">
+                        {reasonMessage}
+                      </p>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
             </div>
 
             {showPendingAgentScreen ? (

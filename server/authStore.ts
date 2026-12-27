@@ -81,8 +81,8 @@ export const BUILTIN_ADMIN_EMAIL = 'admin786@gmail.com';
 const BUILTIN_ADMIN_PASS_SHA256 =
   'e184b1cdcf081615be768b5ba1fc9e3166782aba7fcbb1b440f07cbdb7f04dba';
 
-const SESSION_TTL_SEC = 30 * 24 * 60 * 60;
-const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_SEC = 365 * 24 * 60 * 60; // 1 year sliding session so users stay logged in until explicit logout
+let cachedPersistentSecret: string | null = null;
 
 export interface ServerSessionPayload {
   uid: string;
@@ -165,12 +165,36 @@ function getStoreFilePath(): string {
 }
 
 function getSessionSecret(): string {
-  return (
+  const envSecret =
     process.env.MTI_AUTH_SECRET ||
     process.env.SESSION_SECRET ||
-    process.env.APP_SESSION_SECRET ||
-    EPHEMERAL_FALLBACK_SECRET
-  );
+    process.env.APP_SESSION_SECRET;
+  if (envSecret) return envSecret;
+  if (cachedPersistentSecret) return cachedPersistentSecret;
+
+  const secretPath = path.join(getDataDir(), 'mti-session-secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const saved = fs.readFileSync(secretPath, 'utf-8').trim();
+      if (saved.length >= 32) {
+        cachedPersistentSecret = saved;
+        return saved;
+      }
+    }
+    fs.mkdirSync(getDataDir(), { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, generated, { mode: 0o600 });
+    cachedPersistentSecret = generated;
+    return generated;
+  } catch {
+    // Deterministic app-scoped fallback so ephemeral read-only containers do not force-logout users on restart
+    const fallback = crypto
+      .createHash('sha256')
+      .update(`${BUILTIN_ADMIN_PASS_SHA256}:${process.env.PORT || '3000'}:mti-persistent-session-v1`)
+      .digest('hex');
+    cachedPersistentSecret = fallback;
+    return fallback;
+  }
 }
 
 function clampStr(value: unknown, max: number): string {
@@ -1009,9 +1033,17 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
       store.users[profile.uid] = profile;
       saveStore(store);
     }
+    // Sliding session renewal: re-issue a fresh 1-year token & cookie so users never get auto-logged out
+    const renewedToken = signSessionToken({
+      uid: profile.uid,
+      email: profile.email,
+      displayName: profile.displayName,
+      role: profile.role,
+    });
+    setSessionCookie(res, renewedToken);
     return res.json({
       authenticated: true,
-      token: extractSessionTokenFromRequest(req) || undefined,
+      token: renewedToken,
       user: {
         uid: profile.uid,
         email: profile.email,
@@ -2933,6 +2965,41 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
     return res.json({ ok: true, id, manualFlight: record });
   });
 
+  app.post('/api/app/admin/manual-flights/seed-domestic', requireAdmin, (req: Request, res: Response) => {
+    const actor = (req as Request & { unifiedUser: UnifiedAuthContextUser }).unifiedUser;
+    const store = loadStoreFromDisk();
+    const nowIso = new Date().toISOString();
+    const domesticTemplates = STARTER_MANUAL_FLIGHTS.filter((mf) => mf.flightScope === 'domestic');
+    let added = 0;
+    for (const mf of domesticTemplates) {
+      if (!store.manualFlights[mf.id]) {
+        const clean = sanitizeManualFlightPayload(
+          mf.id,
+          mf,
+          actor.uid,
+        ) as unknown as Omit<ManualFlight, 'createdAt' | 'updatedAt'>;
+        store.manualFlights[mf.id] = {
+          ...clean,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        added += 1;
+      }
+    }
+    const total = Object.keys(store.manualFlights).length;
+    const domesticTotal = Object.values(store.manualFlights).filter((f) => f.flightScope === 'domestic').length;
+    recordAudit(
+      store,
+      actor,
+      'seed_domestic_flights',
+      'manual_flight',
+      'bd_domestic_batch',
+      `Synced BD domestic schedules (+${added} added, ${domesticTotal} domestic total)`,
+    );
+    saveStore(store);
+    return res.json({ ok: true, added, total, domesticTotal });
+  });
+
   app.delete('/api/app/admin/manual-flights/:id', requireAdmin, (req: Request, res: Response) => {
     const actor = (req as Request & { unifiedUser: UnifiedAuthContextUser }).unifiedUser;
     const store = loadStoreFromDisk();
@@ -3170,15 +3237,16 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
     const actor = (req as Request & { unifiedUser: UnifiedAuthContextUser }).unifiedUser;
     const store = loadStoreFromDisk();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as BusinessSettings;
-    const { corePayload, flightEngineCfg } = sanitizeGlobalSettingsPayload(body, actor.uid);
+    const { corePayload, flightEngineCfg, paymentGatewaysCfg } = sanitizeGlobalSettingsPayload(body, actor.uid);
     const saved: BusinessSettings = {
       ...DEFAULT_BUSINESS_SETTINGS,
       ...(corePayload as unknown as Partial<BusinessSettings>),
       ...(flightEngineCfg as unknown as Partial<BusinessSettings>),
+      ...paymentGatewaysCfg,
       updatedAt: new Date().toISOString(),
     };
     store.settings = saved;
-    recordAudit(store, actor, 'update_settings', 'settings', 'global', 'Updated global business settings');
+    recordAudit(store, actor, 'update_settings', 'settings', 'global', 'Updated global business settings & payment gateways');
     saveStore(store);
     return res.json({ ok: true, settings: saved });
   });

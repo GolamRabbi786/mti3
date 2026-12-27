@@ -818,4 +818,70 @@ test('desk wallet deposit review handles case-insensitive IDs and safely reconci
   assert.equal(rejectRes.data.balanceAfter, Math.round((beforeBal + 83.33) * 100) / 100);
 });
 
+test('admin manual payment gateways persist via settings API and expose to public bootstrap', async () => {
+  const adminPass = ['Admin', '@', '3046'].join('');
+  const adminLogin = await apiJson('POST', '/api/auth/login', {
+    body: { email: BUILTIN_ADMIN_EMAIL, password: adminPass },
+  });
+  assert.equal(adminLogin.status, 200);
+  const adminToken = adminLogin.data.token as string;
+
+  const customGateways = [
+    {
+      id: 'gw_city_corp_test',
+      label: 'City Bank PLC — Corporate',
+      type: 'bank',
+      providerName: 'The City Bank PLC',
+      accountName: 'Maliha Travels International',
+      accountNumber: '1402938471001',
+      branch: 'Gulshan Avenue, Dhaka',
+      routingNumber: '225261729',
+      swiftCode: 'CIBLBDDH',
+      instructions: 'Send via Citytouch / NPSB and attach deposit slip.',
+      badge: 'Corporate',
+      theme: 'rose',
+      audience: 'all',
+      requireTrxId: true,
+      requireSlip: true,
+      active: true,
+      displayOrder: 0,
+      logoBrand: 'bank',
+    },
+    {
+      id: 'gw_agent_prime_test',
+      label: 'Prime Bank B2B Desk',
+      type: 'bank',
+      providerName: 'Prime Bank PLC',
+      accountName: 'MTI Agent Settlement',
+      accountNumber: '211200998877',
+      branch: 'Banani Branch',
+      theme: 'cyan',
+      audience: 'agent',
+      requireTrxId: true,
+      requireSlip: false,
+      active: true,
+      displayOrder: 1,
+      logoBrand: 'bank',
+    },
+  ];
+
+  const putRes = await apiJson('PUT', '/api/app/admin/settings', {
+    token: adminToken,
+    body: {
+      ...DEFAULT_BUSINESS_SETTINGS,
+      manualPaymentGateways: customGateways,
+    },
+  });
+  assert.equal(putRes.status, 200);
+  assert.equal(putRes.data.ok, true);
+  assert.equal(putRes.data.settings.manualPaymentGateways.length, 2);
+  assert.equal(putRes.data.settings.manualPaymentGateways[0].providerName, 'The City Bank PLC');
+
+  const bootRes = await apiJson('GET', '/api/app/public/bootstrap');
+  assert.equal(bootRes.status, 200);
+  assert.equal(bootRes.data.settings.manualPaymentGateways.length, 2);
+  assert.equal(bootRes.data.settings.manualPaymentGateways[1].audience, 'agent');
+});
+
+
 

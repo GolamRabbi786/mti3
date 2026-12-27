@@ -4686,6 +4686,134 @@ test('base-only agent pricing keeps exact parity from search to booking for flig
   );
 });
 
+test('manual payment gateways sanitize, validate, filter by user/agent audience, and respect slip rules', async () => {
+  const {
+    DEFAULT_BUSINESS_SETTINGS,
+    DEFAULT_MANUAL_PAYMENT_GATEWAYS,
+    extractManualGatewayId,
+    getVisibleManualPaymentGateways,
+    isManualGatewayMethodId,
+    makeManualGatewayMethodId,
+    requiresPaymentSlipForMethod,
+    resolvePaymentBrandKey,
+    sanitizeGlobalSettingsPayload,
+    sanitizeManualPaymentGateways,
+    validateManualPaymentGatewayInput,
+  } = await import('./businessLogic.ts');
+
+  // Defaults include BRAC & EBL banks
+  assert.ok(DEFAULT_MANUAL_PAYMENT_GATEWAYS.length >= 2);
+  assert.ok(DEFAULT_MANUAL_PAYMENT_GATEWAYS.every((g) => g.type === 'bank' && g.active));
+
+  // Validation rejects incomplete entries
+  const bad = validateManualPaymentGatewayInput({
+    label: 'X',
+    providerName: '',
+    accountNumber: '12',
+    type: 'bank',
+    accountName: '',
+  });
+  assert.equal(bad.valid, false);
+  assert.ok(bad.errors.length >= 3);
+
+  // Sanitization dedupes, normalizes theme/type/SWIFT, and respects active & audience filters
+  const mixed = sanitizeManualPaymentGateways([
+    {
+      id: 'gw_city_all',
+      label: 'City Bank Corporate',
+      type: 'bank',
+      providerName: 'The City Bank PLC',
+      accountName: 'Maliha Travels International',
+      accountNumber: '1402938471001',
+      branch: 'Gulshan Branch',
+      routingNumber: '225261729',
+      swiftCode: 'ciblbddh',
+      theme: 'rose',
+      audience: 'all',
+      requireTrxId: true,
+      requireSlip: true,
+      active: true,
+      displayOrder: 2,
+    },
+    {
+      id: 'gw_b2b_agent',
+      label: 'Agent Settlement Bank',
+      type: 'bank',
+      providerName: 'Prime Bank PLC',
+      accountName: 'MTI B2B',
+      accountNumber: '211200998877',
+      theme: 'cyan',
+      audience: 'agent',
+      requireTrxId: true,
+      requireSlip: false,
+      active: true,
+      displayOrder: 1,
+    },
+    {
+      id: 'gw_retail_mfs',
+      label: 'bKash Personal Direct',
+      type: 'mfs',
+      providerName: 'bKash',
+      accountName: 'MTI Desk',
+      accountNumber: '01711-998877',
+      theme: 'rose',
+      audience: 'customer',
+      requireTrxId: true,
+      requireSlip: true,
+      active: true,
+      displayOrder: 0,
+    },
+    {
+      id: 'gw_hidden',
+      label: 'Hidden Bank',
+      type: 'bank',
+      providerName: 'Hidden PLC',
+      accountNumber: '999999999',
+      active: false,
+      audience: 'all',
+      displayOrder: 3,
+    },
+    {
+      id: 'gw_city_all', // duplicate ID must be skipped
+      label: 'Duplicate City Bank',
+      type: 'bank',
+      providerName: 'City',
+      accountNumber: '00000000',
+      active: true,
+    },
+  ]);
+
+  assert.equal(mixed.length, 4);
+  assert.equal(mixed[0].swiftCode, 'CIBLBDDH');
+
+  const testSettings = { ...DEFAULT_BUSINESS_SETTINGS, manualPaymentGateways: mixed };
+  const customerVisible = getVisibleManualPaymentGateways(testSettings, { isAgent: false });
+  const agentVisible = getVisibleManualPaymentGateways(testSettings, { isAgent: true });
+
+  assert.deepEqual(
+    customerVisible.map((g) => g.id),
+    ['gw_city_all', 'gw_retail_mfs'],
+  );
+  assert.deepEqual(
+    agentVisible.map((g) => g.id),
+    ['gw_city_all', 'gw_b2b_agent'],
+  );
+
+  // Manual method ID & slip rules
+  const manualId = makeManualGatewayMethodId('gw_b2b_agent');
+  assert.equal(isManualGatewayMethodId(manualId), true);
+  assert.equal(extractManualGatewayId(manualId), 'gw_b2b_agent');
+  assert.equal(requiresPaymentSlipForMethod(manualId, 'trxid', mixed[1]), false);
+  assert.equal(requiresPaymentSlipForMethod(manualId, 'trxid', mixed[2]), true);
+  assert.equal(resolvePaymentBrandKey('Bank Transfer (NPSB/RTGS) (The City Bank PLC)'), 'npsb');
+
+  // corePayload stays Firestore-whitelist safe while paymentGatewaysCfg carries manualPaymentGateways
+  const sanitized = sanitizeGlobalSettingsPayload(testSettings, 'srv_admin_786');
+  assert.equal('manualPaymentGateways' in sanitized.corePayload, false);
+  assert.equal(sanitized.paymentGatewaysCfg.manualPaymentGateways.length, 4);
+});
+
+
 
 
 

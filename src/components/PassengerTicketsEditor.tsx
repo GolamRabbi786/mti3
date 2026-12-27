@@ -7,6 +7,7 @@ import {
   incrementTicketNumber,
 } from '../lib/businessLogic.ts';
 import type { BookingPassenger } from '../lib/types.ts';
+import { AnimatedSelectField } from './AnimatedFormControls.tsx';
 
 interface PassengerTicketsEditorProps {
   passengers?: BookingPassenger[];
@@ -155,18 +156,17 @@ export function PassengerTicketsEditor({
                   </span>
                   {allowEditNames ? (
                     <div className="flex flex-wrap items-center gap-1.5 flex-1">
-                      <select
-                        aria-label={`Passenger ${idx + 1} title`}
+                      <AnimatedSelectField
                         value={p.title}
-                        onChange={(e) => handlePaxFieldChange(idx, 'title', e.target.value as BookingPassenger['title'])}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1 text-[11px] font-bold text-[#00026E]"
-                      >
-                        {TITLES.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => handlePaxFieldChange(idx, 'title', val as BookingPassenger['title'])}
+                        title="Passenger Title"
+                        ariaLabel={`Passenger ${idx + 1} title`}
+                        size="sm"
+                        accent="indigo"
+                        dropdownMinWidth={150}
+                        className="w-[82px] shrink-0"
+                        options={TITLES.map((t) => ({ value: t, label: t }))}
+                      />
                       <input
                         type="text"
                         aria-label={`Passenger ${idx + 1} first name`}
@@ -183,18 +183,17 @@ export function PassengerTicketsEditor({
                         placeholder="Last Name"
                         className="min-w-[88px] flex-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-bold text-slate-900"
                       />
-                      <select
-                        aria-label={`Passenger ${idx + 1} type`}
+                      <AnimatedSelectField
                         value={p.paxType}
-                        onChange={(e) => handlePaxFieldChange(idx, 'paxType', e.target.value as BookingPassenger['paxType'])}
-                        className="rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1 text-[10px] font-extrabold text-slate-700"
-                      >
-                        {PAX_TYPES.map((pt) => (
-                          <option key={pt} value={pt}>
-                            {pt}
-                          </option>
-                        ))}
-                      </select>
+                        onChange={(val) => handlePaxFieldChange(idx, 'paxType', val as BookingPassenger['paxType'])}
+                        title="Passenger Type"
+                        ariaLabel={`Passenger ${idx + 1} type`}
+                        size="sm"
+                        accent="emerald"
+                        dropdownMinWidth={170}
+                        className="w-[98px] shrink-0"
+                        options={PAX_TYPES.map((pt) => ({ value: pt, label: pt }))}
+                      />
                     </div>
                   ) : (
                     <>

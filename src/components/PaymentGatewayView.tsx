@@ -31,9 +31,14 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useAuth } from '../context/AuthContext.tsx';
 import {
   calculatePromoDiscount,
+  extractManualGatewayId,
+  getVisibleManualPaymentGateways,
+  isManualGatewayMethodId,
   isMerchantPromptBlocked,
   isMfsPaymentMethodId,
   isSyntheticGuestOrDeskUserId,
+  makeManualGatewayMethodId,
+  MANUAL_PAYMENT_GATEWAY_THEMES,
   requiresPaymentSlipForMethod,
 } from '../lib/businessLogic.ts';
 import { downloadETicketPdf } from '../lib/eticketPdf.ts';
@@ -48,7 +53,7 @@ import {
   submitBookingPaymentCustomer,
 } from '../lib/firestoreService.ts';
 import { upsertLocalBooking } from '../lib/localBookings.ts';
-import type { Booking } from '../lib/types.ts';
+import type { Booking, ManualPaymentGateway } from '../lib/types.ts';
 import { AnimatedSelectField, FieldDatePicker } from './AnimatedFormControls.tsx';
 import { InlineSpinner } from './BrandEmblems.tsx';
 import { PaymentLogo, type PaymentBrandId } from './PaymentLogos.tsx';
@@ -153,35 +158,6 @@ export const CARD_NETWORK_OPTIONS: ReadonlyArray<{
 ];
 
 const OTHER_CARD_PRESETS = ['UnionPay', 'JCB', 'Discover', 'Diners Club', 'City Bank', 'Islami Bank', 'EBL Card'];
-
-const CORPORATE_BANKS: ReadonlyArray<{
-  brandId: PaymentBrandId;
-  bankName: string;
-  accountName: string;
-  accountNumber: string;
-  branch: string;
-  routingNumber: string;
-  swiftCode: string;
-}> = [
-  {
-    brandId: 'brac',
-    bankName: 'BRAC Bank PLC',
-    accountName: 'Maliha Travels International',
-    accountNumber: '1501203948120001',
-    branch: 'Banani Branch, Dhaka',
-    routingNumber: '060260434',
-    swiftCode: 'BRAKBDDH',
-  },
-  {
-    brandId: 'ebl',
-    bankName: 'Eastern Bank PLC',
-    accountName: 'Maliha Travels International',
-    accountNumber: '1041070441298',
-    branch: 'Gulshan Branch, Dhaka',
-    routingNumber: '095261724',
-    swiftCode: 'EBLDBDDH',
-  },
-];
 
 const MFS_THEMES: Record<
   string,
@@ -330,18 +306,58 @@ export function PaymentGatewayView({
   const [slipViewerData, setSlipViewerData] = useState<PaymentSlipModalData | null>(null);
   const target = booking ?? draftBooking;
 
+  const isAgentViewer = userProfile?.role === 'agent';
+  const visibleManualGateways = useMemo(
+    () => getVisibleManualPaymentGateways(settings, { isAgent: isAgentViewer }),
+    [settings, isAgentViewer],
+  );
+  const visibleManualBanks = useMemo(
+    () => visibleManualGateways.filter((gw) => gw.type === 'bank'),
+    [visibleManualGateways],
+  );
+  const visibleManualDirectChannels = useMemo(
+    () => visibleManualGateways.filter((gw) => gw.type !== 'bank'),
+    [visibleManualGateways],
+  );
+
   const availableMethods = useMemo(() => {
     const enabled = settings.enabledPaymentMethods;
-    const base =
+    const baseRaw =
       !enabled || enabled.length === 0
         ? PAYMENT_METHODS
         : PAYMENT_METHODS.filter((m) => m.id === 'wallet' || enabled.includes(m.id));
+    const bankSummary =
+      visibleManualBanks.length > 0
+        ? `${visibleManualBanks.length} Bank${visibleManualBanks.length > 1 ? 's' : ''}: ${visibleManualBanks
+            .slice(0, 2)
+            .map((b) => b.providerName.replace(/\s*PLC$/i, ''))
+            .join(' · ')}${visibleManualBanks.length > 2 ? ` +${visibleManualBanks.length - 2}` : ''}`
+        : 'Add bank in Admin Panel';
+    const base: Array<{
+      id: string;
+      brandId: PaymentBrandId | string;
+      label: string;
+      sub: string;
+      badge: string;
+      manualGateway?: ManualPaymentGateway;
+    }> = baseRaw.map((m) =>
+      m.id === 'npsb' ? { ...m, sub: bankSummary } : { ...m },
+    );
+    const customEntries = visibleManualDirectChannels.map((gw) => ({
+      id: makeManualGatewayMethodId(gw.id),
+      brandId: gw.logoBrand || (gw.type === 'mfs' ? 'bkash' : gw.type === 'card' ? 'card' : 'bank'),
+      label: gw.label,
+      sub: `${gw.providerName} · ${gw.accountNumber}`,
+      badge: gw.badge || (gw.type === 'mfs' ? 'MFS' : 'Manual'),
+      manualGateway: gw,
+    }));
+    const combined = [...base, ...customEntries];
     if (isDepositMode) {
-      const nonWallet = base.filter((m) => m.id !== 'wallet');
+      const nonWallet = combined.filter((m) => m.id !== 'wallet');
       return nonWallet.length > 0 ? nonWallet : PAYMENT_METHODS.filter((m) => m.id !== 'wallet');
     }
-    return base.length > 0 ? base : PAYMENT_METHODS;
-  }, [settings.enabledPaymentMethods, isDepositMode]);
+    return combined.length > 0 ? combined : PAYMENT_METHODS;
+  }, [settings.enabledPaymentMethods, isDepositMode, visibleManualBanks, visibleManualDirectChannels]);
 
   const availableCardNetworks = useMemo(() => {
     const enabled = settings.enabledCardNetworks;
@@ -431,7 +447,16 @@ export function PaymentGatewayView({
 
   const [bankTrxRef, setBankTrxRef] = useState('');
   const [bankTransferDate, setBankTransferDate] = useState(() => todayLocalIso());
-  const [selectedBankCode, setSelectedBankCode] = useState<'brac' | 'ebl'>('brac');
+  const [selectedBankCode, setSelectedBankCode] = useState<string>(
+    () => visibleManualBanks[0]?.id ?? 'gw_brac_bank',
+  );
+  const [manualSenderInfo, setManualSenderInfo] = useState('');
+  const [manualTrxId, setManualTrxId] = useState('');
+  useEffect(() => {
+    if (visibleManualBanks.length > 0 && !visibleManualBanks.some((b) => b.id === selectedBankCode)) {
+      setSelectedBankCode(visibleManualBanks[0].id);
+    }
+  }, [visibleManualBanks, selectedBankCode]);
   const [copiedKey, setCopiedKey] = useState('');
   const [emiMonths, setEmiMonths] = useState('6');
 
@@ -717,6 +742,17 @@ export function PaymentGatewayView({
         setError('Please enter your bank transfer slip, UTR, or transaction reference ID (min 4 characters).');
         return;
       }
+    } else if (isManualGatewayMethodId(selectedMethod)) {
+      const gwId = extractManualGatewayId(selectedMethod);
+      const gw = visibleManualDirectChannels.find((item) => item.id === gwId);
+      if (!gw) {
+        setError('Selected payment gateway is no longer active. Please pick another channel.');
+        return;
+      }
+      if (gw.requireTrxId && manualTrxId.trim().length < 4) {
+        setError(`Please enter your ${gw.label} Transaction ID / Reference (minimum 4 characters).`);
+        return;
+      }
     } else {
       const phoneDigits = walletPhone.replace(/\D/g, '');
       if (phoneDigits.length < 10 || phoneDigits.length > 15) {
@@ -729,13 +765,20 @@ export function PaymentGatewayView({
       }
     }
 
-    if (requiresPaymentSlipForMethod(selectedMethod, mfsMode) && !paymentSlipDataUrl) {
+    const activeManualGwForSubmit = isManualGatewayMethodId(selectedMethod)
+      ? visibleManualDirectChannels.find((item) => item.id === extractManualGatewayId(selectedMethod)) ?? null
+      : selectedMethod === 'npsb' || selectedMethod === 'netbanking'
+        ? visibleManualBanks.find((b) => b.id === selectedBankCode) ?? visibleManualBanks[0] ?? null
+        : null;
+
+    if (requiresPaymentSlipForMethod(selectedMethod, mfsMode, activeManualGwForSubmit) && !paymentSlipDataUrl) {
       setError('Please upload your Payment Transaction Slip (image screenshot or PDF) so the MTI Desk can verify and confirm.');
       return;
     }
 
-    const methodObj = PAYMENT_METHODS.find((m) => m.id === selectedMethod);
-    const selectedBank = CORPORATE_BANKS.find((b) => b.brandId === selectedBankCode);
+    const methodObj = availableMethods.find((m) => m.id === selectedMethod);
+    const selectedBank =
+      visibleManualBanks.find((b) => b.id === selectedBankCode) ?? visibleManualBanks[0] ?? null;
     const effectiveCardLabel =
       selectedCardNetwork === 'other'
         ? customCardBrand.trim() || 'Bank Card'
@@ -749,30 +792,38 @@ export function PaymentGatewayView({
           : selectedMethod === 'card'
             ? `Card${networkTag}`
             : selectedMethod === 'npsb' || selectedMethod === 'netbanking'
-              ? `${methodObj?.label} (${selectedBank?.bankName || 'Bank'})`
-              : methodObj?.label || selectedMethod
+              ? `${methodObj?.label} (${selectedBank?.providerName || selectedBank?.label || 'Bank'})`
+              : isManualGatewayMethodId(selectedMethod) && activeManualGwForSubmit
+                ? `${activeManualGwForSubmit.label}`
+                : methodObj?.label || selectedMethod
     ).slice(0, 120);
 
     const last4 = cardDigits.slice(-4) || 'XXXX';
     const resolvedTrxId =
       selectedMethod === 'npsb' || selectedMethod === 'netbanking'
         ? bankTrxRef.trim().toUpperCase()
-        : isMfsPaymentMethodId(selectedMethod)
-          ? mfsTrxId.trim().toUpperCase()
-          : selectedMethod === 'card' || selectedMethod === 'emi'
-            ? (cardOrEmiTrxId.trim().toUpperCase() || `CARD-${last4}-${Date.now().toString().slice(-6)}`)
-            : `WAL-${Date.now().toString().slice(-8)}`;
+        : isManualGatewayMethodId(selectedMethod)
+          ? (manualTrxId.trim().toUpperCase() || `MAN-${Date.now().toString().slice(-6)}`)
+          : isMfsPaymentMethodId(selectedMethod)
+            ? mfsTrxId.trim().toUpperCase()
+            : selectedMethod === 'card' || selectedMethod === 'emi'
+              ? (cardOrEmiTrxId.trim().toUpperCase() || `CARD-${last4}-${Date.now().toString().slice(-6)}`)
+              : `WAL-${Date.now().toString().slice(-8)}`;
 
     const paymentNote =
       selectedMethod === 'wallet'
         ? 'Settled immediately via Main Balance'
         : selectedMethod === 'npsb' || selectedMethod === 'netbanking'
-          ? `${selectedBank?.bankName} Ref: ${resolvedTrxId} (${bankTransferDate})`
-          : selectedMethod === 'card' || selectedMethod === 'emi'
-            ? `${effectiveCardLabel} ending ${last4}${
-                selectedMethod === 'emi' ? ` · ${emiMonths}m 0% EMI` : ''
+          ? `${selectedBank?.providerName || 'Bank'} A/C ${selectedBank?.accountNumber || ''} · Ref: ${resolvedTrxId} (${bankTransferDate})`
+          : isManualGatewayMethodId(selectedMethod) && activeManualGwForSubmit
+            ? `${activeManualGwForSubmit.providerName} (${activeManualGwForSubmit.accountNumber})${
+                manualSenderInfo.trim() ? ` · From ${manualSenderInfo.trim()}` : ''
               } · TrxID: ${resolvedTrxId}`
-            : `Wallet ${walletPhone.trim()} · TrxID: ${resolvedTrxId}`;
+            : selectedMethod === 'card' || selectedMethod === 'emi'
+              ? `${effectiveCardLabel} ending ${last4}${
+                  selectedMethod === 'emi' ? ` · ${emiMonths}m 0% EMI` : ''
+                } · TrxID: ${resolvedTrxId}`
+              : `Wallet ${walletPhone.trim()} · TrxID: ${resolvedTrxId}`;
 
     setSubmitting(true);
     try {
@@ -1433,9 +1484,20 @@ export function PaymentGatewayView({
     availableMethods.find((m) => m.id === selectedMethod) ?? availableMethods[0] ?? PAYMENT_METHODS[0];
   const isCardMethod = selectedMethod === 'card' || selectedMethod === 'emi';
   const isBankTransferMethod = selectedMethod === 'npsb' || selectedMethod === 'netbanking';
+  const isManualDirectMethod = isManualGatewayMethodId(selectedMethod);
+  const activeManualDirectGateway = isManualDirectMethod
+    ? visibleManualDirectChannels.find((gw) => gw.id === extractManualGatewayId(selectedMethod)) ?? null
+    : null;
+  const activeSelectedBank = isBankTransferMethod
+    ? visibleManualBanks.find((b) => b.id === selectedBankCode) ?? visibleManualBanks[0] ?? null
+    : null;
   const isMfsMethod = isMfsPaymentMethodId(selectedMethod);
   const promptBlocked = isMerchantPromptBlocked(selectedMethod, mfsMode);
-  const slipRequiredNow = requiresPaymentSlipForMethod(selectedMethod, mfsMode);
+  const slipRequiredNow = requiresPaymentSlipForMethod(
+    selectedMethod,
+    mfsMode,
+    activeManualDirectGateway ?? activeSelectedBank,
+  );
   const mfsTheme = MFS_THEMES[selectedMethod] ?? MFS_THEMES.bkash;
   const authStages = isDepositMode
     ? ['Validating TrxID & Slip...', 'Recording Pending Deposit...', 'Preparing Deposit Verification Slip...']
@@ -2222,95 +2284,123 @@ export function PaymentGatewayView({
                 </div>
 
                 <div className="space-y-2.5">
-                  {CORPORATE_BANKS.map((bank) => {
-                    const isSelected = selectedBankCode === bank.brandId;
-                    return (
-                      <div
-                        key={bank.brandId}
-                        role="button"
-                        tabIndex={0}
-                        data-selected={isSelected ? 'true' : 'false'}
-                        onClick={() => setSelectedBankCode(bank.brandId as 'brac' | 'ebl')}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedBankCode(bank.brandId as 'brac' | 'ebl');
-                          }
-                        }}
-                        className={`mti-option-card rounded-xl border p-3.5 cursor-pointer ${
-                          isSelected
-                            ? 'border-[#00026E] bg-blue-50/50'
-                            : 'border-slate-200 bg-[#F5F7FA]'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-2.5">
-                          <div className="flex items-center gap-2.5">
-                            <PaymentLogo id={bank.brandId} size="sm" />
-                            <div>
-                              <p className="font-extrabold text-[#00026E] text-xs">{bank.bankName}</p>
-                              <p className="text-[11px] text-slate-500">{bank.branch}</p>
+                  {visibleManualBanks.length === 0 ? (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs font-semibold text-amber-900">
+                      No bank accounts are currently enabled for your account type. Please ask Admin to add a bank account in <strong>Admin Panel → Payment Gateways</strong>.
+                    </div>
+                  ) : (
+                    visibleManualBanks.map((bank) => {
+                      const isSelected = selectedBankCode === bank.id;
+                      const theme = MANUAL_PAYMENT_GATEWAY_THEMES[bank.theme] ?? MANUAL_PAYMENT_GATEWAY_THEMES.navy;
+                      return (
+                        <div
+                          key={bank.id}
+                          role="button"
+                          tabIndex={0}
+                          data-selected={isSelected ? 'true' : 'false'}
+                          onClick={() => setSelectedBankCode(bank.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setSelectedBankCode(bank.id);
+                            }
+                          }}
+                          className={`mti-gw-card mti-option-card rounded-2xl border overflow-hidden cursor-pointer ${
+                            isSelected
+                              ? `${theme.border} bg-gradient-to-br ${theme.softBg} ring-2 ${theme.ring}`
+                              : 'border-slate-200 bg-white hover:border-indigo-300'
+                          }`}
+                        >
+                          <div className={`h-1.5 w-full bg-gradient-to-r ${theme.gradient}`} />
+                          <div className="p-3.5">
+                            <div className="flex items-center justify-between gap-2 mb-2.5">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <PaymentLogo id={bank.logoBrand || 'bank'} size="sm" />
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-[#00026E] text-xs truncate">{bank.label}</p>
+                                  <p className="text-[11px] text-slate-600 truncate">
+                                    {bank.providerName}{bank.branch ? ` · ${bank.branch}` : ''}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {bank.badge && (
+                                  <span className={`rounded-md px-1.5 py-0.5 text-[9.5px] font-extrabold uppercase ${theme.badgeBg}`}>
+                                    {bank.badge}
+                                  </span>
+                                )}
+                                {isSelected ? (
+                                  <span className={`mti-check-pop inline-flex h-5 w-5 items-center justify-center rounded-full bg-gradient-to-r ${theme.gradient} text-[#FCCD03]`}>
+                                    <Check className="h-3 w-3" />
+                                  </span>
+                                ) : (
+                                  <span className="h-5 w-5 rounded-full border border-slate-300 bg-white" />
+                                )}
+                              </div>
                             </div>
-                          </div>
-                          {isSelected ? (
-                            <span className="mti-check-pop inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#00026E] text-[#FCCD03]">
-                              <Check className="h-3 w-3" />
-                            </span>
-                          ) : (
-                            <span className="h-5 w-5 rounded-full border border-slate-300 bg-white" />
-                          )}
-                        </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white rounded-lg border border-slate-200 p-2.5">
-                          <div>
-                            <span className="text-slate-400 block">Account Title</span>
-                            <strong className="text-slate-800">{bank.accountName}</strong>
-                          </div>
-                          <div className="flex items-start justify-between gap-1">
-                            <div>
-                              <span className="text-slate-400 block">SWIFT / Routing</span>
-                              <strong className="font-mono text-slate-800">
-                                {bank.swiftCode} · {bank.routingNumber}
-                              </strong>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCopyValue(`routing-${bank.brandId}`, bank.routingNumber);
-                              }}
-                              className="inline-flex items-center gap-0.5 rounded bg-slate-100 hover:bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-[#00026E] cursor-pointer shrink-0"
-                            >
-                              {copiedKey === `routing-${bank.brandId}` ? (
-                                <Check className="h-2.5 w-2.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="h-2.5 w-2.5" />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] bg-white/95 rounded-xl border border-slate-200/80 p-2.5">
+                              <div>
+                                <span className="text-slate-400 block">Account Title</span>
+                                <strong className="text-slate-800">{bank.accountName}</strong>
+                              </div>
+                              {(bank.swiftCode || bank.routingNumber) && (
+                                <div className="flex items-start justify-between gap-1">
+                                  <div>
+                                    <span className="text-slate-400 block">SWIFT / Routing</span>
+                                    <strong className="font-mono text-slate-800">
+                                      {[bank.swiftCode, bank.routingNumber].filter(Boolean).join(' · ')}
+                                    </strong>
+                                  </div>
+                                  {bank.routingNumber && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleCopyValue(`routing-${bank.id}`, bank.routingNumber || '');
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded bg-indigo-50 hover:bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-[#00026E] cursor-pointer shrink-0"
+                                    >
+                                      {copiedKey === `routing-${bank.id}` ? (
+                                        <Check className="h-2.5 w-2.5 text-emerald-600" />
+                                      ) : (
+                                        <Copy className="h-2.5 w-2.5" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
                               )}
-                            </button>
-                          </div>
-                          <div className="sm:col-span-2 pt-1.5 mt-0.5 border-t border-slate-100 flex items-center justify-between gap-2">
-                            <div>
-                              <span className="text-slate-400 mr-1.5">A/C No:</span>
-                              <strong className="font-mono text-xs text-[#00026E]">{bank.accountNumber}</strong>
+                              <div className="sm:col-span-2 pt-1.5 mt-0.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                                <div>
+                                  <span className="text-slate-400 mr-1.5">A/C No:</span>
+                                  <strong className="font-mono text-xs text-[#00026E]">{bank.accountNumber}</strong>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleCopyValue(`ac-${bank.id}`, bank.accountNumber);
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 text-[10px] font-extrabold text-[#00026E] cursor-pointer"
+                                >
+                                  {copiedKey === `ac-${bank.id}` ? (
+                                    <><Check className="h-3 w-3 text-emerald-600" /> Copied</>
+                                  ) : (
+                                    <><Copy className="h-3 w-3" /> Copy A/C</>
+                                  )}
+                                </button>
+                              </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleCopyValue(`ac-${bank.brandId}`, bank.accountNumber);
-                              }}
-                              className="inline-flex items-center gap-1 rounded bg-slate-100 hover:bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-[#00026E] cursor-pointer"
-                            >
-                              {copiedKey === `ac-${bank.brandId}` ? (
-                                <><Check className="h-3 w-3 text-emerald-600" /> Copied</>
-                              ) : (
-                                <><Copy className="h-3 w-3" /> Copy A/C</>
-                              )}
-                            </button>
+                            {bank.instructions && (
+                              <p className="mt-2 text-[10.5px] text-slate-600 bg-white/70 rounded-lg px-2.5 py-1.5 border border-white">
+                                {bank.instructions}
+                              </p>
+                            )}
                           </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
 
                 {settings.bankAccountInfo && (
@@ -2319,7 +2409,7 @@ export function PaymentGatewayView({
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1.5">
                       Transfer Date
@@ -2337,24 +2427,122 @@ export function PaymentGatewayView({
                     <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
                       {selectedMethod === 'npsb' ? 'NPSB / RTGS Reference *' : 'Net Banking Trx ID *'}
                     </label>
-                    <div className="mti-field-box mti-input-colorful min-h-[46px] rounded-xl px-3.5 py-2 flex items-center gap-2">
-                      <Building2 className="h-4 w-4 text-[#00026E]/60 shrink-0" />
-                      <input
-                        type="text"
-                        required
-                        value={bankTrxRef}
-                        onChange={(e) => setBankTrxRef(e.target.value)}
-                        placeholder="Slip / UTR / Trx ID"
-                        className="w-full text-sm font-mono font-bold text-[#00026E] bg-transparent outline-none focus:shadow-none"
-                      />
+                    <div className="mti-gw-input-shell">
+                      <div className="mti-gw-input-inner">
+                        <Building2 className="h-4 w-4 text-indigo-600 shrink-0" />
+                        <input
+                          type="text"
+                          required
+                          value={bankTrxRef}
+                          onChange={(e) => setBankTrxRef(e.target.value)}
+                          placeholder="Slip / UTR / Trx ID"
+                          className="w-full text-sm font-mono font-bold text-[#00026E]"
+                        />
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             )}
 
+            {/* 2b. Custom Admin-Added Manual Payment Gateway (MFS / Card Link / Other) */}
+            {isManualDirectMethod && activeManualDirectGateway && (() => {
+              const gw = activeManualDirectGateway;
+              const gwTheme = MANUAL_PAYMENT_GATEWAY_THEMES[gw.theme] ?? MANUAL_PAYMENT_GATEWAY_THEMES.violet;
+              return (
+                <div key={gw.id} className="mti-panel-enter space-y-3.5">
+                  <div className={`mti-gw-card rounded-2xl border-2 ${gwTheme.border} bg-gradient-to-br ${gwTheme.softBg} overflow-hidden shadow-sm`}>
+                    <div className={`h-2 w-full bg-gradient-to-r ${gwTheme.gradient}`} />
+                    <div className="p-4 space-y-3">
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <PaymentLogo id={gw.logoBrand || (gw.type === 'mfs' ? 'bkash' : 'card')} size="md" />
+                          <div className="min-w-0">
+                            <p className="text-sm font-extrabold text-[#00026E] truncate">{gw.label}</p>
+                            <p className="text-[11px] font-semibold text-slate-600 truncate">{gw.providerName}</p>
+                          </div>
+                        </div>
+                        <span className={`rounded-lg bg-gradient-to-r ${gwTheme.gradient} text-white px-2 py-0.5 text-[10px] font-extrabold uppercase shrink-0`}>
+                          {gw.badge || gw.type}
+                        </span>
+                      </div>
+
+                      <div className="rounded-xl bg-white/95 border border-white p-3 space-y-2 text-xs shadow-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-slate-400 text-[11px]">Account Title</span>
+                          <strong className="text-[#00026E]">{gw.accountName}</strong>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-2">
+                          <div>
+                            <span className="block text-[10px] uppercase font-bold text-slate-400">
+                              {gw.type === 'mfs' ? 'Wallet / Merchant Number' : 'Account / Payment Number'}
+                            </span>
+                            <strong className="font-mono text-sm text-[#00026E]">{gw.accountNumber}</strong>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyValue(`man-${gw.id}`, gw.accountNumber)}
+                            className={`inline-flex items-center gap-1 rounded-xl bg-gradient-to-r ${gwTheme.gradient} text-white px-3 py-1.5 text-[11px] font-extrabold shadow-xs cursor-pointer`}
+                          >
+                            {copiedKey === `man-${gw.id}` ? (
+                              <><Check className="h-3.5 w-3.5 text-[#FCCD03]" /> Copied</>
+                            ) : (
+                              <><Copy className="h-3.5 w-3.5" /> Copy</>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {gw.instructions && (
+                        <p className="text-[11.5px] text-slate-700 leading-relaxed bg-white/80 rounded-xl px-3 py-2 border border-white">
+                          {gw.instructions}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                      Your Sender Account / Mobile Number (Optional)
+                    </label>
+                    <div className="mti-gw-input-shell">
+                      <div className="mti-gw-input-inner">
+                        <Smartphone className="h-4 w-4 text-fuchsia-600 shrink-0" />
+                        <input
+                          type="text"
+                          value={manualSenderInfo}
+                          onChange={(e) => setManualSenderInfo(e.target.value)}
+                          placeholder={gw.type === 'mfs' ? '+880 17XX-XXXXXX' : 'Sender account name or number'}
+                          className="w-full text-sm font-bold text-[#00026E]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5">
+                      {gw.label} Transaction ID / Reference {gw.requireTrxId ? '*' : '(Optional)'}
+                    </label>
+                    <div className="mti-gw-input-shell">
+                      <div className="mti-gw-input-inner">
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+                        <input
+                          type="text"
+                          required={gw.requireTrxId}
+                          value={manualTrxId}
+                          onChange={(e) => setManualTrxId(e.target.value.toUpperCase())}
+                          placeholder="e.g. TXN8H92K4L0"
+                          className="w-full text-sm font-mono font-bold uppercase text-[#00026E]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* 3. MFS Mobile Wallets (bKash, Nagad, upay, Rocket, Tap) */}
-            {!isCardMethod && !isBankTransferMethod && selectedMethod !== 'wallet' && (
+            {!isCardMethod && !isBankTransferMethod && !isManualDirectMethod && selectedMethod !== 'wallet' && (
               <div key={selectedMethod} className="mti-panel-enter space-y-3.5">
                 <div
                   className={`rounded-xl border ${mfsTheme.border} ${mfsTheme.softBg} p-3.5 flex items-center justify-between gap-3`}

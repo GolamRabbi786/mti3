@@ -364,6 +364,38 @@ export interface Review {
   updatedAt: string | number;
 }
 
+export type ManualPaymentGatewayType = 'bank' | 'mfs' | 'card' | 'other';
+export type ManualPaymentGatewayAudience = 'all' | 'customer' | 'agent';
+export type ManualPaymentGatewayTheme =
+  | 'navy'
+  | 'emerald'
+  | 'rose'
+  | 'amber'
+  | 'violet'
+  | 'cyan'
+  | 'indigo';
+
+export interface ManualPaymentGateway {
+  id: string;
+  label: string;
+  type: ManualPaymentGatewayType;
+  providerName: string;
+  accountName: string;
+  accountNumber: string;
+  branch?: string;
+  routingNumber?: string;
+  swiftCode?: string;
+  instructions?: string;
+  badge?: string;
+  theme: ManualPaymentGatewayTheme;
+  audience: ManualPaymentGatewayAudience;
+  requireTrxId: boolean;
+  requireSlip: boolean;
+  active: boolean;
+  displayOrder: number;
+  logoBrand?: string;
+}
+
 export interface BusinessSettings {
   id: string;
   companyName: string;
@@ -392,6 +424,7 @@ export interface BusinessSettings {
   enabledPaymentMethods?: string[];
   enabledCardNetworks?: string[];
   paymentGatewayNote?: string;
+  manualPaymentGateways?: ManualPaymentGateway[];
   defaultCurrency: string;
   exchangeRateBdt?: number;
   flightMarkupPercent: number;
@@ -796,6 +829,53 @@ export interface FlightResult {
   conditionsOfCarriageUrl?: string;
   amenities?: FlightCabinAmenities;
   arrivalDayOffset?: number;
+  carrierPriority?: 'home' | 'nearby' | 'global';
+  carrierCountryCode?: string;
+  carrierCountry?: string;
+  routeOriginCountryCode?: string;
+  routeDestCountryCode?: string;
+  isNearbyCountryFlight?: boolean;
+  nearbyCountryLabel?: string;
+  carrierRegion?: string;
+  isEuCarrier?: boolean;
+  routeRegionLabel?: string;
+}
+
+export interface NearbyCountryFlightSuggestion {
+  origin: string;
+  originCity?: string;
+  originCountryCode: string;
+  destination: string;
+  destinationCity: string;
+  destinationAirport: string;
+  destinationCountry: string;
+  destinationCountryCode: string;
+  distanceKm: number;
+  durationMinutes: number;
+  lowestFare: number;
+  currency: string;
+  airlineCode: string;
+  airlineName: string;
+  reasonLabel: string;
+  isNeighborCountry: boolean;
+}
+
+export interface FlightRouteMeta {
+  origin: string;
+  destination: string;
+  originCountryCode: string;
+  originCountry: string;
+  destCountryCode: string;
+  destCountry: string;
+  isDomestic: boolean;
+  regionLabel?: string;
+  isEuRoute?: boolean;
+  euCarrierCount?: number;
+  totalCount?: number;
+  homeCarrierCount: number;
+  nearbyCarrierCount: number;
+  globalCarrierCount: number;
+  supplementedHomeFlights: boolean;
 }
 
 export type HotelMealPlanCode = 'RO' | 'BB' | 'HB';
