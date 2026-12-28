@@ -734,8 +734,8 @@ export const AdminApkPanel: React.FC = () => {
         <div className="bg-gradient-to-br from-slate-900 via-sky-950 to-blue-900 text-white p-5 sm:p-7">
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
             <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
-              <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-sky-400/25 to-blue-500/30 border border-sky-300/40 flex items-center justify-center shrink-0 shadow-lg">
-                <Monitor className="h-8 w-8 text-sky-200" />
+              <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-sky-400/25 to-blue-500/30 border border-sky-300/40 flex items-center justify-center shrink-0 shadow-lg p-1.5 overflow-hidden">
+                <img src="/icon-192.png" alt="Maliha Travels MTI Logo" className="h-full w-full object-contain rounded-xl" />
               </div>
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
@@ -745,17 +745,17 @@ export const AdminApkPanel: React.FC = () => {
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-[#FCCD03]/20 border border-[#FCCD03]/45 px-2.5 py-0.5 text-[11px] font-extrabold text-[#FCCD03]">
                     <Sparkles className="h-3 w-3" />
-                    {desktopInfo ? `v${desktopInfo.versionName} (Build ${desktopInfo.versionCode})` : 'v2.5.1 (Build 251)'}
+                    {desktopInfo ? `v${desktopInfo.versionName} (Build ${desktopInfo.versionCode})` : 'v2.5.2 (Build 252)'}
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 border border-emerald-300/35 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
                     Windows 10 / 11 · 64-bit
                   </span>
                 </div>
                 <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
-                  Maliha Travels (MTI) Computer App (.exe)
+                  Maliha Travels International — MTI (.exe)
                 </h2>
                 <p className="text-xs sm:text-sm text-sky-100/90 max-w-2xl leading-relaxed">
-                  Install the standalone Windows desktop executable (<code className="font-mono text-[#FCCD03]">.exe</code>) on any PC or laptop. Opens in its own dedicated app window with Desktop &amp; Start Menu shortcuts, permanent login profile, full Admin Panel, and multi-time daily flight schedules worldwide.
+                  Install the standalone Windows desktop executable (<code className="font-mono text-[#FCCD03]">.exe</code>) on any PC or laptop. Features the official multi-resolution MTI shield logo, animated Royal Navy &amp; Gold Windows 10/11 titlebar, animated splash screen, Desktop &amp; Start Menu shortcuts, and permanent login profile.
                 </p>
               </div>
             </div>
@@ -765,7 +765,7 @@ export const AdminApkPanel: React.FC = () => {
                 whileHover={{ y: -2, scale: 1.02 }}
                 whileTap={{ scale: 0.98 }}
                 href={desktopInfo?.downloadUrl || '/api/app/desktop/download'}
-                download={desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.1.exe'}
+                download={desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.2.exe'}
                 aria-disabled={!desktopInfo?.available && !loading}
                 className={`mti-btn-colorful mti-cta-sheen inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-sky-300 via-cyan-300 to-teal-300 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg whitespace-nowrap ${
                   !desktopInfo?.available && !loading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
@@ -802,11 +802,11 @@ export const AdminApkPanel: React.FC = () => {
           <div className="lg:col-span-7 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
-                { label: 'Installer File', value: desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.1.exe' },
+                { label: 'Installer File', value: desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.2.exe' },
                 { label: 'Architecture', value: desktopInfo?.architecture || '64-bit (x86-64 PE32+ GUI)' },
                 { label: 'Target OS', value: desktopInfo?.platform || 'Windows 10 / 11' },
                 { label: 'Binary Size', value: desktopInfo?.sizeFormatted || '—' },
-                { label: 'Engine / Language', value: desktopInfo?.language || 'Go + Win32 Native API' },
+                { label: 'Engine / Language', value: desktopInfo?.language || 'Go + Win32 + DWM Animated Titlebar' },
                 { label: 'Session Storage', value: 'Dedicated DesktopProfile (Never Auto-Logout)' },
               ].map((item) => (
                 <div key={item.label} className="rounded-xl border border-slate-200/80 bg-slate-50/75 px-3.5 py-2.5">
@@ -867,7 +867,7 @@ export const AdminApkPanel: React.FC = () => {
                 },
                 {
                   step: '2',
-                  title: 'Run Maliha-Travels-MTI-Setup-v2.5.1.exe',
+                  title: 'Run Maliha-Travels-MTI-Setup-v2.5.2.exe',
                   desc: 'Double-click the file on Windows 10 or 11. If SmartScreen shows a notice for an unsigned installer, click "More info" → "Run anyway".',
                 },
                 {

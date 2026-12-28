@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="72" height="72" fill="none">
+  <defs>
+    <linearGradient id="mtiRing" x1="0" y1="0" x2="72" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="28%" stop-color="#FCCD03" />
+      <stop offset="56%" stop-color="#10B981" />
+      <stop offset="82%" stop-color="#EC4899" />
+      <stop offset="100%" stop-color="#8B5CF6" />
+    </linearGradient>
+    <linearGradient id="mtiCrest" x1="6" y1="6" x2="66" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#00026E" />
+      <stop offset="46%" stop-color="#1D4ED8" />
+      <stop offset="78%" stop-color="#0E7490" />
+      <stop offset="100%" stop-color="#03083A" />
+    </linearGradient>
+    <radialGradient id="mtiAurora" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(52 18) rotate(130) scale(38)">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.65" />
+      <stop offset="55%" stop-color="#EC4899" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#00026E" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="mtiRim" x1="8" y1="8" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="30%" stop-color="#FCCD03" />
+      <stop offset="65%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#F472B6" />
+    </linearGradient>
+    <linearGradient id="mtiWing" x1="14" y1="48" x2="58" y2="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="45%" stop-color="#FCCD03" />
+      <stop offset="75%" stop-color="#FEF08A" />
+      <stop offset="100%" stop-color="#FFFFFF" />
+    </linearGradient>
+    <linearGradient id="mtiTail" x1="12" y1="54" x2="50" y2="12" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06B6D4" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#38BDF8" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#34D399" stop-opacity="0.68" />
+    </linearGradient>
+    <linearGradient id="mtiSky" x1="12" y1="50" x2="60" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.5" />
+      <stop offset="45%" stop-color="#38BDF8" stop-opacity="0.98" />
+      <stop offset="78%" stop-color="#FCCD03" stop-opacity="1" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="1" />
+    </linearGradient>
+    <style>
+      @keyframes mtiSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+      @keyframes mtiPulse { 0%, 100% { opacity: 0.6; } 50% { opacity: 1; } }
+      .orbit { transform-origin: 36px 36px; animation: mtiSpin 8s linear infinite; }
+      .beacon { animation: mtiPulse 1.6s ease-in-out infinite; }
+    </style>
+  </defs>
+  <!-- Colorful prismatic rounded-square badge backdrop -->
+  <rect x="2" y="2" width="68" height="68" rx="18" fill="url(#mtiRing)" />
+  <!-- Royal navy shield body -->
+  <rect x="5" y="5" width="62" height="62" rx="15" fill="url(#mtiCrest)" />
+  <rect x="5" y="5" width="62" height="62" rx="15" fill="url(#mtiAurora)" />
+  <!-- Inner shield outline -->
+  <path d="M18 10H54C59.2 10 63.5 14.3 63.5 19.5V41C63.5 53 52 61.5 36 63.5C20 61.5 8.5 53 8.5 41V19.5C8.5 14.3 12.8 10 18 10Z" stroke="url(#mtiRim)" stroke-width="2" fill="none" />
+  <!-- Swept livery ribbon -->
+  <path d="M12 45.5C19 40 28 32 40 14L50 14C40 31 29.5 43.5 14.5 52C13 50 12.3 47.8 12 45.5Z" fill="url(#mtiTail)" />
+  <!-- Orbiting radar ring -->
+  <circle class="orbit" cx="36" cy="36" r="22" stroke="#FCCD03" stroke-opacity="0.55" stroke-width="1.4" stroke-dasharray="5 4" />
+  <ellipse cx="36" cy="36" rx="22" ry="9" transform="rotate(-26 36 36)" stroke="#FFFFFF" stroke-opacity="0.42" stroke-width="1.1" />
+  <!-- Faceted golden wing "M" monogram -->
+  <path d="M16 48.5L24.8 25.5L32.4 37.8L40.4 22.8L51.2 18.5L44.2 32L38.2 45.5L32 42.8L24.8 36L20.5 48.5H16Z" fill="url(#mtiWing)" />
+  <!-- Dual contrail arc -->
+  <path d="M14 45C25.5 42.8 39.5 34.8 56 17" stroke="url(#mtiSky)" stroke-width="2.8" stroke-linecap="round" />
+  <!-- Climbing white jetliner -->
+  <path d="M57 14.2L47.2 19.6L41.4 18.6L39.2 20.5L44.6 23.2L42.5 27.6L44.8 28.6L49 24.6L54.4 26.6L56.1 24.2L52.2 21.2L58.4 15.8C59.1 15.1 58.1 13.6 57 14.2Z" fill="#FFFFFF" stroke="#00026E" stroke-opacity="0.28" stroke-width="0.6" stroke-linejoin="round" />
+  <!-- Pulsing golden beacon star -->
+  <circle class="beacon" cx="59" cy="14" r="3" fill="#FCCD03" />
+  <circle cx="59" cy="14" r="1.4" fill="#FFFFFF" />
+</svg>

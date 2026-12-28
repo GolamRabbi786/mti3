@@ -35,6 +35,7 @@ import {
 } from './lib/businessLogic.ts';
 import { applyMotionMode, getMotionMode } from './components/BrandEmblems.tsx';
 import { PageLoadingSplash } from './components/PageLoadingSplash.tsx';
+import { startBrowserTitleAnimation } from './lib/titleAnimator.ts';
 import type {
   Booking,
   FlightFareOption,
@@ -90,6 +91,11 @@ function MTIAppShell() {
   }, [firebaseUser, isPendingAgent, refreshProfile]);
   const [route, setRoute] = useState<AppRoute>('home');
   const [homeServiceTab, setHomeServiceTab] = useState<'flight' | 'hotel' | 'tour'>('flight');
+
+  // Keep the browser tab & Windows .exe window title bar branded with our animated MTI logo and route label
+  React.useEffect(() => {
+    return startBrowserTitleAnimation(route, homeServiceTab);
+  }, [route, homeServiceTab]);
 
   // Signing out must always land the traveler back on the home page.
   const wasSignedInRef = React.useRef(false);

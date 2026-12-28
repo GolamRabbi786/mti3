@@ -16,7 +16,7 @@ if [ -z "$GO_BIN" ]; then
 fi
 
 BUILD_DIR="$SCRIPT_DIR/build"
-OUT_EXE="$BUILD_DIR/Maliha-Travels-MTI-Setup-v2.5.1.exe"
+OUT_EXE="$BUILD_DIR/Maliha-Travels-MTI-Setup-v2.5.2.exe"
 PUBLIC_DIR="$ROOT_DIR/public/downloads"
 PUBLIC_EXE="$PUBLIC_DIR/maliha-travels-mti-desktop.exe"
 

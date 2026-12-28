@@ -1,0 +1,30 @@
+{
+  "name": "Maliha Travels International (MTI)",
+  "short_name": "Maliha Travels MTI",
+  "description": "Book domestic & international flights, hotels, tours, and visa services with Maliha Travels International (MTI).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#00026E",
+  "theme_color": "#00026E",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

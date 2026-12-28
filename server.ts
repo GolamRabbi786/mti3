@@ -1371,7 +1371,7 @@ async function createApp() {
 
   const resolveMtiDesktopExePath = (): string | null => {
     const candidates = [
-      path.resolve(__dirname, 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.1.exe'),
+      path.resolve(__dirname, 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.2.exe'),
       path.resolve(__dirname, 'public/downloads/maliha-travels-mti-desktop.exe'),
     ];
     return candidates.find((p) => fs.existsSync(p)) ?? null;
@@ -1400,13 +1400,13 @@ async function createApp() {
         ok: true,
         available: true,
         appName: 'Maliha Travels International — MTI Desktop',
-        fileName: 'Maliha-Travels-MTI-Setup-v2.5.1.exe',
-        versionName: '2.5.1',
-        versionCode: 251,
+        fileName: 'Maliha-Travels-MTI-Setup-v2.5.2.exe',
+        versionName: '2.5.2',
+        versionCode: 252,
         platform: 'Windows 10 / 11',
         architecture: '64-bit (x86-64 PE32+ GUI)',
-        language: 'Go + Win32 Native API',
-        installMode: 'Per-User AppData + Desktop & Start Menu Shortcuts + Uninstall Entry',
+        language: 'Go + Win32 + DWM Animated Titlebar API',
+        installMode: 'Per-User AppData + Multi-Res Logo + Desktop & Start Menu Shortcuts + Uninstall Entry',
         sizeBytes: stat.size,
         sizeFormatted,
         sha256,
@@ -1414,7 +1414,7 @@ async function createApp() {
         liveAppUrl: 'https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/',
         downloadUrl: '/api/app/desktop/download',
         staticUrl: '/downloads/maliha-travels-mti-desktop.exe',
-        sourcePath: 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.1.exe',
+        sourcePath: 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.2.exe',
       });
     } catch {
       return res.status(500).json({ ok: false, available: false, error: 'Failed to inspect Windows .exe metadata.' });
@@ -1427,7 +1427,7 @@ async function createApp() {
       return res.status(404).json({ error: 'Windows .exe file not found.' });
     }
     res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
-    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-Setup-v2.5.1.exe"');
+    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-Setup-v2.5.2.exe"');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.sendFile(exeFile);

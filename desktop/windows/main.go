@@ -19,15 +19,19 @@ import (
 //go:embed mti-icon.ico
 var embeddedIcon []byte
 
+//go:embed mti-splash-96.rgba
+var embeddedSplashLogoRGBA []byte
+
 const (
 	appName          = "Maliha Travels (MTI)"
 	appDisplayTitle  = "Maliha Travels International — MTI"
 	appFolderName    = "MalihaTravelsMTI"
 	appExeName       = "MalihaTravelsMTI.exe"
-	appVersion       = "2.5.1"
+	appVersion       = "2.5.2"
 	appPublisher     = "Maliha Travels International"
 	defaultLiveURL   = "https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/"
 	uninstallRegPath = `Software\Microsoft\Windows\CurrentVersion\Uninstall\MalihaTravelsMTI`
+	splashLogoSize   = 96
 )
 
 type appConfig struct {
@@ -37,54 +41,72 @@ type appConfig struct {
 }
 
 var (
-	user32               = syscall.NewLazyDLL("user32.dll")
-	gdi32                = syscall.NewLazyDLL("gdi32.dll")
-	kernel32             = syscall.NewLazyDLL("kernel32.dll")
-	shell32              = syscall.NewLazyDLL("shell32.dll")
-	advapi32             = syscall.NewLazyDLL("advapi32.dll")
-	procMessageBox       = user32.NewProc("MessageBoxW")
-	procShellExec        = shell32.NewProc("ShellExecuteW")
-	procRegCreate        = advapi32.NewProc("RegCreateKeyExW")
-	procRegSetVal        = advapi32.NewProc("RegSetValueExW")
-	procRegClose         = advapi32.NewProc("RegCloseKey")
-	procRegDelete        = advapi32.NewProc("RegDeleteTreeW")
-	procGetModuleHandle  = kernel32.NewProc("GetModuleHandleW")
-	procDefWindowProc    = user32.NewProc("DefWindowProcW")
-	procRegisterClassEx  = user32.NewProc("RegisterClassExW")
-	procCreateWindowEx   = user32.NewProc("CreateWindowExW")
-	procShowWindow       = user32.NewProc("ShowWindow")
-	procUpdateWindow     = user32.NewProc("UpdateWindow")
-	procDestroyWindow    = user32.NewProc("DestroyWindow")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
-	procPeekMessage      = user32.NewProc("PeekMessageW")
-	procTranslateMessage = user32.NewProc("TranslateMessage")
-	procDispatchMessage  = user32.NewProc("DispatchMessageW")
-	procBeginPaint       = user32.NewProc("BeginPaint")
-	procEndPaint         = user32.NewProc("EndPaint")
-	procInvalidateRect   = user32.NewProc("InvalidateRect")
-	procFillRect         = user32.NewProc("FillRect")
-	procCreateSolidBrush = gdi32.NewProc("CreateSolidBrush")
-	procDeleteObject     = gdi32.NewProc("DeleteObject")
-	procCreateFont       = gdi32.NewProc("CreateFontW")
-	procSelectObject     = gdi32.NewProc("SelectObject")
-	procSetTextColor     = gdi32.NewProc("SetTextColor")
-	procSetBkMode        = gdi32.NewProc("SetBkMode")
-	procDrawText         = user32.NewProc("DrawTextW")
+	user32                = syscall.NewLazyDLL("user32.dll")
+	gdi32                 = syscall.NewLazyDLL("gdi32.dll")
+	dwmapi                = syscall.NewLazyDLL("dwmapi.dll")
+	kernel32              = syscall.NewLazyDLL("kernel32.dll")
+	shell32               = syscall.NewLazyDLL("shell32.dll")
+	advapi32              = syscall.NewLazyDLL("advapi32.dll")
+	procMessageBox        = user32.NewProc("MessageBoxW")
+	procShellExec         = shell32.NewProc("ShellExecuteW")
+	procRegCreate         = advapi32.NewProc("RegCreateKeyExW")
+	procRegSetVal         = advapi32.NewProc("RegSetValueExW")
+	procRegClose          = advapi32.NewProc("RegCloseKey")
+	procRegDelete         = advapi32.NewProc("RegDeleteTreeW")
+	procGetModuleHandle   = kernel32.NewProc("GetModuleHandleW")
+	procDefWindowProc     = user32.NewProc("DefWindowProcW")
+	procRegisterClassEx   = user32.NewProc("RegisterClassExW")
+	procCreateWindowEx    = user32.NewProc("CreateWindowExW")
+	procShowWindow        = user32.NewProc("ShowWindow")
+	procUpdateWindow      = user32.NewProc("UpdateWindow")
+	procDestroyWindow     = user32.NewProc("DestroyWindow")
+	procIsWindow          = user32.NewProc("IsWindow")
+	procIsWindowVisible   = user32.NewProc("IsWindowVisible")
+	procEnumWindows       = user32.NewProc("EnumWindows")
+	procGetWindowText     = user32.NewProc("GetWindowTextW")
+	procSendMessage       = user32.NewProc("SendMessageW")
+	procLoadImage         = user32.NewProc("LoadImageW")
+	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
+	procPeekMessage       = user32.NewProc("PeekMessageW")
+	procTranslateMessage  = user32.NewProc("TranslateMessage")
+	procDispatchMessage   = user32.NewProc("DispatchMessageW")
+	procBeginPaint        = user32.NewProc("BeginPaint")
+	procEndPaint          = user32.NewProc("EndPaint")
+	procInvalidateRect    = user32.NewProc("InvalidateRect")
+	procFillRect          = user32.NewProc("FillRect")
+	procCreateSolidBrush  = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject      = gdi32.NewProc("DeleteObject")
+	procCreateFont        = gdi32.NewProc("CreateFontW")
+	procSelectObject      = gdi32.NewProc("SelectObject")
+	procSetTextColor      = gdi32.NewProc("SetTextColor")
+	procSetBkMode         = gdi32.NewProc("SetBkMode")
+	procSetDIBitsToDevice = gdi32.NewProc("SetDIBitsToDevice")
+	procDrawText          = user32.NewProc("DrawTextW")
+	procDwmSetWindowAttr  = dwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 const (
-	mbOK             = 0x00000000
-	mbYesNo          = 0x00000004
-	mbIconInfo       = 0x00000040
-	mbIconQuestion   = 0x00000020
-	mbIconError      = 0x00000010
-	idYes            = 6
-	hkeyCurrentUser  = 0x80000001
-	keyWrite         = 0x20006
-	regSZ            = 1
-	regDWORD         = 4
-	createNoWindow   = 0x08000000
-	swShowNormal     = 1
+	mbOK           = 0x00000000
+	mbYesNo        = 0x00000004
+	mbIconInfo     = 0x00000040
+	mbIconQuestion = 0x00000020
+	mbIconError    = 0x00000010
+	idYes          = 6
+	hkeyCurrentUser = 0x80000001
+	keyWrite       = 0x20006
+	regSZ          = 1
+	regDWORD       = 4
+	createNoWindow = 0x08000000
+	swShowNormal   = 1
+
+	wmSetIcon          = 0x0080
+	iconSmall          = 0
+	iconBig            = 1
+	imageIcon          = 1
+	lrLoadFromFile     = 0x00000010
+	dwmwaBorderColor   = 34
+	dwmwaCaptionColor  = 35
+	dwmwaTextColor     = 36
 )
 
 func utf16Ptr(s string) *uint16 {
@@ -121,6 +143,20 @@ func getInstallDir() string {
 	return filepath.Join(localAppData, "Programs", appFolderName)
 }
 
+func getIconFilePath() string {
+	installIcon := filepath.Join(getInstallDir(), "mti-icon.ico")
+	if len(embeddedIcon) > 0 {
+		if err := os.MkdirAll(filepath.Dir(installIcon), 0755); err == nil {
+			_ = os.WriteFile(installIcon, embeddedIcon, 0644)
+			return installIcon
+		}
+		tmpIcon := filepath.Join(os.TempDir(), "mti-icon.ico")
+		_ = os.WriteFile(tmpIcon, embeddedIcon, 0644)
+		return tmpIcon
+	}
+	return installIcon
+}
+
 func getProfileDir() string {
 	localAppData := os.Getenv("LOCALAPPDATA")
 	if localAppData == "" {
@@ -152,10 +188,8 @@ func loadConfig(urlOverride string) appConfig {
 	}
 	if strings.HasPrefix(urlOverride, "http://") || strings.HasPrefix(urlOverride, "https://") {
 		cfg.AppURL = urlOverride
-		saveConfig(cfg)
-	} else {
-		saveConfig(cfg)
 	}
+	saveConfig(cfg)
 	return cfg
 }
 
@@ -227,8 +261,8 @@ $s3.IconLocation = %s;
 $s3.Description = 'Uninstall Maliha Travels (MTI)';
 $s3.Save();
 `,
-		psQuote(desktopLnk), psQuote(targetExe), psQuote(workDir), psQuote(iconPath+",0"), psQuote("Maliha Travels International Desktop App"),
-		psQuote(startLnk), psQuote(targetExe), psQuote(workDir), psQuote(iconPath+",0"), psQuote("Maliha Travels International Desktop App"),
+		psQuote(desktopLnk), psQuote(targetExe), psQuote(workDir), psQuote(iconPath+",0"), psQuote("Maliha Travels International — MTI Desktop App"),
+		psQuote(startLnk), psQuote(targetExe), psQuote(workDir), psQuote(iconPath+",0"), psQuote("Maliha Travels International — MTI Desktop App"),
 		psQuote(uninstallLnk), psQuote(targetExe), psQuote(workDir), psQuote(iconPath+",0"),
 	)
 	runHiddenPowerShell(script)
@@ -281,7 +315,7 @@ func registerUninstallEntry(targetExe, iconPath string) {
 	}
 	defer procRegClose.Call(hKey)
 
-	regSetString(hKey, "DisplayName", appName)
+	regSetString(hKey, "DisplayName", appDisplayTitle)
 	regSetString(hKey, "DisplayVersion", appVersion)
 	regSetString(hKey, "Publisher", appPublisher)
 	regSetString(hKey, "DisplayIcon", iconPath+",0")
@@ -290,7 +324,7 @@ func registerUninstallEntry(targetExe, iconPath string) {
 	regSetString(hKey, "URLInfoAbout", defaultLiveURL)
 	regSetDword(hKey, "NoModify", 1)
 	regSetDword(hKey, "NoRepair", 1)
-	regSetDword(hKey, "EstimatedSize", 4200)
+	regSetDword(hKey, "EstimatedSize", 4400)
 }
 
 func installApp(selfPath string) (string, error) {
@@ -315,7 +349,7 @@ func installApp(selfPath string) (string, error) {
 }
 
 func uninstallApp() {
-	if messageBox(appName, "Uninstall Maliha Travels (MTI) Desktop App from this PC?\n(Your account on the server will not be affected.)", mbYesNo|mbIconQuestion) != idYes {
+	if messageBox(appDisplayTitle, "Uninstall Maliha Travels International — MTI Desktop App from this PC?\n(Your account on the server will not be affected.)", mbYesNo|mbIconQuestion) != idYes {
 		return
 	}
 	desktopLnk := filepath.Join(os.Getenv("USERPROFILE"), "Desktop", appName+".lnk")
@@ -326,12 +360,11 @@ func uninstallApp() {
 	procRegDelete.Call(hkeyCurrentUser, uintptr(unsafe.Pointer(utf16Ptr(uninstallRegPath))))
 
 	installDir := getInstallDir()
-	// Remove install folder after process exits via hidden cmd
 	cmd := exec.Command("cmd.exe", "/C", fmt.Sprintf(`timeout /t 2 /nobreak >nul & rmdir /s /q "%s"`, installDir))
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 	_ = cmd.Start()
 
-	messageBox(appName, "Maliha Travels (MTI) Desktop App has been uninstalled.", mbOK|mbIconInfo)
+	messageBox(appDisplayTitle, "Maliha Travels International — MTI Desktop App has been uninstalled.", mbOK|mbIconInfo)
 }
 
 func findAppHostBrowser() string {
@@ -360,7 +393,115 @@ func findAppHostBrowser() string {
 	return ""
 }
 
-func launchDesktopWindow(cfg appConfig) {
+func loadMultiResIcons(iconPath string) (smallIcon, bigIcon uintptr) {
+	if iconPath == "" {
+		return 0, 0
+	}
+	p := uintptr(unsafe.Pointer(utf16Ptr(iconPath)))
+	smallIcon, _, _ = procLoadImage.Call(0, p, imageIcon, 16, 16, lrLoadFromFile)
+	bigIcon, _, _ = procLoadImage.Call(0, p, imageIcon, 48, 48, lrLoadFromFile)
+	return smallIcon, bigIcon
+}
+
+func dwmSetColor(hwnd uintptr, attr uint32, colorRef uint32) {
+	c := colorRef
+	procDwmSetWindowAttr.Call(hwnd, uintptr(attr), uintptr(unsafe.Pointer(&c)), 4)
+}
+
+var foundAppHwnd uintptr
+
+func findMtiAppWindowCallback(hwnd uintptr, lParam uintptr) uintptr {
+	vis, _, _ := procIsWindowVisible.Call(hwnd)
+	if vis == 0 {
+		return 1
+	}
+	buf := make([]uint16, 256)
+	n, _, _ := procGetWindowText.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	if n == 0 {
+		return 1
+	}
+	title := syscall.UTF16ToString(buf[:n])
+	if strings.Contains(title, "Maliha Travels") {
+		foundAppHwnd = hwnd
+		return 0 // stop enumeration
+	}
+	return 1
+}
+
+// Finds the launched Edge/Chrome app window, applies the official multi-resolution MTI crest
+// icon to its top-left title bar, colors the Windows 10/11 title bar Royal Navy with Gold text,
+// and gently animates the window's glowing border accent across the MTI rainbow palette.
+func brandAndAnimateDesktopWindow(iconPath string) {
+	cb := syscall.NewCallback(findMtiAppWindowCallback)
+	var hwnd uintptr
+	for attempt := 0; attempt < 40; attempt++ {
+		foundAppHwnd = 0
+		procEnumWindows.Call(cb, 0)
+		if foundAppHwnd != 0 {
+			hwnd = foundAppHwnd
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if hwnd == 0 {
+		return
+	}
+
+	smallIcon, bigIcon := loadMultiResIcons(iconPath)
+	if smallIcon != 0 {
+		procSendMessage.Call(hwnd, wmSetIcon, iconSmall, smallIcon)
+	}
+	if bigIcon != 0 {
+		procSendMessage.Call(hwnd, wmSetIcon, iconBig, bigIcon)
+	}
+
+	// Crisp deep jewel-tone caption palette keeping Gold/White title text highly legible
+	captionColors := []uint32{
+		uint32(rgbColor(0, 2, 110)),   // Royal Navy
+		uint32(rgbColor(14, 30, 128)), // Deep Sapphire
+		uint32(rgbColor(11, 58, 108)), // Oceanic Cyan-Navy
+		uint32(rgbColor(46, 16, 101)), // Royal Indigo
+	}
+	// Vibrant prism glow cycling smoothly along the native Windows 11 border
+	borderColors := []uint32{
+		uint32(rgbColor(56, 189, 248)), // Sky Cyan
+		uint32(rgbColor(252, 205, 3)),  // MTI Gold
+		uint32(rgbColor(16, 185, 129)), // Emerald
+		uint32(rgbColor(236, 72, 153)), // Magenta
+		uint32(rgbColor(139, 92, 246)), // Violet
+		uint32(rgbColor(249, 115, 22)), // Coral
+	}
+	textGold := uint32(rgbColor(252, 205, 3))
+
+	dwmSetColor(hwnd, dwmwaTextColor, textGold)
+	dwmSetColor(hwnd, dwmwaCaptionColor, captionColors[0])
+	dwmSetColor(hwnd, dwmwaBorderColor, borderColors[0])
+
+	tick := 0
+	for {
+		alive, _, _ := procIsWindow.Call(hwnd)
+		if alive == 0 {
+			return
+		}
+		// Keep icon locked even if Chromium refreshes tab favicon metadata
+		if tick%4 == 0 {
+			if smallIcon != 0 {
+				procSendMessage.Call(hwnd, wmSetIcon, iconSmall, smallIcon)
+			}
+			if bigIcon != 0 {
+				procSendMessage.Call(hwnd, wmSetIcon, iconBig, bigIcon)
+			}
+		}
+		dwmSetColor(hwnd, dwmwaBorderColor, borderColors[tick%len(borderColors)])
+		if tick%3 == 0 {
+			dwmSetColor(hwnd, dwmwaCaptionColor, captionColors[(tick/3)%len(captionColors)])
+		}
+		tick++
+		time.Sleep(850 * time.Millisecond)
+	}
+}
+
+func launchDesktopWindow(cfg appConfig, iconPath string) bool {
 	profileDir := getProfileDir()
 	_ = os.MkdirAll(profileDir, 0755)
 
@@ -376,11 +517,12 @@ func launchDesktopWindow(cfg appConfig) {
 		cmd := exec.Command(browser, args...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow}
 		if err := cmd.Start(); err == nil {
-			return
+			// Hold briefly inside the launcher process to style & animate the native OS title bar
+			brandAndAnimateDesktopWindow(iconPath)
+			return true
 		}
 	}
 
-	// Fallback to system default browser handler if Edge/Chrome/Brave are missing
 	procShellExec.Call(
 		0,
 		uintptr(unsafe.Pointer(utf16Ptr("open"))),
@@ -389,6 +531,7 @@ func launchDesktopWindow(cfg appConfig) {
 		0,
 		swShowNormal,
 	)
+	return false
 }
 
 type winRect struct {
@@ -428,7 +571,50 @@ type winWndClassEx struct {
 	HIconSm       uintptr
 }
 
-var splashFrame uint32
+type bitmapInfoHeader struct {
+	BiSize          uint32
+	BiWidth         int32
+	BiHeight        int32
+	BiPlanes        uint16
+	BiBitCount      uint16
+	BiCompression   uint32
+	BiSizeImage     uint32
+	BiXPelsPerMeter int32
+	BiYPelsPerMeter int32
+	BiClrUsed       uint32
+	BiClrImportant  uint32
+}
+
+var (
+	splashFrame    uint32
+	splashBGRA96   []byte
+	splashIconPath string
+)
+
+func prepareSplashLogoBGRA() {
+	expected := splashLogoSize * splashLogoSize * 4
+	if len(embeddedSplashLogoRGBA) != expected {
+		return
+	}
+	// Pre-composite RGBA onto the Royal Navy splash card (#00026E) as top-down BGRA DIB pixels
+	const bgR, bgG, bgB = 6, 12, 128
+	buf := make([]byte, expected)
+	for i := 0; i < expected; i += 4 {
+		r := int(embeddedSplashLogoRGBA[i])
+		g := int(embeddedSplashLogoRGBA[i+1])
+		b := int(embeddedSplashLogoRGBA[i+2])
+		a := int(embeddedSplashLogoRGBA[i+3])
+		inv := 255 - a
+		outR := (r*a + bgR*inv) / 255
+		outG := (g*a + bgG*inv) / 255
+		outB := (b*a + bgB*inv) / 255
+		buf[i] = byte(outB)
+		buf[i+1] = byte(outG)
+		buf[i+2] = byte(outR)
+		buf[i+3] = 255
+	}
+	splashBGRA96 = buf
+}
 
 func rgbColor(r, g, b uint32) uintptr {
 	return uintptr(r | (g << 8) | (b << 16))
@@ -443,7 +629,7 @@ func fillColorRect(hdc uintptr, left, top, right, bottom int32, color uintptr) {
 	}
 }
 
-func drawCenteredText(hdc uintptr, text string, top, bottom, height int32, weight int32, color uintptr) {
+func drawTextRect(hdc uintptr, text string, left, top, right, bottom, height, weight int32, color uintptr, align uint32) {
 	font, _, _ := procCreateFont.Call(
 		uintptr(height), 0, 0, 0, uintptr(weight),
 		0, 0, 0, 1, 0, 0, 5, 0,
@@ -455,8 +641,7 @@ func drawCenteredText(hdc uintptr, text string, top, bottom, height int32, weigh
 	}
 	procSetTextColor.Call(hdc, color)
 	procSetBkMode.Call(hdc, 1) // TRANSPARENT
-	rc := winRect{Left: 20, Top: top, Right: 540, Bottom: bottom}
-	const dtCenter = 0x01
+	rc := winRect{Left: left, Top: top, Right: right, Bottom: bottom}
 	const dtVCenter = 0x04
 	const dtSingleLine = 0x20
 	procDrawText.Call(
@@ -464,7 +649,7 @@ func drawCenteredText(hdc uintptr, text string, top, bottom, height int32, weigh
 		uintptr(unsafe.Pointer(utf16Ptr(text))),
 		^uintptr(0),
 		uintptr(unsafe.Pointer(&rc)),
-		dtCenter|dtVCenter|dtSingleLine,
+		uintptr(align|dtVCenter|dtSingleLine),
 	)
 	if oldFont != 0 {
 		procSelectObject.Call(hdc, oldFont)
@@ -474,58 +659,101 @@ func drawCenteredText(hdc uintptr, text string, top, bottom, height int32, weigh
 	}
 }
 
+func drawSplashLogo(hdc uintptr, dstX, dstY int32) {
+	if len(splashBGRA96) == 0 {
+		return
+	}
+	bih := bitmapInfoHeader{
+		BiSize:        uint32(unsafe.Sizeof(bitmapInfoHeader{})),
+		BiWidth:       splashLogoSize,
+		BiHeight:      -splashLogoSize, // negative = top-down DIB
+		BiPlanes:      1,
+		BiBitCount:    32,
+		BiCompression: 0, // BI_RGB
+	}
+	procSetDIBitsToDevice.Call(
+		hdc,
+		uintptr(dstX), uintptr(dstY),
+		splashLogoSize, splashLogoSize,
+		0, 0, 0, splashLogoSize,
+		uintptr(unsafe.Pointer(&splashBGRA96[0])),
+		uintptr(unsafe.Pointer(&bih)),
+		0, // DIB_RGB_COLORS
+	)
+}
+
 func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 	const wmPaint = 0x000F
 	if msg == wmPaint {
 		var ps winPaintStruct
 		hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		if hdc != 0 {
-			// Deep royal navy backdrop
-			fillColorRect(hdc, 0, 0, 560, 210, rgbColor(0, 2, 110))
-			fillColorRect(hdc, 6, 6, 554, 204, rgbColor(6, 12, 128))
+			const w, h = 600, 224
+			// Outer royal navy frame + inner sapphire card
+			fillColorRect(hdc, 0, 0, w, h, rgbColor(0, 2, 110))
+			fillColorRect(hdc, 6, 8, w-6, h-8, rgbColor(6, 12, 128))
 
-			// Animated rainbow-aurora ribbon along top & bottom
+			// Animated rainbow-aurora ribbons along top & bottom edges
 			palette := []uintptr{
-				rgbColor(252, 205, 3),  // gold
-				rgbColor(255, 110, 82), // coral
-				rgbColor(236, 72, 153), // magenta
-				rgbColor(124, 58, 237), // violet
 				rgbColor(56, 189, 248), // sky
+				rgbColor(252, 205, 3),  // gold
 				rgbColor(16, 185, 129), // emerald
+				rgbColor(236, 72, 153), // magenta
+				rgbColor(139, 92, 246), // violet
+				rgbColor(249, 115, 22), // coral
 			}
-			const segW = 35
-			for i := int32(0); i < 16; i++ {
-				c := palette[(uint32(i)+splashFrame)%uint32(len(palette))]
-				fillColorRect(hdc, i*segW, 0, (i+1)*segW, 8, c)
-				c2 := palette[(uint32(i)+splashFrame+3)%uint32(len(palette))]
-				fillColorRect(hdc, i*segW, 202, (i+1)*segW, 210, c2)
+			const segCount = 20
+			const segW = w / segCount
+			for i := int32(0); i < segCount; i++ {
+				cTop := palette[(uint32(i)+splashFrame)%uint32(len(palette))]
+				cBot := palette[(uint32(i)+splashFrame+3)%uint32(len(palette))]
+				fillColorRect(hdc, i*segW, 0, (i+1)*segW, 9, cTop)
+				fillColorRect(hdc, i*segW, h-9, (i+1)*segW, h, cBot)
 			}
 
-			// Gold pill badge frame
-			fillColorRect(hdc, 224, 32, 336, 62, rgbColor(252, 205, 3))
-			drawCenteredText(hdc, "MTI", 32, 62, 20, 800, rgbColor(0, 2, 110))
+			// Glowing animated halo around the official MTI shield logo on the left
+			haloColor := palette[splashFrame%uint32(len(palette))]
+			fillColorRect(hdc, 28, 52, 134, 158, haloColor)
+			fillColorRect(hdc, 32, 56, 130, 154, rgbColor(6, 12, 128))
+			drawSplashLogo(hdc, 33, 57)
 
-			// Animated heading text cycling accent highlight
+			// Animated colorful title text next to logo
 			titleColors := []uintptr{
 				rgbColor(255, 255, 255),
 				rgbColor(252, 224, 92),
 				rgbColor(125, 211, 252),
-				rgbColor(253, 186, 214),
+				rgbColor(249, 168, 212),
 				rgbColor(110, 231, 183),
 			}
 			headingColor := titleColors[splashFrame%uint32(len(titleColors))]
-			drawCenteredText(hdc, "Maliha Travels International", 74, 118, 28, 800, headingColor)
-			drawCenteredText(hdc, "Desktop Edition  •  v"+appVersion, 120, 146, 15, 600, rgbColor(186, 230, 253))
+			const dtLeft = 0x00
+			const dtCenter = 0x01
 
-			// Animated progress bar track
-			fillColorRect(hdc, 110, 162, 450, 170, rgbColor(30, 41, 120))
-			barEnd := int32(110 + ((splashFrame+1)*24)%340)
-			if barEnd > 450 {
-				barEnd = 450
+			// MTI Gold Pill Badge + Tagline
+			fillColorRect(hdc, 156, 46, 220, 72, rgbColor(252, 205, 3))
+			drawTextRect(hdc, "MTI", 156, 46, 220, 72, 18, 900, rgbColor(0, 2, 110), dtCenter)
+			drawTextRect(hdc, "INTERNATIONAL  •  AIRWAYS & HOLIDAYS", 232, 46, 572, 72, 12, 800, rgbColor(125, 211, 252), dtLeft)
+
+			// Flagship animated brand heading
+			drawTextRect(hdc, "Maliha Travels International", 156, 76, 574, 122, 31, 800, headingColor, dtLeft)
+			drawTextRect(hdc, "Computer Desktop Edition  •  v"+appVersion+"  •  Live Flights, Hotels & Visa", 156, 122, 574, 148, 14, 600, rgbColor(226, 232, 240), dtLeft)
+
+			// Animated multi-color progress track
+			fillColorRect(hdc, 156, 160, 562, 172, rgbColor(24, 34, 110))
+			barFillMax := int32(562 - 156)
+			barSpan := int32(110)
+			start := int32((splashFrame * 34) % uint32(barFillMax-barSpan+40))
+			barL := int32(156) + start
+			barR := barL + barSpan
+			if barR > 562 {
+				barR = 562
 			}
-			fillColorRect(hdc, 110, 162, barEnd, 170, palette[splashFrame%uint32(len(palette))])
+			if barL < 156 {
+				barL = 156
+			}
+			fillColorRect(hdc, barL, 160, barR, 172, palette[(splashFrame+1)%uint32(len(palette))])
 
-			drawCenteredText(hdc, "Launching Desktop App…", 174, 196, 13, 600, rgbColor(226, 232, 240))
+			drawTextRect(hdc, "Launching branded desktop window with live titlebar…", 156, 178, 562, 202, 12, 600, rgbColor(186, 230, 253), dtLeft)
 		}
 		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
 		return 0
@@ -535,19 +763,23 @@ func splashWndProc(hwnd uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func showColorfulSplash() {
+	prepareSplashLogoBGRA()
 	hInst, _, _ := procGetModuleHandle.Call(0)
-	clsName := utf16Ptr("MtiColorfulSplashWnd")
+	clsName := utf16Ptr("MtiColorfulSplashWnd252")
+	smallIcon, bigIcon := loadMultiResIcons(splashIconPath)
 	wc := winWndClassEx{
 		CbSize:        uint32(unsafe.Sizeof(winWndClassEx{})),
 		LpfnWndProc:   syscall.NewCallback(splashWndProc),
 		HInstance:     hInst,
+		HIcon:         bigIcon,
+		HIconSm:       smallIcon,
 		LpszClassName: clsName,
 	}
 	procRegisterClassEx.Call(uintptr(unsafe.Pointer(&wc)))
 
 	sw, _, _ := procGetSystemMetrics.Call(0)
 	sh, _, _ := procGetSystemMetrics.Call(1)
-	const w, h = 560, 210
+	const w, h = 600, 224
 	x := (int(sw) - w) / 2
 	y := (int(sh) - h) / 2
 	if x < 0 {
@@ -578,7 +810,7 @@ func showColorfulSplash() {
 
 	var msg winMsg
 	const pmRemove = 1
-	for step := 0; step < 14; step++ {
+	for step := 0; step < 18; step++ {
 		splashFrame = uint32(step)
 		procInvalidateRect.Call(hwnd, 0, 0)
 		for {
@@ -589,7 +821,7 @@ func showColorfulSplash() {
 			procTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
 			procDispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
 		}
-		time.Sleep(95 * time.Millisecond)
+		time.Sleep(85 * time.Millisecond)
 	}
 	procDestroyWindow.Call(hwnd)
 }
@@ -617,9 +849,12 @@ func main() {
 	}
 
 	cfg := loadConfig(urlOverride)
+	iconPath := getIconFilePath()
+	splashIconPath = iconPath
+
 	selfPath, err := os.Executable()
 	if err != nil {
-		launchDesktopWindow(cfg)
+		launchDesktopWindow(cfg, iconPath)
 		return
 	}
 
@@ -627,15 +862,15 @@ func main() {
 	runningFromInstalled := strings.EqualFold(filepath.Clean(selfPath), filepath.Clean(installExe))
 
 	if doInstall {
-		target, err := installApp(selfPath)
-		if err != nil {
+		if _, err := installApp(selfPath); err != nil {
 			messageBox(appDisplayTitle, "Installation failed: "+err.Error(), mbOK|mbIconError)
 			return
 		}
-		_ = target
-		messageBox(appDisplayTitle, fmt.Sprintf("Maliha Travels International — MTI Desktop App v%s installed successfully!\n\nDesktop & Start Menu shortcuts are ready. Launching app now...", appVersion), mbOK|mbIconInfo)
+		iconPath = filepath.Join(getInstallDir(), "mti-icon.ico")
+		splashIconPath = iconPath
+		messageBox(appDisplayTitle, fmt.Sprintf("Maliha Travels International — MTI Desktop App v%s installed successfully!\n\nDesktop & Start Menu shortcuts are ready with the new colorful animated logo & titlebar. Launching app now...", appVersion), mbOK|mbIconInfo)
 		showColorfulSplash()
-		launchDesktopWindow(cfg)
+		launchDesktopWindow(cfg, iconPath)
 		return
 	}
 
@@ -643,17 +878,20 @@ func main() {
 		ans := messageBox(
 			appDisplayTitle+" — Setup v"+appVersion,
 			"Install Maliha Travels International — MTI Desktop App on this computer?\n\n"+
-				"• Yes — Install permanently (Desktop & Start Menu shortcuts + persistent login + Uninstall entry)\n"+
+				"• Yes — Install permanently (Multi-res MTI logo + colored animated titlebar + shortcuts + persistent login)\n"+
 				"• No — Open directly right now without installing",
 			mbYesNo|mbIconQuestion,
 		)
 		if ans == idYes {
 			if _, err := installApp(selfPath); err != nil {
 				messageBox(appDisplayTitle, "Could not complete install ("+err.Error()+"). Launching directly instead.", mbOK|mbIconInfo)
+			} else {
+				iconPath = filepath.Join(getInstallDir(), "mti-icon.ico")
+				splashIconPath = iconPath
 			}
 		}
 	}
 
 	showColorfulSplash()
-	launchDesktopWindow(cfg)
+	launchDesktopWindow(cfg, iconPath)
 }
