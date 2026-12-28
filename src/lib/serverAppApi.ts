@@ -707,6 +707,36 @@ export async function deleteServerAdminBooking(id: string): Promise<void> {
   });
 }
 
+export interface SaveStaffInviteResult {
+  invite: StaffInvite;
+  accountProvisioned?: boolean;
+  user?: UserProfile;
+}
+
+export async function saveServerStaffInviteResult(input: {
+  email: string;
+  displayName: string;
+  role: 'staff' | 'manager';
+  department?: string;
+  active?: boolean;
+  password?: string;
+}): Promise<SaveStaffInviteResult> {
+  const res = await apiFetch<{
+    ok: true;
+    invite: StaffInvite;
+    accountProvisioned?: boolean;
+    user?: UserProfile;
+  }>('/api/app/admin/staff-invites', {
+    method: 'POST',
+    body: input,
+  });
+  return {
+    invite: res.invite,
+    accountProvisioned: res.accountProvisioned,
+    user: res.user,
+  };
+}
+
 export async function saveServerStaffInvite(input: {
   email: string;
   displayName: string;
@@ -715,10 +745,7 @@ export async function saveServerStaffInvite(input: {
   active?: boolean;
   password?: string;
 }): Promise<StaffInvite> {
-  const res = await apiFetch<{ ok: true; invite: StaffInvite }>('/api/app/admin/staff-invites', {
-    method: 'POST',
-    body: input,
-  });
+  const res = await saveServerStaffInviteResult(input);
   return res.invite;
 }
 

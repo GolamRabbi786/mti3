@@ -9,6 +9,7 @@ import {
   buildFallbackHotels,
   buildMultiCityFallbackFlights,
   computeNightsBetween,
+  expandDailyAirlineSchedules,
   normalizeBookingHotels,
 } from './src/lib/travelNormalizers.ts';
 import {
@@ -1333,10 +1334,10 @@ async function createApp() {
         ok: true,
         available: true,
         appName: 'Maliha Travels (MTI)',
-        fileName: 'Maliha-Travels-MTI-v2.5.0.apk',
+        fileName: 'Maliha-Travels-MTI-v2.5.1.apk',
         packageName: 'com.malihatravels.app',
-        versionName: '2.5.0',
-        versionCode: 250,
+        versionName: '2.5.1',
+        versionCode: 251,
         minAndroid: 'Android 7.0+ (API 24)',
         targetAndroid: 'Android 15 (API 35)',
         language: 'Kotlin (.kt)',
@@ -1362,10 +1363,74 @@ async function createApp() {
       return res.status(404).json({ error: 'APK file not found.' });
     }
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
-    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-v2.5.0.apk"');
+    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-v2.5.1.apk"');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     return res.sendFile(apkFile);
+  });
+
+  const resolveMtiDesktopExePath = (): string | null => {
+    const candidates = [
+      path.resolve(__dirname, 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.1.exe'),
+      path.resolve(__dirname, 'public/downloads/maliha-travels-mti-desktop.exe'),
+    ];
+    return candidates.find((p) => fs.existsSync(p)) ?? null;
+  };
+
+  app.get('/api/app/desktop/info', (_req: Request, res: Response) => {
+    try {
+      const exeFile = resolveMtiDesktopExePath();
+      if (!exeFile) {
+        return res.status(404).json({
+          ok: false,
+          available: false,
+          error: 'Windows .exe file not found. Run bash desktop/windows/build-win-exe.sh to build it.',
+        });
+      }
+      const stat = fs.statSync(exeFile);
+      const buffer = fs.readFileSync(exeFile);
+      const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+      const sizeKb = Math.round(stat.size / 1024);
+      const sizeFormatted =
+        stat.size >= 1024 * 1024
+          ? `${(stat.size / (1024 * 1024)).toFixed(2)} MB`
+          : `${sizeKb} KB`;
+
+      return res.json({
+        ok: true,
+        available: true,
+        appName: 'Maliha Travels International — MTI Desktop',
+        fileName: 'Maliha-Travels-MTI-Setup-v2.5.1.exe',
+        versionName: '2.5.1',
+        versionCode: 251,
+        platform: 'Windows 10 / 11',
+        architecture: '64-bit (x86-64 PE32+ GUI)',
+        language: 'Go + Win32 Native API',
+        installMode: 'Per-User AppData + Desktop & Start Menu Shortcuts + Uninstall Entry',
+        sizeBytes: stat.size,
+        sizeFormatted,
+        sha256,
+        builtAt: stat.mtime.toISOString(),
+        liveAppUrl: 'https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/',
+        downloadUrl: '/api/app/desktop/download',
+        staticUrl: '/downloads/maliha-travels-mti-desktop.exe',
+        sourcePath: 'desktop/windows/build/Maliha-Travels-MTI-Setup-v2.5.1.exe',
+      });
+    } catch {
+      return res.status(500).json({ ok: false, available: false, error: 'Failed to inspect Windows .exe metadata.' });
+    }
+  });
+
+  app.get('/api/app/desktop/download', (_req: Request, res: Response) => {
+    const exeFile = resolveMtiDesktopExePath();
+    if (!exeFile) {
+      return res.status(404).json({ error: 'Windows .exe file not found.' });
+    }
+    res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+    res.setHeader('Content-Disposition', 'attachment; filename="Maliha-Travels-MTI-Setup-v2.5.1.exe"');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    return res.sendFile(exeFile);
   });
 
   const renderAirlineLogoSvgFallback = (code: string): Buffer => {
@@ -1849,6 +1914,8 @@ async function createApp() {
         originCountryCode,
         destCountryCode,
         minResults: MIN_RICH_RESULTS,
+        expandSchedules: true,
+        maxResults: 110,
       });
     } else {
       const rankedDuffel = annotateAndRankFlights(
@@ -1893,6 +1960,7 @@ async function createApp() {
             destCountryCode,
             excludeAirlineCodes: saturatedCodes,
             minResults: Math.min(40, targetSupplementTotal),
+            expandSchedules: false,
           }),
         );
 
@@ -1938,8 +2006,18 @@ async function createApp() {
       }
     }
 
-    const baseFlights = annotateAndRankFlights(
+    const expandedFlights = expandDailyAirlineSchedules(
       excludeDuffelAirwaysFlights(combinedFlights),
+      {
+        departureDate,
+        returnDate: effectiveReturnDate,
+        maxTotalResults: 110,
+        originCountryCode,
+        destCountryCode,
+      },
+    );
+    const baseFlights = annotateAndRankFlights(
+      excludeDuffelAirwaysFlights(expandedFlights),
       origin,
       destination,
       originCountryCode,

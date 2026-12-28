@@ -55,186 +55,187 @@ export function MTIAirlineLogo({
 
   return (
     <span className="mti-logo-group inline-flex items-center gap-2 sm:gap-2.5 select-none group shrink-0">
-      <span
-        className={`mti-crest-badge relative inline-flex items-center justify-center shrink-0 rounded-2xl p-0.5 ${
-          light
-            ? 'bg-gradient-to-br from-cyan-400/25 via-indigo-400/20 to-amber-300/25 ring-1 ring-white/25'
-            : 'mti-crest-halo bg-gradient-to-br from-blue-600/12 via-cyan-400/18 to-amber-300/22'
-        }`}
-      >
-        <svg
-          className={`${compact ? 'h-9 w-9 sm:h-10 sm:w-10' : 'h-9 w-9 sm:h-11 sm:w-11'} shrink-0 drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.06]`}
-          viewBox="0 0 72 72"
-          fill="none"
-          aria-hidden="true"
+      <span className="mti-logo-prism-ring relative inline-flex items-center justify-center shrink-0 rounded-2xl p-[2px]">
+        <span
+          className={`mti-crest-badge relative inline-flex items-center justify-center shrink-0 rounded-[14px] p-0.5 ${
+            light
+              ? 'bg-gradient-to-br from-[#0B1248] via-[#1E3A8A] to-[#0E7490]'
+              : 'mti-crest-halo bg-gradient-to-br from-[#00026E] via-blue-700 to-cyan-600'
+          }`}
         >
-          <defs>
-            <linearGradient id={crestGrad} x1="6" y1="6" x2="66" y2="66" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor={light ? '#1E40AF' : '#00026E'} />
-              <stop offset="46%" stopColor={light ? '#0F172A' : '#1D4ED8'} />
-              <stop offset="78%" stopColor={light ? '#0C4A6E' : '#0E7490'} />
-              <stop offset="100%" stopColor={light ? '#090D2E' : '#03083A'} />
-            </linearGradient>
-            <radialGradient id={auroraGlow} cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(52 18) rotate(130) scale(38)">
-              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.45" />
-              <stop offset="55%" stopColor="#818CF8" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="#00026E" stopOpacity="0" />
-            </radialGradient>
-            <linearGradient id={rimGrad} x1="8" y1="8" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#38BDF8" />
-              <stop offset="35%" stopColor="#FCCD03" />
-              <stop offset="70%" stopColor="#34D399" />
-              <stop offset="100%" stopColor="#F59E0B" />
-            </linearGradient>
-            <linearGradient id={goldGrad} x1="10" y1="8" x2="62" y2="64" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#FFF7AE" />
-              <stop offset="45%" stopColor="#FCCD03" />
-              <stop offset="100%" stopColor="#F59E0B" />
-            </linearGradient>
-            <linearGradient id={wingGrad} x1="14" y1="48" x2="58" y2="18" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#F59E0B" />
-              <stop offset="45%" stopColor="#FCCD03" />
-              <stop offset="75%" stopColor="#FEF08A" />
-              <stop offset="100%" stopColor="#FFFFFF" />
-            </linearGradient>
-            <linearGradient id={tailGrad} x1="12" y1="54" x2="50" y2="12" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#06B6D4" stopOpacity="0.22" />
-              <stop offset="50%" stopColor="#38BDF8" stopOpacity="0.46" />
-              <stop offset="100%" stopColor="#34D399" stopOpacity="0.58" />
-            </linearGradient>
-            <linearGradient id={skyArc} x1="12" y1="50" x2="60" y2="14" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#34D399" stopOpacity="0.4" />
-              <stop offset="42%" stopColor="#38BDF8" stopOpacity="0.92" />
-              <stop offset="75%" stopColor="#FCCD03" stopOpacity="0.98" />
-              <stop offset="100%" stopColor="#FFFFFF" stopOpacity="1" />
-            </linearGradient>
-          </defs>
+          <svg
+            className={`${compact ? 'h-9 w-9 sm:h-10 sm:w-10' : 'h-9 w-9 sm:h-11 sm:w-11'} shrink-0 drop-shadow-sm transition-transform duration-300 group-hover:scale-[1.07]`}
+            viewBox="0 0 72 72"
+            fill="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={crestGrad} x1="6" y1="6" x2="66" y2="66" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor={light ? '#1E40AF' : '#00026E'} />
+                <stop offset="46%" stopColor={light ? '#0F172A' : '#1D4ED8'} />
+                <stop offset="78%" stopColor={light ? '#0C4A6E' : '#0E7490'} />
+                <stop offset="100%" stopColor={light ? '#090D2E' : '#03083A'} />
+              </linearGradient>
+              <radialGradient id={auroraGlow} cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(52 18) rotate(130) scale(38)">
+                <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.55" />
+                <stop offset="55%" stopColor="#EC4899" stopOpacity="0.24" />
+                <stop offset="100%" stopColor="#00026E" stopOpacity="0" />
+              </radialGradient>
+              <linearGradient id={rimGrad} x1="8" y1="8" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#38BDF8" />
+                <stop offset="30%" stopColor="#FCCD03" />
+                <stop offset="65%" stopColor="#34D399" />
+                <stop offset="100%" stopColor="#F472B6" />
+              </linearGradient>
+              <linearGradient id={goldGrad} x1="10" y1="8" x2="62" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#FFF7AE" />
+                <stop offset="45%" stopColor="#FCCD03" />
+                <stop offset="100%" stopColor="#F59E0B" />
+              </linearGradient>
+              <linearGradient id={wingGrad} x1="14" y1="48" x2="58" y2="18" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#F59E0B" />
+                <stop offset="45%" stopColor="#FCCD03" />
+                <stop offset="75%" stopColor="#FEF08A" />
+                <stop offset="100%" stopColor="#FFFFFF" />
+              </linearGradient>
+              <linearGradient id={tailGrad} x1="12" y1="54" x2="50" y2="12" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#06B6D4" stopOpacity="0.25" />
+                <stop offset="50%" stopColor="#38BDF8" stopOpacity="0.5" />
+                <stop offset="100%" stopColor="#34D399" stopOpacity="0.62" />
+              </linearGradient>
+              <linearGradient id={skyArc} x1="12" y1="50" x2="60" y2="14" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stopColor="#34D399" stopOpacity="0.45" />
+                <stop offset="42%" stopColor="#38BDF8" stopOpacity="0.95" />
+                <stop offset="75%" stopColor="#FCCD03" stopOpacity="1" />
+                <stop offset="100%" stopColor="#FFFFFF" stopOpacity="1" />
+              </linearGradient>
+            </defs>
 
-          {/* Luxury Prism Aviation Shield */}
-          <path
-            d="M17 7H53C59.6 7 65 12.4 65 19V42.5C65 55.6 52.8 64.5 36 66.5C19.2 64.5 7 55.6 7 42.5V17C7 11.5 11.5 7 17 7Z"
-            fill={light ? 'rgba(15,23,42,0.45)' : `url(#${crestGrad})`}
-            stroke={`url(#${rimGrad})`}
-            strokeWidth="2.4"
-          />
-          <path
-            d="M17 9.5H53C58.2 9.5 62.5 13.8 62.5 19V42C62.5 53.7 51.3 61.9 36 63.9C20.7 61.9 9.5 53.7 9.5 42V17C9.5 12.9 12.9 9.5 17 9.5Z"
-            fill={`url(#${auroraGlow})`}
-          />
-
-          {/* Swept Emerald-Azure Livery Ribbon */}
-          <path
-            d="M11 45.5C18 40 27 32 39 14L50 14C40 31 28.5 43.5 13.5 52C12 50 11.3 47.8 11 45.5Z"
-            fill={`url(#${tailGrad})`}
-          />
-
-          {/* Counter-Rotating Multi-Tone Aviation Radar Rings */}
-          <circle
-            cx="36"
-            cy="36"
-            r="22.8"
-            stroke="rgba(252,205,3,0.45)"
-            strokeWidth="1.25"
-            strokeDasharray="4 3.2"
-            className="mti-orbit-spin"
-          />
-          <circle
-            cx="36"
-            cy="36"
-            r="17.8"
-            stroke="rgba(56,189,248,0.52)"
-            strokeWidth="1.1"
-            strokeDasharray="10 5"
-            className="mti-orbit-reverse"
-          />
-          <ellipse
-            cx="36"
-            cy="36"
-            rx="22.5"
-            ry="9.4"
-            transform="rotate(-26 36 36)"
-            stroke={light ? 'rgba(186,230,253,0.42)' : 'rgba(255,255,255,0.34)'}
-            strokeWidth="1.05"
-          />
-
-          {/* Faceted Twin-Wing Gold Airline "M" Monogram */}
-          <path
-            d="M16 47.5L24.8 25.8L32.2 37.5L40.2 23.2L51 19L44.2 31.8L38.2 44.8L32 42.4L24.8 35.8L20.5 47.5H16Z"
-            fill={`url(#${wingGrad})`}
-          />
-
-          {/* Dual Spectrum Contrail Flight Arc */}
-          <path
-            d="M14 44.5C25.5 42.5 39.5 34.8 56 17"
-            stroke={`url(#${skyArc})`}
-            strokeWidth="2.6"
-            strokeLinecap="round"
-            className="mti-contrail-pulse"
-          />
-          <path
-            d="M16.8 48.4C27.5 45.8 40.8 37.5 54.8 21.6"
-            stroke="#67E8F9"
-            strokeWidth="1.3"
-            strokeLinecap="round"
-            className="mti-contrail-flow"
-          />
-
-          {/* Climbing Flagship Jetliner + Pulsing Beacon */}
-          <g className="mti-jet-cruise">
+            {/* Luxury Prism Aviation Shield */}
             <path
-              d="M57 14.5L47.5 19.8L41.8 18.8L39.6 20.7L44.9 23.3L42.8 27.6L45 28.6L49.1 24.7L54.4 26.6L56.1 24.3L52.3 21.3L58.4 16C59.1 15.3 58.1 13.9 57 14.5Z"
-              fill="#FFFFFF"
-              stroke={light ? '#00026E' : '#0F172A'}
-              strokeOpacity="0.24"
-              strokeWidth="0.6"
-              strokeLinejoin="round"
+              d="M17 7H53C59.6 7 65 12.4 65 19V42.5C65 55.6 52.8 64.5 36 66.5C19.2 64.5 7 55.6 7 42.5V17C7 11.5 11.5 7 17 7Z"
+              fill={light ? 'rgba(15,23,42,0.52)' : `url(#${crestGrad})`}
+              stroke={`url(#${rimGrad})`}
+              strokeWidth="2.5"
             />
-            <circle cx="58.7" cy="14.4" r="2.2" fill={`url(#${goldGrad})`} className="mti-beacon-pulse" />
-          </g>
-        </svg>
+            <path
+              d="M17 9.5H53C58.2 9.5 62.5 13.8 62.5 19V42C62.5 53.7 51.3 61.9 36 63.9C20.7 61.9 9.5 53.7 9.5 42V17C9.5 12.9 12.9 9.5 17 9.5Z"
+              fill={`url(#${auroraGlow})`}
+            />
+
+            {/* Swept Emerald-Azure Livery Ribbon */}
+            <path
+              d="M11 45.5C18 40 27 32 39 14L50 14C40 31 28.5 43.5 13.5 52C12 50 11.3 47.8 11 45.5Z"
+              fill={`url(#${tailGrad})`}
+            />
+
+            {/* Counter-Rotating Multi-Tone Aviation Radar Rings */}
+            <circle
+              cx="36"
+              cy="36"
+              r="22.8"
+              stroke="rgba(252,205,3,0.52)"
+              strokeWidth="1.25"
+              strokeDasharray="4 3.2"
+              className="mti-orbit-spin"
+            />
+            <circle
+              cx="36"
+              cy="36"
+              r="17.8"
+              stroke="rgba(56,189,248,0.62)"
+              strokeWidth="1.15"
+              strokeDasharray="10 5"
+              className="mti-orbit-reverse"
+            />
+            <ellipse
+              cx="36"
+              cy="36"
+              rx="22.5"
+              ry="9.4"
+              transform="rotate(-26 36 36)"
+              stroke={light ? 'rgba(186,230,253,0.5)' : 'rgba(255,255,255,0.42)'}
+              strokeWidth="1.05"
+            />
+
+            {/* Faceted Twin-Wing Gold Airline "M" Monogram */}
+            <path
+              d="M16 47.5L24.8 25.8L32.2 37.5L40.2 23.2L51 19L44.2 31.8L38.2 44.8L32 42.4L24.8 35.8L20.5 47.5H16Z"
+              fill={`url(#${wingGrad})`}
+            />
+
+            {/* Dual Spectrum Contrail Flight Arc */}
+            <path
+              d="M14 44.5C25.5 42.5 39.5 34.8 56 17"
+              stroke={`url(#${skyArc})`}
+              strokeWidth="2.6"
+              strokeLinecap="round"
+              className="mti-contrail-pulse"
+            />
+            <path
+              d="M16.8 48.4C27.5 45.8 40.8 37.5 54.8 21.6"
+              stroke="#67E8F9"
+              strokeWidth="1.35"
+              strokeLinecap="round"
+              className="mti-contrail-flow"
+            />
+
+            {/* Climbing Flagship Jetliner + Pulsing Beacon */}
+            <g className="mti-jet-cruise">
+              <path
+                d="M57 14.5L47.5 19.8L41.8 18.8L39.6 20.7L44.9 23.3L42.8 27.6L45 28.6L49.1 24.7L54.4 26.6L56.1 24.3L52.3 21.3L58.4 16C59.1 15.3 58.1 13.9 57 14.5Z"
+                fill="#FFFFFF"
+                stroke={light ? '#00026E' : '#0F172A'}
+                strokeOpacity="0.24"
+                strokeWidth="0.6"
+                strokeLinejoin="round"
+              />
+              <circle cx="58.7" cy="14.4" r="2.3" fill={`url(#${goldGrad})`} className="mti-beacon-pulse" />
+            </g>
+          </svg>
+        </span>
       </span>
 
       <span className="flex flex-col text-left leading-none whitespace-nowrap shrink-0">
-        <span className="inline-flex items-center gap-1 sm:gap-1.5">
+        <span className="inline-flex items-center gap-1.5">
           <span
             className={`font-['Plus_Jakarta_Sans'] ${
-              headerResponsive ? 'text-[14px] sm:text-[15.5px] xl:text-[17.5px]' : 'text-[15px] sm:text-[18px]'
-            } font-extrabold tracking-tight ${
-              light
-                ? 'text-white'
-                : 'bg-gradient-to-r from-[#00026E] via-blue-700 to-cyan-700 bg-clip-text text-transparent'
+              headerResponsive ? 'text-[14.5px] sm:text-[16.5px] xl:text-[18.5px]' : 'text-[15.5px] sm:text-[18.5px]'
+            } font-black tracking-tight ${
+              light ? 'mti-brand-text-light' : 'mti-brand-text-colorful'
             }`}
           >
             Maliha Travels
           </span>
           <span
-            className={`rounded-md px-1.5 py-0.5 font-mono text-[9px] sm:text-[10px] font-black tracking-wider border transition-transform duration-200 group-hover:scale-105 shadow-2xs ${
+            className={`mti-brand-pill-shimmer rounded-md px-1.5 py-0.5 font-mono text-[9.5px] sm:text-[10.5px] font-black tracking-wider border transition-transform duration-200 group-hover:scale-105 shadow-xs ${
               light
-                ? 'bg-gradient-to-r from-[#FCCD03] via-amber-300 to-yellow-300 text-[#00026E] border-[#FFE875]'
-                : 'bg-gradient-to-r from-[#00026E] via-indigo-700 to-blue-700 text-[#FCCD03] border-blue-800/70'
+                ? 'text-[#00026E] border-[#FFE875]'
+                : 'text-[#FCCD03] border-cyan-300/60'
             }`}
+            data-light={light ? 'true' : 'false'}
           >
             {brandShortName || 'MTI'}
           </span>
         </span>
         {!compact && (
           <span
-            className={`mt-1 inline-flex items-center gap-1.5 text-[8px] sm:text-[8.5px] font-extrabold uppercase ${
+            className={`mt-1 inline-flex items-center gap-1.5 text-[8px] sm:text-[8.8px] font-extrabold uppercase ${
               headerResponsive
                 ? 'tracking-[0.13em] xl:tracking-[0.2em]'
                 : 'tracking-[0.14em] sm:tracking-[0.22em]'
-            } ${light ? 'text-[#FCCD03]' : 'text-amber-600'}`}
+            }`}
           >
-            <span>International</span>
+            <span className={light ? 'text-[#FCCD03]' : 'mti-subtitle-colorful'}>
+              International
+            </span>
             <span
-              className={`${headerResponsive ? 'hidden xl:inline-block' : 'hidden sm:inline-block'} h-[1.5px] w-2.5 rounded-full ${
-                light ? 'bg-cyan-300/80' : 'bg-gradient-to-r from-amber-500 to-cyan-500'
-              }`}
+              className={`${headerResponsive ? 'hidden xl:inline-block' : 'hidden sm:inline-block'} h-[2px] w-3 rounded-full mti-subtitle-bar`}
               aria-hidden="true"
             />
             <span
               className={`${headerResponsive ? 'hidden xl:inline' : 'hidden sm:inline'} ${
-                light ? 'text-cyan-200' : 'text-indigo-700/90'
+                light ? 'text-cyan-200' : 'text-indigo-700'
               }`}
             >
               Airways &amp; Holidays

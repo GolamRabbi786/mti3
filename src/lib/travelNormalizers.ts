@@ -27,6 +27,7 @@ import {
 } from './apihiver.ts';
 import { BD_DOMESTIC_MANUAL_FLIGHTS } from './bdDomesticSchedules.ts';
 import {
+  annotateAndRankFlights,
   classifyFlightCarrierPriority,
   estimateShortHaulBaseFare,
   getCountryRegionLabel,
@@ -1289,6 +1290,8 @@ export function buildFallbackFlights(params: {
   excludeAirlineCodes?: string[];
   onlyHomeAndNearby?: boolean;
   minResults?: number;
+  expandSchedules?: boolean;
+  maxResults?: number;
 }): FlightResult[] {
   const o = (params.origin || 'DAC').toUpperCase().slice(0, 3);
   const d = (params.destination || 'CXB').toUpperCase().slice(0, 3);
@@ -1594,7 +1597,7 @@ export function buildFallbackFlights(params: {
   })();
   const roundWayFactor = isRoundWay ? 1.88 : 1;
 
-  return list.map((row, idx) => {
+  const initialFlights: FlightResult[] = list.map((row, idx) => {
     const price = Math.round(row.base * cabinMultiplier * roundWayFactor * 100) / 100;
     const baseEcoPrice = Math.round(row.base * roundWayFactor * 100) / 100;
     const checkedKg =
@@ -1864,6 +1867,381 @@ export function buildFallbackFlights(params: {
       ),
     };
   });
+
+  if (params.expandSchedules === false) {
+    return initialFlights;
+  }
+
+  return expandDailyAirlineSchedules(initialFlights, {
+    departureDate: params.departureDate,
+    returnDate: effectiveReturnDate,
+    maxTotalResults: params.maxResults ?? 110,
+    originCountryCode,
+    destCountryCode,
+  });
+}
+
+function stableScheduleHash(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h >>> 0);
+}
+
+function extractClockMinutes(dt?: string): number {
+  const m = String(dt || '').match(/(\d{1,2}):(\d{2})/);
+  if (!m) return 8 * 60;
+  return (Math.min(23, Math.max(0, Number(m[1]))) * 60) + Math.min(59, Math.max(0, Number(m[2])));
+}
+
+function formatMinutesAsClock(totalMinutes: number): string {
+  const norm = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(norm / 60)).padStart(2, '0');
+  const mm = String(norm % 60).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+function incrementFlightNumber(flightNumber: string, step: number): string {
+  const clean = (flightNumber || 'MT-101').trim();
+  const m = clean.match(/^([A-Z0-9]{2,3})[-\s]?(\d{1,4})$/i);
+  if (!m) return `${clean}-${step}`;
+  const prefix = m[1].toUpperCase();
+  const num = Number(m[2]) || 100;
+  const nextNum = 100 + ((num - 100 + step * 12) % 880 + 880) % 880;
+  return `${prefix}-${nextNum}`;
+}
+
+function shiftDateTimeSigned(
+  dateIso: string,
+  hhmm: string,
+  deltaMinutes: number,
+): { date: string; time: string; dateTime: string } {
+  const m = hhmm.match(/(\d{1,2}):(\d{2})/);
+  const baseH = m ? Number(m[1]) : 9;
+  const baseM = m ? Number(m[2]) : 0;
+  const rawTotal = baseH * 60 + baseM + Math.round(deltaMinutes);
+  const dayOffset = Math.floor(rawTotal / 1440);
+  const remMins = ((rawTotal % 1440) + 1440) % 1440;
+  const hh = Math.floor(remMins / 60);
+  const mm = remMins % 60;
+  const date = addDaysIso(dateIso, dayOffset);
+  const time = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+  return { date, time, dateTime: `${date} ${time}` };
+}
+
+function shiftSegmentsToDeparture(
+  segments: FlightSegment[] | undefined,
+  targetDateIso: string,
+  deltaMinutes: number,
+  flightNumberBase: string,
+): { segments: FlightSegment[]; departureTime: string; arrivalTime: string } {
+  if (!segments || segments.length === 0) {
+    const dep = shiftDateTimeSigned(targetDateIso, '09:00', deltaMinutes);
+    const arr = shiftDateTimeSigned(dep.date, dep.time, 90);
+    return { segments: [], departureTime: dep.dateTime, arrivalTime: arr.dateTime };
+  }
+  const shifted: FlightSegment[] = segments.map((seg, idx) => {
+    const origDepParts = String(seg.departureTime || `${targetDateIso} 09:00`).split(/[ T]/);
+    const origDepDate = /^\d{4}-\d{2}-\d{2}$/.test(origDepParts[0]) ? origDepParts[0] : targetDateIso;
+    const origDepClock = origDepParts[1]?.slice(0, 5) || '09:00';
+    const nextDep = shiftDateTimeSigned(origDepDate, origDepClock, deltaMinutes);
+    const segDur = Math.max(25, Number(seg.durationMinutes) || 90);
+    const nextArr = shiftDateTimeSigned(nextDep.date, nextDep.time, segDur);
+    const nextNum = idx === 0 ? flightNumberBase : incrementFlightNumber(flightNumberBase, idx);
+    let nextDepAfter: string | undefined = seg.nextDepartureTime;
+    if (seg.nextDepartureTime && seg.layoverMinutesAfter) {
+      nextDepAfter = shiftDateTimeSigned(nextArr.date, nextArr.time, seg.layoverMinutesAfter).dateTime;
+    }
+    return {
+      ...seg,
+      flightNumber: nextNum,
+      departureTime: nextDep.dateTime,
+      arrivalTime: nextArr.dateTime,
+      nextFlightNumber: seg.nextFlightNumber ? incrementFlightNumber(flightNumberBase, idx + 1) : seg.nextFlightNumber,
+      nextDepartureTime: nextDepAfter,
+    };
+  });
+  return {
+    segments: shifted,
+    departureTime: shifted[0].departureTime,
+    arrivalTime: shifted[shifted.length - 1].arrivalTime,
+  };
+}
+
+/**
+ * Expands every airline present in a flight result set into multiple date-aware
+ * daily scheduled departure times (early morning, morning, midday, afternoon,
+ * evening, night) while keeping direct non-stop flights prioritized per tier.
+ */
+export function expandDailyAirlineSchedules(
+  flights: FlightResult[],
+  params: {
+    departureDate: string;
+    returnDate?: string;
+    maxTotalResults?: number;
+    originCountryCode?: string;
+    destCountryCode?: string;
+  },
+): FlightResult[] {
+  if (!Array.isArray(flights) || flights.length === 0) return flights;
+
+  const dateIso = /^\d{4}-\d{2}-\d{2}$/.test(params.departureDate || '')
+    ? params.departureDate
+    : new Date().toISOString().slice(0, 10);
+  const parsedDate = new Date(`${dateIso}T12:00:00Z`);
+  const dayOfWeek = Number.isNaN(parsedDate.getTime()) ? 3 : parsedDate.getUTCDay();
+  const isWeekendPeak = dayOfWeek === 5 || dayOfWeek === 0 || dayOfWeek === 6; // Fri, Sat, Sun
+  const dateCompact = dateIso.replace(/-/g, '');
+  const maxTotal = Math.max(flights.length, Math.min(140, params.maxTotalResults ?? 110));
+
+  // Time bands across the 24-hour day (minutes from midnight)
+  const dailyBands: Array<{ label: string; start: number; end: number; priceFactor: number }> = [
+    { label: 'early', start: 5 * 60 + 30, end: 8 * 60 + 15, priceFactor: 0.96 },
+    { label: 'morning', start: 8 * 60 + 45, end: 11 * 60 + 40, priceFactor: 1.0 },
+    { label: 'midday', start: 12 * 60 + 10, end: 15 * 60 + 0, priceFactor: 1.02 },
+    { label: 'afternoon', start: 15 * 60 + 30, end: 18 * 60 + 20, priceFactor: 1.05 },
+    { label: 'evening', start: 18 * 60 + 50, end: 21 * 60 + 35, priceFactor: 1.03 },
+    { label: 'night', start: 21 * 60 + 55, end: 23 * 60 + 35, priceFactor: 0.95 },
+  ];
+
+  // Group flights by airlineCode, keeping the best template (direct preferred, then lowest price)
+  const byAirline = new Map<string, FlightResult[]>();
+  const airlineOrder: string[] = [];
+  for (const flt of flights) {
+    const code = (flt.airlineCode || '').toUpperCase();
+    if (!code || code === 'ZZ') continue;
+    if (!byAirline.has(code)) {
+      byAirline.set(code, []);
+      airlineOrder.push(code);
+    }
+    byAirline.get(code)!.push(flt);
+  }
+
+  // Sort carrier processing order: home -> nearby -> global
+  const tierRank = (c: FlightResult['carrierPriority']) => (c === 'home' ? 0 : c === 'nearby' ? 1 : 2);
+  airlineOrder.sort((a, b) => {
+    const fa = byAirline.get(a)![0];
+    const fb = byAirline.get(b)![0];
+    return tierRank(fa.carrierPriority) - tierRank(fb.carrierPriority);
+  });
+
+  const targetCountForAirline = (sample: FlightResult): number => {
+    if (sample.flightScope === 'domestic' && sample.carrierPriority === 'home') return 4;
+    if (sample.carrierPriority === 'home') return 4;
+    if (sample.carrierPriority === 'nearby') return (sample.stops ?? 0) === 0 ? 3 : 2;
+    return 2;
+  };
+
+  const occupiedMinutesByAirline = new Map<string, number[]>();
+  const usedFlightNumbers = new Set<string>();
+  const existingKeys = new Set<string>();
+
+  for (const flt of flights) {
+    const code = (flt.airlineCode || '').toUpperCase();
+    const depMins = extractClockMinutes(flt.departureTime);
+    if (!occupiedMinutesByAirline.has(code)) occupiedMinutesByAirline.set(code, []);
+    occupiedMinutesByAirline.get(code)!.push(depMins);
+    usedFlightNumbers.add((flt.flightNumber || '').toUpperCase());
+    existingKeys.add(`${code}|${depMins}`);
+  }
+
+  const extras: FlightResult[] = [];
+
+  // Round-robin across passes so EVERY airline gets 2 schedules before top carriers expand to 3-4
+  for (let pass = 2; pass <= 5; pass++) {
+    if (flights.length + extras.length >= maxTotal) break;
+    for (const code of airlineOrder) {
+      if (flights.length + extras.length >= maxTotal) break;
+      const list = byAirline.get(code)!;
+      // Prefer direct template first, then lowest basePrice
+      const sortedTemplates = [...list].sort((a, b) => {
+        const sd = ((a.stops ?? 0) === 0 ? 0 : 1) - ((b.stops ?? 0) === 0 ? 0 : 1);
+        if (sd !== 0) return sd;
+        return a.basePrice - b.basePrice;
+      });
+      const template = sortedTemplates[0];
+      const desired = targetCountForAirline(template);
+      const currentCount = list.length + extras.filter((e) => (e.airlineCode || '').toUpperCase() === code).length;
+      if (currentCount >= desired || pass > desired) continue;
+
+      const occupied = occupiedMinutesByAirline.get(code) ?? [];
+      const seed = stableScheduleHash(`${template.origin}|${template.destination}|${dateIso}|${code}|${pass}`);
+
+      // Pick a time band furthest from existing departure times for this airline
+      const candidateBands = dailyBands
+        .map((band, bIdx) => {
+          const span = Math.max(15, band.end - band.start);
+          const candidateMins = band.start + ((seed + bIdx * 37) % span);
+          const minGap = occupied.length === 0
+            ? 720
+            : Math.min(...occupied.map((m) => Math.min(Math.abs(m - candidateMins), 1440 - Math.abs(m - candidateMins))));
+          return { band, bIdx, candidateMins, minGap };
+        })
+        .sort((a, b) => b.minGap - a.minGap);
+
+      const picked = candidateBands[0];
+      if (!picked || picked.minGap < 95) continue;
+
+      const newDepMins = picked.candidateMins;
+      const newDepClock = formatMinutesAsClock(newDepMins);
+      const baseDepMins = extractClockMinutes(template.departureTime);
+      const rawDelta = newDepMins - baseDepMins;
+      const baseDateIso = /^\d{4}-\d{2}-\d{2}/.test(template.departureTime || '')
+        ? template.departureTime.slice(0, 10)
+        : dateIso;
+
+      // Ensure outbound date stays on the searched dateIso
+      const templateDepDt = `${baseDateIso} ${formatMinutesAsClock(baseDepMins)}`;
+      const outStartMins = extractClockMinutes(templateDepDt);
+      const exactDelta = newDepMins - outStartMins;
+
+      let nextFlightNum = incrementFlightNumber(template.flightNumber, pass - 1 + (dayOfWeek % 3));
+      let guard = 0;
+      while (usedFlightNumbers.has(nextFlightNum.toUpperCase()) && guard < 12) {
+        nextFlightNum = incrementFlightNumber(nextFlightNum, 1);
+        guard += 1;
+      }
+      usedFlightNumbers.add(nextFlightNum.toUpperCase());
+
+      const outShifted = shiftSegmentsToDeparture(template.segments, dateIso, exactDelta, nextFlightNum);
+      // Force the primary departure date to remain exact dateIso + newDepClock
+      const firstDepMinutesAfter = outShifted.departureTime.startsWith(dateIso)
+        ? 0
+        : exactDelta;
+      const finalOut =
+        firstDepMinutesAfter === 0
+          ? outShifted
+          : shiftSegmentsToDeparture(template.segments, dateIso, newDepMins - extractClockMinutes(template.departureTime), nextFlightNum);
+
+      // Recalculate arrival day offset
+      const arrDateStr = finalOut.arrivalTime.slice(0, 10);
+      const depDateMs = Date.parse(`${dateIso}T00:00:00Z`);
+      const arrDateMs = Date.parse(`${arrDateStr}T00:00:00Z`);
+      const arrivalDayOffset =
+        !Number.isNaN(depDateMs) && !Number.isNaN(arrDateMs)
+          ? Math.max(0, Math.round((arrDateMs - depDateMs) / 86400000))
+          : template.arrivalDayOffset;
+
+      // Realistic time-of-day + weekend + date-seed price adjustment
+      const dayJitter = ((seed % 7) - 3) * 0.012; // -3.6% .. +3.6%
+      const weekendBump = isWeekendPeak ? 0.04 : 0;
+      const factor = Math.max(0.88, Math.min(1.22, picked.band.priceFactor + dayJitter + weekendBump));
+      const newTotalPrice = Math.max(28, Math.round(template.basePrice * factor * 100) / 100);
+      const taxRatio = template.basePrice > 0 ? Math.min(0.45, Math.max(0.12, (template.taxAmount || 0) / template.basePrice)) : 0.22;
+      const newTaxAmount = Math.round(newTotalPrice * taxRatio * 100) / 100;
+      const newSeats = Math.max(2, Math.min(28, ((template.availableSeats || 9) + pass * 3 + (seed % 7)) % 21 + 3));
+
+      const scaleFareOptions = (opts?: FlightFareOption[]) =>
+        opts?.map((opt) => {
+          const scaledTotal = Math.max(25, Math.round(opt.totalPrice * factor * 100) / 100);
+          const scaledTax = Math.round(scaledTotal * taxRatio * 100) / 100;
+          return {
+            ...opt,
+            id: `${opt.id}_s${pass}`,
+            totalPrice: scaledTotal,
+            taxFare: scaledTax,
+            baseFare: Math.max(10, Math.round((scaledTotal - scaledTax) * 100) / 100),
+            seatsAvailable: Math.max(1, Math.min(newSeats, opt.seatsAvailable || newSeats)),
+          };
+        });
+
+      const scaleGdsClasses = (gds?: GdsBookingClassAvailability[]) =>
+        gds?.map((g) => {
+          const scaledTotal = Math.max(25, Math.round(g.totalPrice * factor * 100) / 100);
+          const scaledTax = Math.round(scaledTotal * taxRatio * 100) / 100;
+          return {
+            ...g,
+            totalPrice: scaledTotal,
+            taxFare: scaledTax,
+            baseFare: Math.max(10, Math.round((scaledTotal - scaledTax) * 100) / 100),
+            seatsAvailable: Math.max(1, Math.min(newSeats, g.seatsAvailable || newSeats)),
+          };
+        });
+
+      const scaledGds = scaleGdsClasses(template.gdsClasses);
+      const scaledFares = scaleFareOptions(template.fareOptions);
+
+      let nextReturnLeg = template.returnLeg;
+      if (template.returnLeg && params.returnDate) {
+        const retNum = incrementFlightNumber(template.returnLeg.flightNumber || nextFlightNum, pass - 1);
+        const retShifted = shiftSegmentsToDeparture(template.returnLeg.segments, params.returnDate, rawDelta, retNum);
+        nextReturnLeg = {
+          ...template.returnLeg,
+          flightNumber: retNum,
+          departureTime: retShifted.departureTime,
+          arrivalTime: retShifted.arrivalTime,
+          segments: retShifted.segments,
+          availableSeats: Math.max(2, newSeats - 1),
+          legFare: Math.round(newTotalPrice * 0.48 * 100) / 100,
+        };
+      }
+
+      const newId = `${template.id}_sch_${dateCompact}_${pass}_${newDepClock.replace(':', '')}`;
+      const cloned: FlightResult = {
+        ...template,
+        id: newId,
+        flightNumber: nextFlightNum,
+        departureTime: `${dateIso} ${newDepClock}`,
+        arrivalTime: finalOut.arrivalTime,
+        arrivalDayOffset,
+        segments: finalOut.segments.length > 0 ? finalOut.segments : template.segments,
+        returnLeg: nextReturnLeg,
+        availableSeats: newSeats,
+        basePrice: newTotalPrice,
+        taxAmount: newTaxAmount,
+        loyaltyPoints: Math.max(85, Math.round(newTotalPrice * 2.5)),
+        fareOptions: scaledFares,
+        gdsClasses: scaledGds,
+        seatBreakdown: template.seatBreakdown?.map((s) => ({
+          ...s,
+          pricePerAdult: Math.round(s.pricePerAdult * factor * 100) / 100,
+          availableSeats: s.cabinCode === template.cabinClass ? newSeats : s.availableSeats,
+        })),
+        channelFares: buildChannelFaresForFlight(
+          {
+            id: newId,
+            airline: template.airline,
+            airlineCode: template.airlineCode,
+            flightNumber: nextFlightNum,
+            origin: template.origin,
+            destination: template.destination,
+            departureTime: `${dateIso} ${newDepClock}`,
+            arrivalTime: finalOut.arrivalTime,
+            durationMinutes: template.durationMinutes,
+            stops: template.stops,
+            cabinClass: template.cabinClass,
+            cabinName: template.cabinName,
+            bookingCode: template.bookingCode,
+            availableSeats: newSeats,
+            gdsClasses: scaledGds,
+            baggageSummary: template.baggageSummary,
+            basePrice: newTotalPrice,
+            currency: template.currency,
+            provider: template.provider,
+            refundable: template.refundable,
+          },
+          Boolean(template.duffelOfferId),
+        ),
+        // Clear Duffel single-offer ID on synthetic time-bank sibling so booking uses MTI fallback path cleanly
+        duffelOfferId: undefined,
+      };
+
+      occupied.push(newDepMins);
+      occupiedMinutesByAirline.set(code, occupied);
+      existingKeys.add(`${code}|${newDepMins}`);
+      extras.push(cloned);
+    }
+  }
+
+  return annotateAndRankFlights(
+    [...flights, ...extras],
+    flights[0].origin,
+    flights[0].destination,
+    params.originCountryCode,
+    params.destCountryCode,
+  );
 }
 
 export const STARTER_MANUAL_FLIGHTS: ManualFlight[] = [

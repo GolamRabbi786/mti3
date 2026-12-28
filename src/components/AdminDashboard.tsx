@@ -158,6 +158,7 @@ import {
   reviewAgentApplicationAdmin,
   saveGlobalSettings,
   saveStaffInviteAdmin,
+  saveStaffInviteAdminDetails,
   saveVisaCountryDoc,
   seedStarterCatalogAndSettings,
   syncBdDomesticManualFlightsAdmin,
@@ -271,6 +272,9 @@ export function AdminDashboard() {
   });
   const [showInvitePass, setShowInvitePass] = useState(false);
   const [staffViewMode, setStaffViewMode] = useState<PortalViewMode>('grid');
+  const [inviteSaving, setInviteSaving] = useState(false);
+  const [inviteError, setInviteError] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
 
   const [apiReport, setApiReport] = useState<ApiHiverAdminReport | null>(null);
   const [apiPoolSummary, setApiPoolSummary] = useState<ApiPoolSummary | null>(null);
@@ -1771,7 +1775,7 @@ export function AdminDashboard() {
               </button>
               <a
                 href="/api/app/apk/download"
-                download="Maliha-Travels-MTI-v2.5.0.apk"
+                download="Maliha-Travels-MTI-v2.5.1.apk"
                 onClick={(e) => {
                   if (tab !== 'apk') {
                     e.preventDefault();
@@ -6210,129 +6214,205 @@ export function AdminDashboard() {
                       users.some((u) => u.email.toLowerCase() === normalizedFormEmail)),
                 );
                 return (
-                  <form
-                    onSubmit={async (e) => {
-                      e.preventDefault();
-                      setError('');
-                      setNotice('');
-                      const submittedRole = inviteForm.role;
-                      const trimmedPassword = inviteForm.password;
-                      if (!isEditingExistingStaff && trimmedPassword.length < 6) {
-                        setError('Please set a direct login password of at least 6 characters for the new Staff or Manager account.');
-                        return;
-                      }
-                      if (trimmedPassword.length > 0 && trimmedPassword.length < 6) {
-                        setError('Password must be at least 6 characters long.');
-                        return;
-                      }
-                      setSaving(true);
-                      try {
-                        const key = await saveStaffInviteAdmin(inviteForm);
-                        setInviteForm({
-                          email: '',
-                          displayName: '',
-                          role: 'staff',
-                          department: '',
-                          password: '',
-                          active: true,
-                        });
-                        setShowInvitePass(false);
-                        await loadAll();
-                        setNotice(
-                          trimmedPassword.length >= 6
-                            ? `Provisioned ${submittedRole} account for ${key}. They can now sign in directly using Email & Password.`
-                            : `Updated ${submittedRole} account settings for ${key}.`,
-                        );
-                      } catch (err) {
-                        setError(formatUserFacingError(err, 'Failed to create staff/manager account.'));
-                      } finally {
-                        setSaving(false);
-                      }
-                    }}
-                    className="rounded-xl bg-white/85 border border-blue-200/70 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 text-xs"
-                  >
-                    <div className="lg:col-span-3">
-                      <label className="block font-semibold text-slate-600 mb-1">Work Email *</label>
-                      <input
-                        type="email"
-                        required
-                        value={inviteForm.email}
-                        onChange={(e) => setInviteForm({ ...inviteForm, email: e.target.value })}
-                        placeholder="desk@malihatravels.com"
-                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                      />
-                    </div>
-                    <div className="lg:col-span-2">
-                      <label className="block font-semibold text-slate-600 mb-1">Full Name *</label>
-                      <input
-                        type="text"
-                        required
-                        value={inviteForm.displayName}
-                        onChange={(e) => setInviteForm({ ...inviteForm, displayName: e.target.value })}
-                        placeholder="Ayesha Rahman"
-                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                      />
-                    </div>
-                    <div className="lg:col-span-2">
-                      <label className="block font-semibold text-slate-600 mb-1">Assigned Role</label>
-                      <AnimatedSelectField
-                        size="sm"
-                        ariaLabel="Assigned staff or manager role"
-                        value={inviteForm.role}
-                        onChange={(val) => setInviteForm({ ...inviteForm, role: val as 'staff' | 'manager' })}
-                        options={[
-                          { value: 'staff', label: 'Staff (Ticketing Desk)' },
-                          { value: 'manager', label: 'Manager (Operations)' },
-                        ]}
-                      />
-                    </div>
-                    <div className="lg:col-span-2">
-                      <label className="block font-semibold text-slate-600 mb-1">Branch / Dept</label>
-                      <input
-                        type="text"
-                        maxLength={80}
-                        value={inviteForm.department}
-                        onChange={(e) => setInviteForm({ ...inviteForm, department: e.target.value })}
-                        placeholder="Dhaka GDS Desk"
-                        className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
-                      />
-                    </div>
-                    <div className="lg:col-span-2">
-                      <label className="block font-semibold text-slate-600 mb-1">
-                        {isEditingExistingStaff ? 'New Password (Optional)' : 'Login Password *'}
-                      </label>
-                      <div className="relative">
+                  <div className="space-y-3">
+                    {inviteError && (
+                      <div
+                        role="alert"
+                        className="mti-panel-enter flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-xs font-bold text-rose-800 shadow-2xs"
+                      >
+                        <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0 mt-0.5" />
+                        <span>{inviteError}</span>
+                      </div>
+                    )}
+                    {inviteNotice && (
+                      <div
+                        role="status"
+                        className="mti-panel-enter flex items-start gap-2 rounded-xl border border-emerald-300 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 px-3.5 py-2.5 text-xs font-bold text-emerald-900 shadow-2xs"
+                      >
+                        <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <span>{inviteNotice}</span>
+                      </div>
+                    )}
+                    <form
+                      noValidate
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        setInviteError('');
+                        setInviteNotice('');
+                        setError('');
+                        setNotice('');
+                        const cleanEmail = inviteForm.email.trim().toLowerCase();
+                        const cleanName = inviteForm.displayName.trim();
+                        const submittedRole = inviteForm.role;
+                        const trimmedPassword = inviteForm.password.trim();
+
+                        if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                          setInviteError('Please enter a valid work email address (e.g. desk@malihatravels.com).');
+                          return;
+                        }
+                        if (!cleanName || cleanName.length < 2) {
+                          setInviteError('Please enter the full name of the Staff or Manager account.');
+                          return;
+                        }
+                        if (!isEditingExistingStaff && trimmedPassword.length < 6) {
+                          setInviteError('Please set a direct login password of at least 6 characters for the new Staff or Manager account.');
+                          return;
+                        }
+                        if (trimmedPassword.length > 0 && trimmedPassword.length < 6) {
+                          setInviteError('Password must be at least 6 characters long.');
+                          return;
+                        }
+                        setInviteSaving(true);
+                        try {
+                          const res = await saveStaffInviteAdminDetails({
+                            ...inviteForm,
+                            email: cleanEmail,
+                            displayName: cleanName,
+                            password: trimmedPassword,
+                          });
+                          setStaffInvites((prev) => {
+                            const next = prev.filter(
+                              (item) =>
+                                item.id.toLowerCase() !== res.invite.id.toLowerCase() &&
+                                item.email.toLowerCase() !== res.invite.email.toLowerCase(),
+                            );
+                            return [res.invite, ...next];
+                          });
+                          if (res.user) {
+                            const createdUser = res.user;
+                            setUsers((prev) => {
+                              const next = prev.filter(
+                                (u) =>
+                                  u.uid !== createdUser.uid &&
+                                  u.email.toLowerCase() !== createdUser.email.toLowerCase(),
+                              );
+                              return [createdUser, ...next];
+                            });
+                          }
+                          setInviteForm({
+                            email: '',
+                            displayName: '',
+                            role: 'staff',
+                            department: '',
+                            password: '',
+                            active: true,
+                          });
+                          setShowInvitePass(false);
+                          const msg =
+                            trimmedPassword.length >= 6 || res.accountProvisioned
+                              ? `Created ${submittedRole} account for ${res.invite.email} and added it to the list! They can now sign in immediately with Email & Password.`
+                              : `Updated ${submittedRole} account settings for ${res.invite.email}.`;
+                          setInviteNotice(msg);
+                          setNotice(msg);
+                          void loadAll().catch(() => {});
+                        } catch (err) {
+                          const errMsg = formatUserFacingError(err, 'Failed to create staff/manager account.');
+                          setInviteError(errMsg);
+                          setError(errMsg);
+                        } finally {
+                          setInviteSaving(false);
+                        }
+                      }}
+                      className="rounded-xl bg-white/90 border border-blue-200/75 p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 text-xs shadow-2xs"
+                    >
+                      <div className="lg:col-span-3">
+                        <label className="block font-semibold text-slate-600 mb-1">Work Email *</label>
                         <input
-                          type={showInvitePass ? 'text' : 'password'}
-                          required={!isEditingExistingStaff}
-                          minLength={6}
-                          autoComplete="new-password"
-                          value={inviteForm.password}
-                          onChange={(e) => setInviteForm({ ...inviteForm, password: e.target.value })}
-                          placeholder={isEditingExistingStaff ? 'Leave blank to keep' : 'Min 6 characters'}
-                          className="mti-field-box mti-input-colorful w-full rounded-xl pl-3 pr-8 py-2"
+                          type="email"
+                          value={inviteForm.email}
+                          onChange={(e) => {
+                            if (inviteError) setInviteError('');
+                            setInviteForm({ ...inviteForm, email: e.target.value });
+                          }}
+                          placeholder="desk@malihatravels.com"
+                          className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
                         />
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block font-semibold text-slate-600 mb-1">Full Name *</label>
+                        <input
+                          type="text"
+                          value={inviteForm.displayName}
+                          onChange={(e) => {
+                            if (inviteError) setInviteError('');
+                            setInviteForm({ ...inviteForm, displayName: e.target.value });
+                          }}
+                          placeholder="Ayesha Rahman"
+                          className="mti-field-box mti-input-colorful w-full rounded-xl px-3 py-2"
+                        />
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block font-semibold text-slate-600 mb-1">Assigned Role</label>
+                        <AnimatedSelectField
+                          size="sm"
+                          ariaLabel="Assigned staff or manager role"
+                          value={inviteForm.role}
+                          onChange={(val) => setInviteForm({ ...inviteForm, role: val as 'staff' | 'manager' })}
+                          options={[
+                            { value: 'staff', label: 'Staff (Ticketing Desk)' },
+                            { value: 'manager', label: 'Manager (Operations)' },
+                          ]}
+                        />
+                      </div>
+                      <div className="lg:col-span-1">
+                        <label className="block font-semibold text-slate-600 mb-1">Dept</label>
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={inviteForm.department}
+                          onChange={(e) => setInviteForm({ ...inviteForm, department: e.target.value })}
+                          placeholder="Dhaka GDS"
+                          className="mti-field-box mti-input-colorful w-full rounded-xl px-2.5 py-2"
+                        />
+                      </div>
+                      <div className="lg:col-span-2">
+                        <label className="block font-semibold text-slate-600 mb-1">
+                          {isEditingExistingStaff ? 'New Password (Optional)' : 'Login Password *'}
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showInvitePass ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={inviteForm.password}
+                            onChange={(e) => {
+                              if (inviteError) setInviteError('');
+                              setInviteForm({ ...inviteForm, password: e.target.value });
+                            }}
+                            placeholder={isEditingExistingStaff ? 'Leave blank to keep' : 'Min 6 characters'}
+                            className="mti-field-box mti-input-colorful w-full rounded-xl pl-3 pr-8 py-2"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowInvitePass((v) => !v)}
+                            aria-label={showInvitePass ? 'Hide password' : 'Show password'}
+                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00026E] cursor-pointer"
+                          >
+                            {showInvitePass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          </button>
+                        </div>
+                      </div>
+                      <div className="sm:col-span-2 lg:col-span-2 flex items-end gap-1.5">
                         <button
-                          type="button"
-                          onClick={() => setShowInvitePass((v) => !v)}
-                          aria-label={showInvitePass ? 'Hide password' : 'Show password'}
-                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#00026E] cursor-pointer"
+                          type="submit"
+                          disabled={inviteSaving}
+                          className="mti-btn-colorful mti-cta-sheen w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 px-3.5 py-2.5 font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 shadow-xs"
                         >
-                          {showInvitePass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                          {inviteSaving ? (
+                            <InlineSpinner size="xs" tone="gold" />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5 text-[#FCCD03]" />
+                          )}
+                          <span>
+                            {inviteSaving
+                              ? 'Creating...'
+                              : isEditingExistingStaff
+                                ? 'Save Changes'
+                                : 'Create Account'}
+                          </span>
                         </button>
                       </div>
-                    </div>
-                    <div className="lg:col-span-1 flex items-end gap-1.5">
-                      <button
-                        type="submit"
-                        disabled={saving}
-                        className="mti-btn-colorful mti-cta-sheen w-full inline-flex items-center justify-center gap-1 rounded-xl bg-gradient-to-r from-[#00026E] via-indigo-700 to-cyan-600 px-3 py-2.5 font-extrabold text-white whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 shadow-xs"
-                      >
-                        <Plus className="h-3.5 w-3.5 text-[#FCCD03]" />
-                        <span>{isEditingExistingStaff ? 'Save' : 'Create'}</span>
-                      </button>
-                    </div>
-                  </form>
+                    </form>
+                  </div>
                 );
               })()}
 
@@ -6422,10 +6502,16 @@ export function AdminDashboard() {
                                     onClick={() =>
                                       void deleteStaffInviteAdmin(inv.id)
                                         .then(() => {
+                                          setStaffInvites((prev) => prev.filter((item) => item.id !== inv.id));
+                                          setInviteNotice(`Revoked account access for ${inv.email}.`);
                                           setNotice(`Revoked account access for ${inv.email}.`);
                                           return loadAll();
                                         })
-                                        .catch((err) => setError(formatUserFacingError(err, 'Failed to revoke account.')))
+                                        .catch((err) => {
+                                          const errMsg = formatUserFacingError(err, 'Failed to revoke account.');
+                                          setInviteError(errMsg);
+                                          setError(errMsg);
+                                        })
                                     }
                                     className="text-rose-600 font-bold hover:underline cursor-pointer"
                                   >
@@ -6528,10 +6614,16 @@ export function AdminDashboard() {
                                   onClick={() =>
                                     void deleteStaffInviteAdmin(inv.id)
                                       .then(() => {
+                                        setStaffInvites((prev) => prev.filter((item) => item.id !== inv.id));
+                                        setInviteNotice(`Revoked account access for ${inv.email}.`);
                                         setNotice(`Revoked account access for ${inv.email}.`);
                                         return loadAll();
                                       })
-                                      .catch((err) => setError(formatUserFacingError(err, 'Failed to revoke account.')))
+                                      .catch((err) => {
+                                        const errMsg = formatUserFacingError(err, 'Failed to revoke account.');
+                                        setInviteError(errMsg);
+                                        setError(errMsg);
+                                      })
                                   }
                                   className="rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 px-2.5 py-1 font-bold text-rose-600 cursor-pointer whitespace-nowrap"
                                 >

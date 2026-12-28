@@ -109,6 +109,7 @@ import { FloatingPopover } from './AnimatedFormControls.tsx';
 import { AviationLoader, InlineSpinner } from './BrandEmblems.tsx';
 import {
   buildInitialPassengerList,
+  isPassportRequiredForBookingScope,
   PassengerManifestForm,
   resizePassengerList,
   validatePassengerManifest,
@@ -788,6 +789,23 @@ export function FlightResultsView({
     () => sortFlightsByMode(preSortFiltered, sortBy, activeCabinCode, preferredChannelKey, prioritizeHomeCarriers),
     [preSortFiltered, sortBy, activeCabinCode, preferredChannelKey, prioritizeHomeCarriers],
   );
+
+  const sameDaySchedulesByAirline = useMemo(() => {
+    const map = new Map<string, Array<{ id: string; time: string; mins: number; flightNumber: string }>>();
+    for (const f of filteredResults) {
+      const code = (f.airlineCode || '').toUpperCase();
+      if (!code) continue;
+      const match = String(f.departureTime || '').match(/(\d{1,2}):(\d{2})/);
+      const time = match ? `${match[1].padStart(2, '0')}:${match[2]}` : '--:--';
+      const mins = match ? Number(match[1]) * 60 + Number(match[2]) : 0;
+      if (!map.has(code)) map.set(code, []);
+      map.get(code)!.push({ id: f.id, time, mins, flightNumber: f.flightNumber });
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => a.mins - b.mins);
+    }
+    return map;
+  }, [filteredResults]);
 
   const sortSummary = useMemo(() => {
     if (preSortFiltered.length === 0) return null;
@@ -2284,7 +2302,9 @@ export function FlightResultsView({
                       {' · '}
                       <span className="font-semibold text-indigo-700">{priorityTierCounts.global} international</span>
                       {' · '}
-                      <span className="font-bold text-slate-700">{priorityTierCounts.all} flights</span>
+                      <span className="font-bold text-slate-700">{priorityTierCounts.all} daily schedules</span>
+                      {' · '}
+                      <span className="font-medium text-slate-500">{sameDaySchedulesByAirline.size} airlines</span>
                     </p>
                   </div>
                 </div>
@@ -2704,12 +2724,12 @@ export function FlightResultsView({
               return (
                 <motion.div
                   key={flight.id}
-                  layout
+                  id={`mti-flight-${flight.id}`}
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
                   whileHover={{ y: -2 }}
-                  transition={{ duration: 0.24, delay: Math.min(flightIdx * 0.02, 0.3), ease: 'easeOut' }}
-                  className="mti-card-interactive mti-flight-result-colorful rounded-2xl border border-slate-200/95 bg-white shadow-xs overflow-hidden"
+                  transition={{ duration: 0.22, delay: Math.min(flightIdx * 0.012, 0.22), ease: 'easeOut' }}
+                  className="mti-card-interactive mti-flight-result-colorful rounded-2xl border border-slate-200/95 bg-white shadow-xs overflow-hidden scroll-mt-24"
                 >
                   <div className="mti-colorful-top-ribbon" aria-hidden="true" />
                   {/* Main Duffel-Style Slice Schedule & Offer Pricing Row */}
@@ -3064,6 +3084,57 @@ export function FlightResultsView({
                           </a>
                         )}
                       </div>
+
+                      {(() => {
+                        const siblingTimes = sameDaySchedulesByAirline.get((flight.airlineCode || '').toUpperCase()) ?? [];
+                        if (siblingTimes.length <= 1 || flight.multiLegs?.length) return null;
+                        return (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-slate-100">
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-500 mr-0.5">
+                              <Clock className="h-3 w-3 text-sky-600 shrink-0" />
+                              {siblingTimes.length} schedules today:
+                            </span>
+                            {(() => {
+                              const maxChips = 8;
+                              let visibleSlots = siblingTimes.slice(0, maxChips);
+                              if (!visibleSlots.some((s) => s.id === flight.id)) {
+                                const currentSlot = siblingTimes.find((s) => s.id === flight.id);
+                                if (currentSlot) {
+                                  visibleSlots = [...siblingTimes.slice(0, maxChips - 1), currentSlot].sort(
+                                    (a, b) => a.mins - b.mins,
+                                  );
+                                }
+                              }
+                              return visibleSlots;
+                            })().map((slot) => {
+                              const isCurrent = slot.id === flight.id;
+                              return (
+                                <button
+                                  key={slot.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (!isCurrent) {
+                                      const el = document.getElementById(`mti-flight-${slot.id}`);
+                                      if (el) {
+                                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                        setExpandedFlightId(slot.id);
+                                      }
+                                    }
+                                  }}
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums border transition-all cursor-pointer ${
+                                    isCurrent
+                                      ? 'bg-[#00026E] text-[#FCCD03] border-[#00026E] shadow-xs'
+                                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-sky-400 hover:bg-sky-50 hover:text-[#00026E]'
+                                  }`}
+                                  title={`${flight.airline} ${slot.flightNumber} · ${slot.time}`}
+                                >
+                                  {slot.time}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {/* Right: Duffel-Style Itemized Price Column & Actions */}
@@ -5541,6 +5612,7 @@ export function FlightCheckoutView({
     smsWeather: false,
   });
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
+  const [bookingScope, setBookingScope] = useState<'international' | 'domestic'>('international');
   const [error, setError] = useState('');
 
   React.useEffect(() => {
@@ -5815,7 +5887,7 @@ export function FlightCheckoutView({
   const handleOpenReview = () => {
     const manifestErr = validatePassengerManifest(passengers, {
       requireDob: true,
-      requirePassport: flight.flightScope === 'international',
+      requirePassport: isPassportRequiredForBookingScope(bookingScope),
       travelDate: searchParams.departureDate,
     });
     if (manifestErr) {
@@ -6028,7 +6100,12 @@ export function FlightCheckoutView({
                 savedTravelers={savedTravelers}
                 travelDate={searchParams.departureDate}
                 requireDob
-                requirePassport={flight.flightScope === 'international'}
+                requirePassport={isPassportRequiredForBookingScope(bookingScope)}
+                bookingScope={bookingScope}
+                onBookingScopeChange={(nextScope) => {
+                  setBookingScope(nextScope);
+                  if (error) setError('');
+                }}
                 showFlightPreferences
               />
 

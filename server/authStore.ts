@@ -927,7 +927,7 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
 
     // Built-in administrator login
     if (cleanEmail === BUILTIN_ADMIN_EMAIL) {
-      if (!verifyBuiltinAdminPassword(password)) {
+      if (!verifyBuiltinAdminPassword(password) && !(password !== password.trim() && verifyBuiltinAdminPassword(password.trim()))) {
         return res.status(401).json({
           code: 'INVALID_CREDENTIALS',
           error: 'Invalid email or password.',
@@ -954,15 +954,25 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
       });
     }
 
-    const account = store.accounts[cleanEmail];
+    let account = store.accounts[cleanEmail];
     if (!account) {
-      return res.status(404).json({
-        code: 'SERVER_USER_NOT_FOUND',
-        error: 'No account found with this email.',
-      });
+      // Force reload from disk once in case another instance/write updated the store
+      memoryStore = null;
+      const freshStore = loadStoreFromDisk();
+      account = freshStore.accounts[cleanEmail];
+      if (!account) {
+        return res.status(404).json({
+          code: 'SERVER_USER_NOT_FOUND',
+          error: 'No account found with this email.',
+        });
+      }
+      Object.assign(store, freshStore);
     }
 
-    if (!verifyPasswordScrypt(password, account.salt, account.passwordHash)) {
+    const passwordMatches =
+      verifyPasswordScrypt(password, account.salt, account.passwordHash) ||
+      (password !== password.trim() && verifyPasswordScrypt(password.trim(), account.salt, account.passwordHash));
+    if (!passwordMatches) {
       return res.status(401).json({
         code: 'INVALID_CREDENTIALS',
         error: 'Invalid email or password.',
@@ -3093,7 +3103,8 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
     return res.json({ ok: true });
   });
 
-  app.post('/api/app/admin/staff-invites', requireAdmin, (req: Request, res: Response) => {
+  app.post('/api/app/admin/staff-invites', requireAdmin, async (req: Request, res: Response) => {
+    await ensureNeonHydrated();
     const actor = (req as Request & { unifiedUser: UnifiedAuthContextUser }).unifiedUser;
     const store = loadStoreFromDisk();
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -3210,7 +3221,8 @@ export function registerAuthAndAppRoutes(app: Express, deps: AuthStoreDeps): voi
     });
   });
 
-  app.delete('/api/app/admin/staff-invites/:emailKey', requireAdmin, (req: Request, res: Response) => {
+  app.delete('/api/app/admin/staff-invites/:emailKey', requireAdmin, async (req: Request, res: Response) => {
+    await ensureNeonHydrated();
     const actor = (req as Request & { unifiedUser: UnifiedAuthContextUser }).unifiedUser;
     const store = loadStoreFromDisk();
     const key = normalizeEmail(decodeURIComponent(req.params.emailKey || ''));

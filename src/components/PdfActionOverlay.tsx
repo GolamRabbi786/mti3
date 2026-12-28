@@ -32,15 +32,10 @@ import {
   type PdfPreviewData,
 } from '../lib/pdfDelivery.ts';
 import { MTIRewardsSplitBadge, MTIVoucherNavyLogo } from './BrandEmblems.tsx';
+import { PdfCanvasFrame } from './PdfCanvasFrame.tsx';
 
 function supportsInlinePdfViewer(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
-  const nav = navigator as { pdfViewerEnabled?: boolean };
-  if (nav.pdfViewerEnabled === false) return false;
-  const isCoarsePointer = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
-  const isNarrow = window.innerWidth < 768;
-  if (isCoarsePointer || isNarrow) return false;
-  return nav.pdfViewerEnabled === true;
+  return true;
 }
 
 export function PdfActionOverlay() {
@@ -301,7 +296,7 @@ export function PdfActionOverlay() {
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {previewSrc && (
+                  {(previewSrc || state.blob) && (
                     <div className="inline-flex rounded-lg border border-emerald-200 bg-white p-0.5 text-[10px] font-bold">
                       <button
                         type="button"
@@ -501,15 +496,17 @@ export function PdfActionOverlay() {
                     </div>
                   )}
                 </div>
-              ) : previewSrc ? (
+              ) : previewSrc || state.blob ? (
                 <div className="space-y-1.5">
-                  <iframe
+                  <PdfCanvasFrame
                     src={previewSrc}
-                    title={state.title}
-                    className="w-full h-[42dvh] sm:h-[46dvh] rounded-xl border border-slate-200 bg-slate-100"
+                    blob={state.blob}
+                    title={state.fileName || state.title}
+                    fallbackHref={externalPrintHref || primaryDownloadHref}
+                    onFallbackClick={() => setViewMode('slip')}
                   />
                   <p className="text-[10px] text-slate-500 text-center">
-                    If this embedded PDF frame appears blank on mobile, switch back to <strong>Visual Slip</strong> or tap <strong>Save PDF to Device</strong> below.
+                    Rendered live for Android APK, Mobile &amp; PC. Use zoom controls above or tap <strong>Save PDF to Device</strong> below.
                   </p>
                 </div>
               ) : null}

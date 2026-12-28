@@ -12,6 +12,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { PdfCanvasFrame } from './PdfCanvasFrame.tsx';
 
 export interface PaymentSlipModalData {
   title: string;
@@ -187,10 +188,10 @@ export const PaymentSlipViewerModal: React.FC<PaymentSlipViewerModalProps> = ({
               </div>
             ) : isPdf ? (
               <div className="space-y-3">
-                <iframe
-                  title="Payment Transaction Slip PDF"
+                <PdfCanvasFrame
                   src={slip.slipDataUrl}
-                  className="w-full h-[380px] rounded-xl border border-slate-200 bg-white"
+                  title={slip.slipName || 'Payment Transaction Slip PDF'}
+                  fallbackHref={slip.slipDataUrl}
                 />
                 <div className="flex justify-end">
                   <a
@@ -199,7 +200,7 @@ export const PaymentSlipViewerModal: React.FC<PaymentSlipViewerModalProps> = ({
                     className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-700 hover:underline"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />
-                    Download PDF if preview is blank
+                    Download PDF copy
                   </a>
                 </div>
               </div>

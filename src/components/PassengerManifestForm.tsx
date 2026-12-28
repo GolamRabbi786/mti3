@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Armchair,
   Baby,
   BookUser,
   Calendar,
+  CheckCircle2,
   Globe,
   Plane,
   ShieldCheck,
@@ -176,6 +178,12 @@ function isPassportNearExpiry(expiry: string | undefined, travelDate?: string): 
   return expMs > baseMs && expMs - baseMs < sixMonthsMs;
 }
 
+export function isPassportRequiredForBookingScope(
+  scope: 'international' | 'domestic',
+): boolean {
+  return scope !== 'domestic';
+}
+
 interface PassengerManifestFormProps {
   passengers: BookingPassenger[];
   onChange: (next: BookingPassenger[]) => void;
@@ -185,6 +193,8 @@ interface PassengerManifestFormProps {
   requirePassport?: boolean;
   showFlightPreferences?: boolean;
   compact?: boolean;
+  bookingScope?: 'international' | 'domestic';
+  onBookingScopeChange?: (scope: 'international' | 'domestic') => void;
 }
 
 const TITLES: ReadonlyArray<BookingPassenger['title']> = ['MR.', 'MS.', 'MRS.', 'MSTR.', 'MISS'];
@@ -220,8 +230,16 @@ export function PassengerManifestForm({
   requirePassport = false,
   showFlightPreferences = true,
   compact = false,
+  bookingScope = 'international',
+  onBookingScopeChange,
 }: PassengerManifestFormProps) {
   const [selectedSavedMap, setSelectedSavedMap] = useState<Record<number, string>>({});
+  const effectiveRequirePassport = onBookingScopeChange
+    ? isPassportRequiredForBookingScope(bookingScope)
+    : requirePassport;
+  const isDomesticMode = onBookingScopeChange
+    ? bookingScope === 'domestic'
+    : !requirePassport;
 
   const savedTravelerOptions = useMemo<AnimatedSelectOption[]>(
     () =>
@@ -241,8 +259,92 @@ export function PassengerManifestForm({
 
   return (
     <div className="space-y-4">
+      {onBookingScopeChange && (
+        <div
+          data-testid="booking-scope-selector"
+          className="mti-panel-enter rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/90 via-sky-50/90 to-emerald-50/80 p-3.5 sm:p-4 shadow-2xs space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div>
+              <p className="text-xs font-extrabold text-[#00026E] flex items-center gap-1.5">
+                <Plane className="h-3.5 w-3.5 text-indigo-600" />
+                <span>Flight Booking Form Type</span>
+              </p>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                International Flight (default) requires passport details. Switch to Domestic Flight to book without passport number or expiry.
+              </p>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Flight booking form type"
+              className="relative grid grid-cols-2 rounded-xl bg-white/90 border border-indigo-200/80 p-1 shadow-inner shrink-0 min-w-[270px] sm:min-w-[300px]"
+            >
+              {(
+                [
+                  {
+                    value: 'international' as const,
+                    label: 'International',
+                    sub: 'Passport required',
+                    icon: <Globe className="h-3.5 w-3.5 shrink-0" />,
+                    activeBg: 'from-[#00026E] via-indigo-700 to-violet-600',
+                  },
+                  {
+                    value: 'domestic' as const,
+                    label: 'Domestic',
+                    sub: 'No passport needed',
+                    icon: <Plane className="h-3.5 w-3.5 shrink-0" />,
+                    activeBg: 'from-emerald-600 via-teal-600 to-cyan-600',
+                  },
+                ]
+              ).map((opt) => {
+                const active = bookingScope === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`booking-scope-${opt.value}`}
+                    onClick={() => onBookingScopeChange(opt.value)}
+                    className={`relative z-10 flex items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-extrabold transition-colors cursor-pointer ${
+                      active ? 'text-white' : 'text-[#00026E] hover:text-indigo-700'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="mti-booking-scope-pill"
+                        transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                        className={`absolute inset-0 -z-10 rounded-lg bg-gradient-to-r ${opt.activeBg} shadow-md`}
+                      />
+                    )}
+                    {opt.icon}
+                    <span className="whitespace-nowrap">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {isDomesticMode ? (
+            <div className="flex items-center gap-2 rounded-xl border border-emerald-300/80 bg-gradient-to-r from-emerald-50 via-teal-50 to-cyan-50 px-3 py-2 text-[11px] font-bold text-emerald-900">
+              <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+              <span>
+                Domestic Flight Selected — Passport Number &amp; Passport Expiry are not required. Complete all other passenger details as usual.
+              </span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2 rounded-xl border border-indigo-200/80 bg-white/75 px-3 py-2 text-[11px] font-semibold text-[#00026E]">
+              <Globe className="h-4 w-4 text-indigo-600 shrink-0" />
+              <span>
+                International Flight Selected (Default) — Please provide valid Passport Number &amp; Passport Expiry matching your travel document.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
       {passengers.map((p, idx) => {
-        const nearExpiry = isPassportNearExpiry(p.passportExpiry, travelDate);
+        const nearExpiry = !isDomesticMode && isPassportNearExpiry(p.passportExpiry, travelDate);
         const isInfant = p.paxType === 'INFANT';
         const isChild = p.paxType === 'CHILD';
         return (
@@ -444,53 +546,64 @@ export function PassengerManifestForm({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
-                  <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
-                  <span>Passport / NID No {requirePassport && <span className="text-rose-600">*</span>}</span>
-                </label>
-                <div className="mti-field-box mti-input-colorful relative rounded-xl">
-                  <ShieldCheck className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="text"
-                    required={requirePassport}
-                    value={p.passportNumber || ''}
-                    onChange={(e) => updateAt(idx, { passportNumber: e.target.value.toUpperCase() })}
-                    placeholder="e.g. A09283741"
-                    className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold uppercase text-slate-900 focus:outline-none"
-                  />
+              {isDomesticMode ? (
+                <div className="rounded-xl border border-emerald-200/80 bg-gradient-to-r from-emerald-50/90 to-cyan-50/80 px-3.5 py-2.5 flex items-start gap-2.5 min-h-[46px] self-end">
+                  <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <p className="text-[11px] font-semibold text-emerald-900 leading-snug">
+                    Passport Number &amp; Expiry skipped for <span className="font-extrabold">Domestic Flight</span> booking.
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 text-blue-600" />
+                      <span>Passport / NID No {effectiveRequirePassport && <span className="text-rose-600">*</span>}</span>
+                    </label>
+                    <div className="mti-field-box mti-input-colorful relative rounded-xl">
+                      <ShieldCheck className="h-4 w-4 text-blue-600/75 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        required={effectiveRequirePassport}
+                        value={p.passportNumber || ''}
+                        onChange={(e) => updateAt(idx, { passportNumber: e.target.value.toUpperCase() })}
+                        placeholder="e.g. A09283741"
+                        className="w-full min-h-[46px] rounded-xl bg-transparent pl-10 pr-3.5 py-2.5 text-sm font-mono font-bold uppercase text-slate-900 focus:outline-none"
+                      />
+                    </div>
+                  </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
-                  <Calendar className="h-3.5 w-3.5 text-blue-600" />
-                  <span>Passport Expiry {requirePassport && <span className="text-rose-600">*</span>}</span>
-                </label>
-                <FieldDatePicker
-                  variant="expiry"
-                  required={requirePassport}
-                  value={p.passportExpiry || ''}
-                  referenceDate={travelDate}
-                  onChange={(iso) => updateAt(idx, { passportExpiry: iso })}
-                  ariaLabel={`Traveler ${idx + 1} Passport Expiry`}
-                  align="left"
-                />
-              </div>
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                      <Calendar className="h-3.5 w-3.5 text-blue-600" />
+                      <span>Passport Expiry {effectiveRequirePassport && <span className="text-rose-600">*</span>}</span>
+                    </label>
+                    <FieldDatePicker
+                      variant="expiry"
+                      required={effectiveRequirePassport}
+                      value={p.passportExpiry || ''}
+                      referenceDate={travelDate}
+                      onChange={(iso) => updateAt(idx, { passportExpiry: iso })}
+                      ariaLabel={`Traveler ${idx + 1} Passport Expiry`}
+                      align="left"
+                    />
+                  </div>
 
-              <div>
-                <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
-                  <Globe className="h-3.5 w-3.5 text-blue-600" />
-                  <span>Issuing Country</span>
-                </label>
-                <AnimatedCountryField
-                  value={p.passportCountry || ''}
-                  onChange={(country) => updateAt(idx, { passportCountry: country })}
-                  placeholder="Issuing country"
-                  ariaLabel={`Traveler ${idx + 1} Issuing Country`}
-                  align="right"
-                />
-              </div>
+                  <div>
+                    <label className="block text-xs font-extrabold text-[#00026E] mb-1.5 flex items-center gap-1.5">
+                      <Globe className="h-3.5 w-3.5 text-blue-600" />
+                      <span>Issuing Country</span>
+                    </label>
+                    <AnimatedCountryField
+                      value={p.passportCountry || ''}
+                      onChange={(country) => updateAt(idx, { passportCountry: country })}
+                      placeholder="Issuing country"
+                      ariaLabel={`Traveler ${idx + 1} Issuing Country`}
+                      align="right"
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
             {nearExpiry && (

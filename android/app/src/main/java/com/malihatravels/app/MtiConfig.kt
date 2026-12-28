@@ -13,8 +13,8 @@ import android.net.Uri
 object MtiConfig {
     const val APP_NAME = "Maliha Travels (MTI)"
     const val PACKAGE_NAME = "com.malihatravels.app"
-    const val VERSION_NAME = "2.5.0"
-    const val VERSION_CODE = 250
+    const val VERSION_NAME = "2.5.1"
+    const val VERSION_CODE = 251
 
     const val DEFAULT_SERVER_URL =
         "https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/"

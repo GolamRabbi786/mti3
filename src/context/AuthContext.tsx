@@ -601,8 +601,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithEmail = useCallback(
     async (email: string, password: string) => {
       const cleanEmail = email.trim();
+      const attemptServerLogin = () => loginWithServerAuth({ email: cleanEmail, password });
       try {
-        const res = await loginWithServerAuth({ email: cleanEmail, password });
+        let res;
+        try {
+          res = await attemptServerLogin();
+        } catch (firstErr) {
+          // Retry once on transient network or cold-boot 5xx error so first login never spuriously fails
+          const isTransient =
+            !(firstErr instanceof ApiRequestError) || firstErr.status >= 500 || firstErr.status === 0;
+          if (!isTransient) throw firstErr;
+          await new Promise((r) => setTimeout(r, 250));
+          res = await attemptServerLogin();
+        }
         const srvUser = createServerAuthUser(res.user, res.token);
         clearLocalSession();
         setFirebaseUser(null);
@@ -621,7 +632,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Fallback for legacy Firebase Email/Password users or offline mode
+      // Check browser-local account registry before Firebase when server account is missing
+      const localMatch = findLocalAccountByEmail(cleanEmail);
+      if (localMatch) {
+        const account = await signInLocalAccount(cleanEmail, password);
+        const fallbackUser = createLocalAuthUser(account);
+        setLocalUser(fallbackUser);
+        setFirebaseUser(null);
+        setEmailVerified(true);
+        await syncUserStrict(fallbackUser);
+        return;
+      }
+
+      // Fallback for legacy Firebase Email/Password users
       try {
         const cred = await signInWithEmailAndPassword(auth, cleanEmail, password);
         clearServerSessionState();

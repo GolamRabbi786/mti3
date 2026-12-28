@@ -182,3 +182,54 @@ test('Global corridors across EU, LatAm, North America, Middle East, Asia, Ocean
     assert.ok(flights.some((f) => f.carrierPriority === 'nearby'), `Expected nearby carriers for ${origin}->${destination}`);
   }
 });
+
+test('Multi-time daily airline schedules give airlines multiple distinct departure times per date worldwide', () => {
+  const jan = buildFallbackFlights({
+    origin: 'FRA',
+    destination: 'MUC',
+    departureDate: '2027-01-15',
+    cabinClass: 'ECO',
+    minResults: 28,
+  });
+  const feb = buildFallbackFlights({
+    origin: 'FRA',
+    destination: 'MUC',
+    departureDate: '2027-02-18',
+    cabinClass: 'ECO',
+    minResults: 28,
+  });
+  assert.ok(jan.length >= 60, `Expected >=60 expanded daily scheduled flights for FRA->MUC, got ${jan.length}`);
+  const byCarrier = new Map<string, Set<string>>();
+  for (const f of jan) {
+    assert.ok(f.departureTime.startsWith('2027-01-15'), `Expected departure date 2027-01-15, got ${f.departureTime}`);
+    const code = f.airlineCode.toUpperCase();
+    if (!byCarrier.has(code)) byCarrier.set(code, new Set());
+    byCarrier.get(code)!.add(f.departureTime);
+  }
+  const multiTimeCarriers = Array.from(byCarrier.values()).filter((s) => s.size >= 2).length;
+  assert.ok(multiTimeCarriers >= 15, `Expected >=15 airlines with multiple daily times, got ${multiTimeCarriers}`);
+
+  // Home carriers should have >=3 daily departure times
+  const lhTimes = byCarrier.get('LH');
+  if (lhTimes) {
+    assert.ok(lhTimes.size >= 3, `Expected LH to have >=3 daily schedules, got ${lhTimes.size}`);
+  }
+
+  // Different dates yield deterministic, distinct schedules
+  const janTimes = jan.map((f) => `${f.airlineCode}:${f.departureTime.slice(11)}`).join('|');
+  const febTimes = feb.map((f) => `${f.airlineCode}:${f.departureTime.slice(11)}`).join('|');
+  assert.notEqual(janTimes, febTimes, 'Schedules should vary deterministically by searched date');
+
+  // Direct-first ordering still holds within every priority tier after schedule expansion
+  const orderMap = { home: 0, nearby: 1, global: 2 } as const;
+  for (let i = 1; i < jan.length; i++) {
+    const prevR = orderMap[jan[i - 1].carrierPriority || 'global'];
+    const currR = orderMap[jan[i].carrierPriority || 'global'];
+    assert.ok(prevR <= currR, `Priority order broken at ${i}`);
+    if (prevR === currR) {
+      const prevD = (jan[i - 1].stops ?? 0) === 0 ? 0 : 1;
+      const currD = (jan[i].stops ?? 0) === 0 ? 0 : 1;
+      assert.ok(prevD <= currD, `Direct-first order broken at ${i}`);
+    }
+  }
+});

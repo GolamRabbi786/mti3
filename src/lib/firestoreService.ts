@@ -155,6 +155,7 @@ import {
   saveServerPromotion,
   saveServerSettings,
   saveServerStaffInvite,
+  saveServerStaffInviteResult,
   saveServerTraveler,
   saveServerVisaCountry,
   seedServerDomesticFlights,
@@ -3522,7 +3523,7 @@ export async function fetchStaffInvitesAdmin(): Promise<StaffInvite[]> {
   }
 }
 
-export async function saveStaffInviteAdmin(input: {
+export async function saveStaffInviteAdminDetails(input: {
   email: string;
   displayName?: string;
   fullName?: string;
@@ -3530,7 +3531,7 @@ export async function saveStaffInviteAdmin(input: {
   department?: string;
   active: boolean;
   password?: string;
-}): Promise<string> {
+}): Promise<{ emailKey: string; invite: StaffInvite; user?: UserProfile; accountProvisioned?: boolean }> {
   const actorUid = getActiveClientUser()?.uid;
   if (!actorUid) throw new Error('Admin authentication required.');
   const emailKey = normalizeInviteEmailKey(input.email);
@@ -3546,66 +3547,72 @@ export async function saveStaffInviteAdmin(input: {
   const assignedRole = input.role === 'manager' ? 'manager' : 'staff';
   const cleanDepartment = clampStr(input.department ?? '', 80);
 
-  if (isUsingServerSession()) {
-    await saveServerStaffInvite({
-      email: emailKey,
-      displayName: cleanDisplayName,
-      role: assignedRole,
-      department: cleanDepartment,
-      active: Boolean(input.active),
-      ...(rawPassword.length >= 6 ? { password: rawPassword } : {}),
-    });
-    return emailKey;
+  // Always provision the authoritative server account first so direct Email & Password login works immediately
+  const serverRes = await saveServerStaffInviteResult({
+    email: emailKey,
+    displayName: cleanDisplayName,
+    role: assignedRole,
+    department: cleanDepartment,
+    active: Boolean(input.active),
+    ...(rawPassword.length >= 6 ? { password: rawPassword } : {}),
+  });
+
+  // Best-effort mirror to Firestore when admin is signed in via Firebase Auth
+  if (!isUsingServerSession()) {
+    try {
+      const ref = doc(db, 'staff_invites', emailKey);
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          displayName: cleanDisplayName,
+          role: assignedRole,
+          department: cleanDepartment,
+          active: Boolean(input.active),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          id: emailKey,
+          email: emailKey,
+          displayName: cleanDisplayName,
+          role: assignedRole,
+          department: cleanDepartment,
+          active: Boolean(input.active),
+          createdBy: actorUid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      void writeAuditLog(
+        'UPSERT_STAFF_INVITE',
+        'staff_invite',
+        emailKey,
+        `Provisioned ${assignedRole} invite for ${emailKey} (active=${Boolean(input.active)})`,
+      ).catch(() => undefined);
+    } catch {
+      // Server account is already provisioned and ready to log in
+    }
   }
 
-  const path = `staff_invites/${emailKey}`;
-  try {
-    const ref = doc(db, 'staff_invites', emailKey);
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        displayName: cleanDisplayName,
-        role: assignedRole,
-        department: cleanDepartment,
-        active: Boolean(input.active),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        id: emailKey,
-        email: emailKey,
-        displayName: cleanDisplayName,
-        role: assignedRole,
-        department: cleanDepartment,
-        active: Boolean(input.active),
-        createdBy: actorUid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await writeAuditLog(
-      'UPSERT_STAFF_INVITE',
-      'staff_invite',
-      emailKey,
-      `Provisioned ${assignedRole} invite for ${emailKey} (active=${Boolean(input.active)})`,
-    );
-    const serverPromise = saveServerStaffInvite({
-      email: emailKey,
-      displayName: cleanDisplayName,
-      role: assignedRole,
-      department: cleanDepartment,
-      active: Boolean(input.active),
-      ...(rawPassword.length >= 6 ? { password: rawPassword } : {}),
-    });
-    if (rawPassword.length >= 6) {
-      await serverPromise;
-    } else {
-      void serverPromise.catch(() => undefined);
-    }
-    return emailKey;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
+  return {
+    emailKey,
+    invite: serverRes.invite,
+    user: serverRes.user,
+    accountProvisioned: serverRes.accountProvisioned,
+  };
+}
+
+export async function saveStaffInviteAdmin(input: {
+  email: string;
+  displayName?: string;
+  fullName?: string;
+  role: 'staff' | 'manager';
+  department?: string;
+  active: boolean;
+  password?: string;
+}): Promise<string> {
+  const res = await saveStaffInviteAdminDetails(input);
+  return res.emailKey;
 }
 
 export async function deleteStaffInviteAdmin(emailKey: string): Promise<void> {

@@ -14,10 +14,12 @@ import {
   FileText,
   Gift,
   Globe,
+  HardDrive,
   Headphones,
   Hotel,
   Layers,
   Link2,
+  Monitor,
   Plane,
   RefreshCw,
   ShieldCheck,
@@ -54,6 +56,28 @@ interface ApkInfoResponse {
   error?: string;
 }
 
+interface DesktopInfoResponse {
+  ok: boolean;
+  available: boolean;
+  appName: string;
+  fileName: string;
+  versionName: string;
+  versionCode: number;
+  platform: string;
+  architecture: string;
+  language: string;
+  installMode: string;
+  sizeBytes: number;
+  sizeFormatted: string;
+  sha256: string;
+  builtAt: string;
+  liveAppUrl?: string;
+  downloadUrl: string;
+  staticUrl: string;
+  sourcePath: string;
+  error?: string;
+}
+
 const DEFAULT_LIVE_APP_URL =
   'https://ais-pre-peb3lzmfnlmry6k7akp6ry-1023098703070.asia-southeast1.run.app/';
 
@@ -85,25 +109,44 @@ const INCLUDED_MODULES = [
 
 export const AdminApkPanel: React.FC = () => {
   const [info, setInfo] = useState<ApkInfoResponse | null>(null);
+  const [desktopInfo, setDesktopInfo] = useState<DesktopInfoResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [copiedField, setCopiedField] = useState<'link' | 'appUrl' | 'sha' | 'cmd' | null>(null);
+  const [copiedField, setCopiedField] = useState<
+    'link' | 'appUrl' | 'sha' | 'cmd' | 'winLink' | 'winAppUrl' | 'winSha' | 'winCmd' | null
+  >(null);
 
   const loadInfo = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch('/api/app/apk/info', { cache: 'no-store' });
-      const data = (await res.json()) as ApkInfoResponse;
-      if (!res.ok || !data.ok) {
-        setInfo(null);
-        setError(data.error || 'Unable to load Android APK metadata.');
+      const [apkRes, winRes] = await Promise.allSettled([
+        fetch('/api/app/apk/info', { cache: 'no-store' }),
+        fetch('/api/app/desktop/info', { cache: 'no-store' }),
+      ]);
+
+      if (apkRes.status === 'fulfilled') {
+        const data = (await apkRes.value.json()) as ApkInfoResponse;
+        if (!apkRes.value.ok || !data.ok) {
+          setInfo(null);
+          setError(data.error || 'Unable to load Android APK metadata.');
+        } else {
+          setInfo(data);
+        }
       } else {
-        setInfo(data);
+        setInfo(null);
+        setError('Failed to reach the APK metadata endpoint.');
+      }
+
+      if (winRes.status === 'fulfilled' && winRes.value.ok) {
+        const winData = (await winRes.value.json()) as DesktopInfoResponse;
+        if (winData.ok) setDesktopInfo(winData);
+      } else {
+        setDesktopInfo(null);
       }
     } catch {
       setInfo(null);
-      setError('Failed to reach the APK metadata endpoint.');
+      setError('Failed to reach the app download metadata endpoints.');
     } finally {
       setLoading(false);
     }
@@ -113,7 +156,7 @@ export const AdminApkPanel: React.FC = () => {
     void loadInfo();
   }, [loadInfo]);
 
-  const liveAppUrl = info?.liveAppUrl || DEFAULT_LIVE_APP_URL;
+  const liveAppUrl = info?.liveAppUrl || desktopInfo?.liveAppUrl || DEFAULT_LIVE_APP_URL;
 
   const fullDownloadUrl = useMemo(() => {
     const path = info?.downloadUrl || '/api/app/apk/download';
@@ -121,17 +164,29 @@ export const AdminApkPanel: React.FC = () => {
     return `${window.location.origin}${path}`;
   }, [info?.downloadUrl]);
 
-  const copyText = useCallback(async (text: string, field: 'link' | 'appUrl' | 'sha' | 'cmd') => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedField(field);
-      window.setTimeout(() => {
-        setCopiedField((prev) => (prev === field ? null : prev));
-      }, 2000);
-    } catch {
-      setCopiedField(null);
-    }
-  }, []);
+  const fullDesktopDownloadUrl = useMemo(() => {
+    const path = desktopInfo?.downloadUrl || '/api/app/desktop/download';
+    if (typeof window === 'undefined') return path;
+    return `${window.location.origin}${path}`;
+  }, [desktopInfo?.downloadUrl]);
+
+  const copyText = useCallback(
+    async (
+      text: string,
+      field: 'link' | 'appUrl' | 'sha' | 'cmd' | 'winLink' | 'winAppUrl' | 'winSha' | 'winCmd',
+    ) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedField(field);
+        window.setTimeout(() => {
+          setCopiedField((prev) => (prev === field ? null : prev));
+        }, 2000);
+      } catch {
+        setCopiedField(null);
+      }
+    },
+    [],
+  );
 
   const formattedBuiltAt = useMemo(() => {
     if (!info?.builtAt) return '—';
@@ -177,7 +232,7 @@ export const AdminApkPanel: React.FC = () => {
                 </span>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#FCCD03]/20 border border-[#FCCD03]/45 px-2.5 py-0.5 text-[11px] font-extrabold text-[#FCCD03]">
                   <Sparkles className="h-3 w-3" />
-                  {info ? `v${info.versionName} (Build ${info.versionCode})` : 'v2.5.0 (Build 250)'}
+                  {info ? `v${info.versionName} (Build ${info.versionCode})` : 'v2.5.1 (Build 251)'}
                 </span>
               </div>
               <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
@@ -194,7 +249,7 @@ export const AdminApkPanel: React.FC = () => {
               whileHover={{ y: -2, scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               href={info?.downloadUrl || '/api/app/apk/download'}
-              download={info?.fileName || 'Maliha-Travels-MTI-v2.5.0.apk'}
+              download={info?.fileName || 'Maliha-Travels-MTI-v2.5.1.apk'}
               aria-disabled={!info?.available && !loading}
               className={`mti-btn-colorful mti-cta-sheen inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#FCCD03] via-amber-300 to-yellow-400 px-5 py-3 text-sm font-extrabold text-[#00026E] shadow-lg whitespace-nowrap ${
                 !info?.available && !loading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
@@ -640,10 +695,10 @@ export const AdminApkPanel: React.FC = () => {
               <strong className="font-extrabold">Movable Auto-Hiding Arrow Bar:</strong> Both <span className="font-mono font-bold">Desktop</span> Mode and Refresh (<span className="font-mono font-bold">↻</span>) stay neatly tucked inside the floating navy/gold Arrow (<span className="font-mono font-bold">‹</span>) button. Tap the Arrow to show both buttons—they automatically tuck back after <strong>3 seconds</strong> (or tap Arrow again to hide immediately). Drag the Arrow anywhere on screen and its position is saved automatically.
             </p>
             <p>
-              <strong className="font-extrabold">What&apos;s New in v2.5.0 (Build 250):</strong> Fixes automatic logout on refresh, app exit, recents clear, and relaunch with native Android session persistence and 365-day sliding server sessions; prioritizes direct non-stop flights from home &amp; nearby-country airlines across all countries worldwide (28–40+ results per route); and keeps the draggable auto-hiding Arrow control bar and latest official airline logos.
+              <strong className="font-extrabold">What&apos;s New in v2.5.1 (Build 251):</strong> Adds native <span className="font-mono font-bold">pdf.js</span> high-DPI canvas rendering inside the <strong>PDF Frame</strong> viewer so e-tickets, vouchers, and slips render reliably inside the Android APK WebView; adds the colorful animated <strong>Maliha Travels International - MTI</strong> header &amp; logo; fixes first-time login &amp; Staff/Manager creation; and adds the Domestic vs International flight booking form toggle.
             </p>
             <p>
-              <strong className="font-extrabold">Direct Update Notice:</strong> Uses package ID <span className="font-mono font-bold">com.malihatravels.app</span> and higher version code (<span className="font-mono font-bold">250</span>). If Android reports a signing-key conflict with an older build whose keystore is no longer stored, uninstall the older APK once before installing <span className="font-mono font-bold">v2.5.0</span>.
+              <strong className="font-extrabold">Direct Update Notice:</strong> Uses package ID <span className="font-mono font-bold">com.malihatravels.app</span> and higher version code (<span className="font-mono font-bold">251</span>). If Android reports a signing-key conflict with an older build whose keystore is no longer stored, uninstall the older APK once before installing <span className="font-mono font-bold">v2.5.1</span>.
             </p>
           </div>
 
@@ -668,6 +723,173 @@ export const AdminApkPanel: React.FC = () => {
           </div>
         </motion.section>
       </div>
+
+      {/* Dedicated Windows Desktop App (.exe) Download & Installer Section */}
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, delay: 0.06 }}
+        className="rounded-2xl border border-sky-200/90 bg-white shadow-lg overflow-hidden"
+      >
+        <div className="bg-gradient-to-br from-slate-900 via-sky-950 to-blue-900 text-white p-5 sm:p-7">
+          <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
+              <div className="h-16 w-16 rounded-2xl bg-gradient-to-br from-sky-400/25 to-blue-500/30 border border-sky-300/40 flex items-center justify-center shrink-0 shadow-lg">
+                <Monitor className="h-8 w-8 text-sky-200" />
+              </div>
+              <div className="min-w-0 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-sky-400/20 border border-sky-300/40 px-2.5 py-0.5 text-[11px] font-extrabold tracking-wide text-sky-100">
+                    <HardDrive className="h-3 w-3" />
+                    Windows Desktop App (.exe)
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[#FCCD03]/20 border border-[#FCCD03]/45 px-2.5 py-0.5 text-[11px] font-extrabold text-[#FCCD03]">
+                    <Sparkles className="h-3 w-3" />
+                    {desktopInfo ? `v${desktopInfo.versionName} (Build ${desktopInfo.versionCode})` : 'v2.5.1 (Build 251)'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-400/15 border border-emerald-300/35 px-2.5 py-0.5 text-[11px] font-bold text-emerald-200">
+                    Windows 10 / 11 · 64-bit
+                  </span>
+                </div>
+                <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight">
+                  Maliha Travels (MTI) Computer App (.exe)
+                </h2>
+                <p className="text-xs sm:text-sm text-sky-100/90 max-w-2xl leading-relaxed">
+                  Install the standalone Windows desktop executable (<code className="font-mono text-[#FCCD03]">.exe</code>) on any PC or laptop. Opens in its own dedicated app window with Desktop &amp; Start Menu shortcuts, permanent login profile, full Admin Panel, and multi-time daily flight schedules worldwide.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <motion.a
+                whileHover={{ y: -2, scale: 1.02 }}
+                whileTap={{ scale: 0.98 }}
+                href={desktopInfo?.downloadUrl || '/api/app/desktop/download'}
+                download={desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.1.exe'}
+                aria-disabled={!desktopInfo?.available && !loading}
+                className={`mti-btn-colorful mti-cta-sheen inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-sky-300 via-cyan-300 to-teal-300 px-5 py-3 text-sm font-extrabold text-slate-950 shadow-lg whitespace-nowrap ${
+                  !desktopInfo?.available && !loading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                <Download className="h-4 w-4" />
+                <span>Download .exe {desktopInfo?.sizeFormatted ? `(${desktopInfo.sizeFormatted})` : ''}</span>
+              </motion.a>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => void copyText(fullDesktopDownloadUrl, 'winLink')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-sky-200/40 bg-white/10 hover:bg-white/20 px-4 py-3 text-xs font-extrabold text-white cursor-pointer whitespace-nowrap"
+              >
+                {copiedField === 'winLink' ? <Check className="h-4 w-4 text-emerald-300" /> : <Link2 className="h-4 w-4" />}
+                <span>{copiedField === 'winLink' ? 'Copied .exe Link!' : 'Copy .exe Link'}</span>
+              </motion.button>
+              <motion.button
+                type="button"
+                whileHover={{ y: -2, scale: 1.02 }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => void copyText(liveAppUrl, 'winAppUrl')}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#FCCD03]/45 bg-[#FCCD03]/15 hover:bg-[#FCCD03]/25 px-4 py-3 text-xs font-extrabold text-[#FCCD03] cursor-pointer whitespace-nowrap"
+              >
+                {copiedField === 'winAppUrl' ? <Check className="h-4 w-4 text-emerald-300" /> : <Globe className="h-4 w-4" />}
+                <span>{copiedField === 'winAppUrl' ? 'Copied App URL!' : 'Copy App URL'}</span>
+              </motion.button>
+            </div>
+          </div>
+        </div>
+
+        <div className="p-5 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-5">
+          <div className="lg:col-span-7 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {[
+                { label: 'Installer File', value: desktopInfo?.fileName || 'Maliha-Travels-MTI-Setup-v2.5.1.exe' },
+                { label: 'Architecture', value: desktopInfo?.architecture || '64-bit (x86-64 PE32+ GUI)' },
+                { label: 'Target OS', value: desktopInfo?.platform || 'Windows 10 / 11' },
+                { label: 'Binary Size', value: desktopInfo?.sizeFormatted || '—' },
+                { label: 'Engine / Language', value: desktopInfo?.language || 'Go + Win32 Native API' },
+                { label: 'Session Storage', value: 'Dedicated DesktopProfile (Never Auto-Logout)' },
+              ].map((item) => (
+                <div key={item.label} className="rounded-xl border border-slate-200/80 bg-slate-50/75 px-3.5 py-2.5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">{item.label}</p>
+                  <p className="text-xs font-extrabold text-[#00026E] mt-0.5 break-all">{item.value}</p>
+                </div>
+              ))}
+            </div>
+
+            {desktopInfo?.sha256 && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">SHA-256 Checksum (.exe)</p>
+                  <p className="font-mono text-[11px] text-slate-800 break-all mt-0.5">{desktopInfo.sha256}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void copyText(desktopInfo.sha256, 'winSha')}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-[#00026E] shrink-0 cursor-pointer"
+                >
+                  {copiedField === 'winSha' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedField === 'winSha' ? 'Copied' : 'Copy SHA'}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-extrabold text-slate-600">
+                <span className="inline-flex items-center gap-1">
+                  <Terminal className="h-3.5 w-3.5 text-slate-700" />
+                  Rebuild Windows .exe Command
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void copyText('bash desktop/windows/build-win-exe.sh', 'winCmd')}
+                  className="inline-flex items-center gap-1 text-sky-700 hover:text-sky-900 font-bold cursor-pointer"
+                >
+                  {copiedField === 'winCmd' ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                  <span>{copiedField === 'winCmd' ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+              <div className="rounded-xl bg-slate-900 px-3.5 py-2.5 font-mono text-[11px] font-bold text-sky-300">
+                bash desktop/windows/build-win-exe.sh
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 space-y-3">
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+              How to Install on Windows PC / Laptop
+            </h3>
+            <ol className="space-y-2.5">
+              {[
+                {
+                  step: '1',
+                  title: 'Download the .exe file',
+                  desc: 'Click "Download .exe" above (or copy & share the direct .exe link with your staff or clients).',
+                },
+                {
+                  step: '2',
+                  title: 'Run Maliha-Travels-MTI-Setup-v2.5.1.exe',
+                  desc: 'Double-click the file on Windows 10 or 11. If SmartScreen shows a notice for an unsigned installer, click "More info" → "Run anyway".',
+                },
+                {
+                  step: '3',
+                  title: 'Click "Yes" to Install & Launch',
+                  desc: 'Adds Desktop & Start Menu shortcuts, permanent login storage, and an Uninstall entry in Windows Apps & Features. Click "No" to run directly in portable mode.',
+                },
+              ].map((item) => (
+                <li key={item.step} className="flex items-start gap-3 rounded-xl border border-slate-200/80 bg-sky-50/40 p-3">
+                  <span className="h-6 w-6 rounded-full bg-gradient-to-br from-sky-600 to-blue-800 text-white text-[11px] font-black flex items-center justify-center shrink-0">
+                    {item.step}
+                  </span>
+                  <div>
+                    <p className="text-xs font-extrabold text-[#00026E]">{item.title}</p>
+                    <p className="text-[11px] text-slate-600 leading-snug mt-0.5">{item.desc}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+      </motion.section>
     </div>
   );
 };
